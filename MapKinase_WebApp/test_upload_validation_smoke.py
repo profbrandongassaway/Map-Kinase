@@ -8,7 +8,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from MapKinase_WebApp.m1_file_processor import validate_protein_file, validate_uploaded_file
+from MapKinase_WebApp.m1_file_processor import validate_protein_file, validate_ptm_file, validate_uploaded_file
 
 
 def _make_upload_file(content: bytes, suffix: str, name: str) -> Dict[str, Any]:
@@ -67,6 +67,42 @@ def main() -> None:
                     b"HMDB_ID\tC: A\nHMDB00001\t3.1\n",
                     ".txt",
                     "metabolite.txt",
+                ),
+                "metabolite",
+                True,
+            )
+        )
+        uploads.append(
+            (
+                "protein arbitrary identifier headers accepted",
+                _make_upload_file(
+                    b"Protein Key,Display Name,C: A\nP12345,GENE1,1.2\n",
+                    ".csv",
+                    "protein_custom_headers.csv",
+                ),
+                "protein",
+                True,
+            )
+        )
+        uploads.append(
+            (
+                "ptm arbitrary identifier headers accepted",
+                _make_upload_file(
+                    b"Protein Key\tResidue\tC: A\nP12345\t120\t2.3\n",
+                    ".tsv",
+                    "ptm_custom_headers.tsv",
+                ),
+                "ptm",
+                True,
+            )
+        )
+        uploads.append(
+            (
+                "metabolite arbitrary identifier header accepted",
+                _make_upload_file(
+                    b"Metabolite Key\tC: A\nHMDB00001\t3.1\n",
+                    ".txt",
+                    "metabolite_custom_header.txt",
                 ),
                 "metabolite",
                 True,
@@ -198,6 +234,24 @@ def main() -> None:
         _assert_case("python-like data passes upload gate", scriptish_gate.valid)
         scriptish_parse = validate_protein_file(scriptish_gate.datapath)
         _assert_case("python-like tooltip data parses without execution", scriptish_parse.valid)
+
+        custom_protein_upload = _make_upload_file(
+            b"Protein Key,Display Name,C: A\nP24680,MAPK1,1.0\n",
+            ".csv",
+            "protein_parse_custom_headers.csv",
+        )
+        uploads.append(("protein parser accepts arbitrary identifier headers", custom_protein_upload, "protein", True))
+        custom_protein_parse = validate_protein_file(custom_protein_upload["datapath"])
+        _assert_case("protein parser accepts arbitrary identifier headers", custom_protein_parse.valid)
+
+        custom_ptm_upload = _make_upload_file(
+            b"Protein Key\tResidue\tC: A\nP24680\t185\t1.0\n",
+            ".tsv",
+            "ptm_parse_custom_headers.tsv",
+        )
+        uploads.append(("ptm parser accepts arbitrary identifier headers", custom_ptm_upload, "ptm", True))
+        custom_ptm_parse = validate_ptm_file(custom_ptm_upload["datapath"], ["C: A"])
+        _assert_case("ptm parser accepts arbitrary identifier headers", custom_ptm_parse.valid)
     finally:
         for _case_name, file_info, _role, _should_pass in uploads:
             _cleanup(file_info)

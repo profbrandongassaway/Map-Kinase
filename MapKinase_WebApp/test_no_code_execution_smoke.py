@@ -128,6 +128,7 @@ def main() -> None:
     )
 
     m3_source = _read(ROOT_DIR / "MapKinase_WebApp" / "m3_svg_viewer.py")
+    m5_source = _read(ROOT_DIR / "MapKinase_WebApp" / "m5_main_ui.py")
     m7_source = _read(ROOT_DIR / "MapKinase_WebApp" / "m7_cst_viewer.py")
     _assert_case(
         "main viewer sanitizes editor HTML and tooltip HTML before innerHTML assignment",
@@ -141,6 +142,11 @@ def main() -> None:
         "CST viewer sanitizes tooltip HTML before innerHTML assignment",
         "const sanitizeTooltipHtml = (rawHtml)" in m7_source
         and "hoverTooltip.innerHTML = sanitizeTooltipHtml(pending.tip);" in m7_source,
+    )
+    _assert_case(
+        "web viewer controls stay outside dynamic CST preview output",
+        "shell.appendChild(overlay)" not in m5_source
+        and "shell.appendChild(fullscreenBtn)" not in m5_source,
     )
 
 
