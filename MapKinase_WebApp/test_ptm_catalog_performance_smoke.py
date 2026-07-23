@@ -107,7 +107,18 @@ def main() -> None:
     )
     _assert_case(
         "demo and imported-data pipelines await the worker catalog",
-        ui_source.count("await _refresh_global_catalog_from_current_async()") == 2,
+        "await _refresh_global_catalog_from_current_async(species_selection=species_choice)" in ui_source
+        and "await _refresh_global_catalog_from_current_async()" in ui_source,
+    )
+    _assert_case(
+        "demo catalog and scoring use the explicit demo species",
+        "build_inputs = _global_catalog_build_inputs(species_selection=species_selection)" in ui_source
+        and "_refresh_pathway_scores(species_selection=species_choice)" in ui_source,
+    )
+    _assert_case(
+        "delayed demo species input is consumed without rescoring",
+        "demo_species_sync_target = reactive.Value(None)" in ui_source
+        and "if _current_mode() == \"demo\" and current_species == pending_demo_species:" in ui_source,
     )
 
 
