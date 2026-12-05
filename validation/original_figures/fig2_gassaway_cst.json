@@ -1,0 +1,26 @@
+{
+  "inputs": {
+    "protein": "../../reviewer_docs/Fig2_Gassaway_mouse_protein_dataset.txt",
+    "ptm": "../../reviewer_docs/Fig2_Gassaway_mouse_phospho_dataset.txt"
+  },
+  "species": "mouse",
+  "identifiers_already_mapped": true,
+  "use_psp_resources": true,
+  "pathway": {
+    "backend": "cst",
+    "identifier": "cst_mapk_erk_in_growth_and_differentation",
+    "base_dir": "../../stored_pathways/cst"
+  },
+  "comparisons": ["C: 4_x-y_0", "C: 6_x-y_0", "C: 8_x-y_0", "C: 24_x-y_0"],
+  "display": {
+    "temporal_mode": true,
+    "simple_kegg_mode": true,
+    "gradient_stops": [
+      {"value": -10, "color": [0, 0, 200]},
+      {"value": 0, "color": [200, 200, 200]},
+      {"value": 10, "color": [200, 0, 0]}
+    ],
+    "ptm": {"ptm_max_display": 10, "ptm_circle_radius": 10, "ptm_label_size": 10}
+  },
+  "browser": {"enabled": true, "channel": "chrome"}
+}

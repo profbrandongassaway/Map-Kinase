@@ -7,16 +7,32 @@
   "nodes": [
     {
       "id": "cst_overlay_1",
-      "originalLabel": "TCEB1",
-      "displayLabel": "TCEB1",
       "label": "TCEB1",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "ELOC"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q15369"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q15369",
+          "original_uniprot": "P83940",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Eloc",
+          "ensembl_gene": "ENSMUSG00000079658"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q15369",
+          "original_uniprot": "A0A096MIY6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "LOC134482331",
+          "ensembl_gene": "ENSRNOG00000051063"
+        }
       ],
       "isCustom": false,
       "cx": 68.8093125,
@@ -30,16 +46,53 @@
     },
     {
       "id": "cst_overlay_2",
-      "originalLabel": "Erk1/2",
-      "displayLabel": "Erk1/2",
       "label": "Erk1/2",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "MAPK3"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P27361",
+        "P28482"
       ],
-      "suggested_uniprot_ids": [
-        "P27361"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": "Q63844",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk3",
+          "ensembl_gene": "ENSMUSG00000063065"
+        },
+        {
+          "human_uniprot": "P28482",
+          "original_uniprot": "P63085",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk1",
+          "ensembl_gene": "ENSMUSG00000063358"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk3",
+          "ensembl_gene": "ENSRNOG00000053583"
+        },
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": "A0A8I6GKL7",
+          "added_swiss_prot_ids": [],
+          "ensembl_gene": "ENSRNOG00000067941"
+        },
+        {
+          "human_uniprot": "P28482",
+          "original_uniprot": "A0A8I6A252",
+          "added_swiss_prot_ids": [
+            "P63086"
+          ],
+          "target_gene": "Mapk1",
+          "ensembl_gene": "ENSRNOG00000001849"
+        }
       ],
       "isCustom": false,
       "cx": 462.22315625,
@@ -49,20 +102,58 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.3309
+      "strokeWidth": 4.3309,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_3",
-      "originalLabel": "Erk1/2",
-      "displayLabel": "Erk1/2",
       "label": "Erk1/2",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "MAPK3"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P27361",
+        "P28482"
       ],
-      "suggested_uniprot_ids": [
-        "P27361"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": "Q63844",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk3",
+          "ensembl_gene": "ENSMUSG00000063065"
+        },
+        {
+          "human_uniprot": "P28482",
+          "original_uniprot": "P63085",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk1",
+          "ensembl_gene": "ENSMUSG00000063358"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk3",
+          "ensembl_gene": "ENSRNOG00000053583"
+        },
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": "A0A8I6GKL7",
+          "added_swiss_prot_ids": [],
+          "ensembl_gene": "ENSRNOG00000067941"
+        },
+        {
+          "human_uniprot": "P28482",
+          "original_uniprot": "A0A8I6A252",
+          "added_swiss_prot_ids": [
+            "P63086"
+          ],
+          "target_gene": "Mapk1",
+          "ensembl_gene": "ENSRNOG00000001849"
+        }
       ],
       "isCustom": false,
       "cx": 499.99608125,
@@ -72,12 +163,11 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.8421899999999996
+      "strokeWidth": 4.8421899999999996,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_4",
-      "originalLabel": "MNK",
-      "displayLabel": "MNK",
       "label": "MNK",
       "annotation": "",
       "mappingType": "cst_index",
@@ -85,9 +175,38 @@
         "MKNK1",
         "MKNK2"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q9BUB5",
         "Q9HBH9"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q9BUB5",
+          "original_uniprot": "A2A8W8",
+          "added_swiss_prot_ids": [
+            "O08605"
+          ],
+          "target_gene": "Mknk1",
+          "ensembl_gene": "ENSMUSG00000028708"
+        },
+        {
+          "human_uniprot": "Q9HBH9",
+          "original_uniprot": "Q8CDB0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mknk2",
+          "ensembl_gene": "ENSMUSG00000020190"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q9HBH9",
+          "original_uniprot": "A0A8I6AI16",
+          "added_swiss_prot_ids": [
+            "Q5U2N4"
+          ],
+          "target_gene": "Mknk2",
+          "ensembl_gene": "ENSRNOG00000029028"
+        }
       ],
       "isCustom": false,
       "cx": 411.10825625,
@@ -101,16 +220,47 @@
     },
     {
       "id": "cst_overlay_5",
-      "originalLabel": "MEK1/2",
-      "displayLabel": "MEK1/2",
       "label": "MEK1/2",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "MAP2K1"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q02750",
+        "P36507"
       ],
-      "suggested_uniprot_ids": [
-        "B4DFY5"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q02750",
+          "original_uniprot": "P31938",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Map2k1",
+          "ensembl_gene": "ENSMUSG00000004936"
+        },
+        {
+          "human_uniprot": "P36507",
+          "original_uniprot": "Q63932",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Map2k2",
+          "ensembl_gene": "ENSMUSG00000035027"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q02750",
+          "original_uniprot": "Q01986",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Map2k1",
+          "ensembl_gene": "ENSRNOG00000010176"
+        },
+        {
+          "human_uniprot": "P36507",
+          "original_uniprot": "A0A8L2QEI7",
+          "added_swiss_prot_ids": [
+            "P36506"
+          ],
+          "target_gene": "Map2k2",
+          "ensembl_gene": "ENSRNOG00000020005"
+        }
       ],
       "isCustom": false,
       "cx": 512.1045312499999,
@@ -120,26 +270,74 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.3309
+      "strokeWidth": 4.3309,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_6",
-      "originalLabel": "Ras",
-      "displayLabel": "Ras",
       "label": "Ras",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "HRAS",
-        "KRAS",
-        "NRAS",
-        "RRAS"
-      ],
-      "suggested_uniprot_ids": [
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
         "P01112",
         "P01116",
-        "P01111",
-        "P10301"
+        "P01111"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P01112",
+          "original_uniprot": "Q61411",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hras",
+          "ensembl_gene": "ENSMUSG00000025499"
+        },
+        {
+          "human_uniprot": "P01116",
+          "original_uniprot": "P32883",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Kras",
+          "ensembl_gene": "ENSMUSG00000030265"
+        },
+        {
+          "human_uniprot": "P01111",
+          "original_uniprot": "Q9D091",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Nras",
+          "ensembl_gene": "ENSMUSG00000027852"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P01112",
+          "original_uniprot": "A0A8L2R1F7",
+          "added_swiss_prot_ids": [
+            "P20171"
+          ],
+          "target_gene": "Hras",
+          "ensembl_gene": "ENSRNOG00000016611"
+        },
+        {
+          "human_uniprot": "P01112",
+          "original_uniprot": "A0A8I6AHV4",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hrasl1",
+          "ensembl_gene": "ENSRNOG00000018301"
+        },
+        {
+          "human_uniprot": "P01116",
+          "original_uniprot": "P08644",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Kras",
+          "ensembl_gene": "ENSRNOG00000081425"
+        },
+        {
+          "human_uniprot": "P01111",
+          "original_uniprot": "A0A8L2QIP9",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Kras",
+          "ensembl_gene": "ENSRNOG00000023079"
+        }
       ],
       "isCustom": false,
       "cx": 569.90674375,
@@ -149,22 +347,50 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.47764
+      "strokeWidth": 4.47764,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_7",
-      "originalLabel": "S6K",
-      "displayLabel": "S6K",
       "label": "S6K",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "RPS6KB1",
-        "RPS6KB2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P23443",
+        "Q9UBS0"
       ],
-      "suggested_uniprot_ids": [
-        "K7EIM2",
-        "E9PIP7"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P23443",
+          "original_uniprot": "Q8BSK8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Rps6kb1",
+          "ensembl_gene": "ENSMUSG00000020516"
+        },
+        {
+          "human_uniprot": "Q9UBS0",
+          "original_uniprot": "Q9Z1M4",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Rps6kb2",
+          "ensembl_gene": "ENSMUSG00000024830"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P23443",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Rps6kb1",
+          "ensembl_gene": "ENSRNOG00000003919"
+        },
+        {
+          "human_uniprot": "Q9UBS0",
+          "original_uniprot": "D4AE24",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Rps6kb2",
+          "ensembl_gene": "ENSRNOG00000021689"
+        }
       ],
       "isCustom": false,
       "cx": 410.92421875,
@@ -174,20 +400,39 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_8",
-      "originalLabel": "mTOR",
-      "displayLabel": "mTOR",
       "label": "mTOR",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "MTOR"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P42345"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P42345",
+          "original_uniprot": "Q9JLN9",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mtor",
+          "ensembl_gene": "ENSMUSG00000028991"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P42345",
+          "original_uniprot": "A0A0G2JX74",
+          "added_swiss_prot_ids": [
+            "P42346"
+          ],
+          "target_gene": "Mtor",
+          "ensembl_gene": "ENSRNOG00000009615"
+        }
       ],
       "isCustom": false,
       "cx": 460.83490625,
@@ -201,8 +446,6 @@
     },
     {
       "id": "cst_overlay_9",
-      "originalLabel": "Akt",
-      "displayLabel": "Akt",
       "label": "Akt",
       "annotation": "",
       "mappingType": "cst_index",
@@ -211,10 +454,60 @@
         "AKT2",
         "AKT3"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P31749",
         "P31751",
         "Q9Y243"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P31749",
+          "original_uniprot": "P31750",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt1",
+          "ensembl_gene": "ENSMUSG00000001729"
+        },
+        {
+          "human_uniprot": "P31751",
+          "original_uniprot": "Q60823",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt2",
+          "ensembl_gene": "ENSMUSG00000004056"
+        },
+        {
+          "human_uniprot": "Q9Y243",
+          "original_uniprot": "Q9WUA6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt3",
+          "ensembl_gene": "ENSMUSG00000019699"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P31749",
+          "original_uniprot": "A0A8I5YBI2",
+          "added_swiss_prot_ids": [
+            "P47196"
+          ],
+          "target_gene": "Akt1",
+          "ensembl_gene": "ENSRNOG00000028629"
+        },
+        {
+          "human_uniprot": "P31751",
+          "original_uniprot": "F7EKK8",
+          "added_swiss_prot_ids": [
+            "P47197"
+          ],
+          "target_gene": "Akt2",
+          "ensembl_gene": "ENSRNOG00000018677"
+        },
+        {
+          "human_uniprot": "Q9Y243",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt3",
+          "ensembl_gene": "ENSRNOG00000021497"
+        }
       ],
       "isCustom": false,
       "cx": 290.69364375,
@@ -228,22 +521,136 @@
     },
     {
       "id": "cst_overlay_10",
-      "originalLabel": "PI3K",
-      "displayLabel": "PI3K",
       "label": "PI3K",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "PIK3C2A",
-        "PIK3C2B",
-        "PIK3C2G",
-        "PIK3R2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P42336",
+        "P42338",
+        "O00329",
+        "P48736",
+        "P27986",
+        "O00459",
+        "Q92569"
       ],
-      "suggested_uniprot_ids": [
-        "O00443",
-        "O00750",
-        "O75747",
-        "O00459"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P42336",
+          "original_uniprot": "P42337",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3ca",
+          "ensembl_gene": "ENSMUSG00000027665"
+        },
+        {
+          "human_uniprot": "P42338",
+          "original_uniprot": "Q8BTI9",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cb",
+          "ensembl_gene": "ENSMUSG00000032462"
+        },
+        {
+          "human_uniprot": "O00329",
+          "original_uniprot": "Q3T9Y0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cd",
+          "ensembl_gene": "ENSMUSG00000039936"
+        },
+        {
+          "human_uniprot": "P48736",
+          "original_uniprot": "Q9JHG7",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cg",
+          "ensembl_gene": "ENSMUSG00000020573"
+        },
+        {
+          "human_uniprot": "P27986",
+          "original_uniprot": "P26450",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r1",
+          "ensembl_gene": "ENSMUSG00000041417"
+        },
+        {
+          "human_uniprot": "O00459",
+          "original_uniprot": "O08908",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r2",
+          "ensembl_gene": "ENSMUSG00000031834"
+        },
+        {
+          "human_uniprot": "Q92569",
+          "original_uniprot": "Q64143",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r3",
+          "ensembl_gene": "ENSMUSG00000028698"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P42336",
+          "original_uniprot": "A0A0G2K344",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3ca",
+          "ensembl_gene": "ENSRNOG00000056371"
+        },
+        {
+          "human_uniprot": "P42338",
+          "original_uniprot": "A6I2C5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cb",
+          "ensembl_gene": "ENSRNOG00000016384"
+        },
+        {
+          "human_uniprot": "P42338",
+          "original_uniprot": "G3V839",
+          "added_swiss_prot_ids": [
+            "Q9Z1L0"
+          ],
+          "target_gene": "Pik3cb",
+          "ensembl_gene": "ENSRNOG00000016384"
+        },
+        {
+          "human_uniprot": "O00329",
+          "original_uniprot": "A0A8I5Y949",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cd",
+          "ensembl_gene": "ENSRNOG00000016846"
+        },
+        {
+          "human_uniprot": "P48736",
+          "original_uniprot": "D3ZFJ0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cg",
+          "ensembl_gene": "ENSRNOG00000009385"
+        },
+        {
+          "human_uniprot": "P27986",
+          "original_uniprot": "A6I5C6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r1",
+          "ensembl_gene": "ENSRNOG00000018903"
+        },
+        {
+          "human_uniprot": "O00459",
+          "original_uniprot": "A6KA00",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r2",
+          "ensembl_gene": "ENSRNOG00000019228"
+        },
+        {
+          "human_uniprot": "O00459",
+          "original_uniprot": "F7F9A3",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r2",
+          "ensembl_gene": "ENSRNOG00000019228"
+        },
+        {
+          "human_uniprot": "Q92569",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r3",
+          "ensembl_gene": "ENSRNOG00000000145"
+        }
       ],
       "isCustom": false,
       "cx": 292.30203124999997,
@@ -253,20 +660,52 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.0
+      "strokeWidth": 4.0,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_11",
-      "originalLabel": "CBP/p300",
-      "displayLabel": "CBP/p300",
       "label": "CBP/p300",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "EP300"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q09472",
+        "Q92793"
       ],
-      "suggested_uniprot_ids": [
-        "Q09472"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q09472",
+          "original_uniprot": "B2RWS6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Ep300",
+          "ensembl_gene": "ENSMUSG00000055024"
+        },
+        {
+          "human_uniprot": "Q92793",
+          "original_uniprot": "F8VPR5",
+          "added_swiss_prot_ids": [
+            "P45481"
+          ],
+          "target_gene": "Crebbp",
+          "ensembl_gene": "ENSMUSG00000022521"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q09472",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Ep300",
+          "ensembl_gene": "ENSRNOG00000065659"
+        },
+        {
+          "human_uniprot": "Q92793",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Crebbp",
+          "ensembl_gene": "ENSRNOG00000005330"
+        }
       ],
       "isCustom": false,
       "cx": 268.26902499999994,
@@ -276,20 +715,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 6.243580000000001
+      "strokeWidth": 6.243580000000001,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_12",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1α",
       "label": "HIF1α",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q16665"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSMUSG00000021109"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "D4A8P8",
+          "added_swiss_prot_ids": [
+            "O35800"
+          ],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSRNOG00000008292"
+        }
       ],
       "isCustom": false,
       "cx": 297.61846875000003,
@@ -299,20 +755,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_13",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1β",
       "label": "HIF1β",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P27540"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "original_uniprot": "P53762",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Arnt",
+          "ensembl_gene": "ENSMUSG00000015522"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "original_uniprot": "F1LMF9",
+          "added_swiss_prot_ids": [
+            "P41739"
+          ],
+          "target_gene": "Arnt",
+          "ensembl_gene": "ENSRNOG00000031174"
+        }
       ],
       "isCustom": false,
       "cx": 239.58200625,
@@ -322,20 +795,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_14",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1β",
       "label": "HIF1β",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P27540"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "original_uniprot": "P53762",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Arnt",
+          "ensembl_gene": "ENSMUSG00000015522"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "original_uniprot": "F1LMF9",
+          "added_swiss_prot_ids": [
+            "P41739"
+          ],
+          "target_gene": "Arnt",
+          "ensembl_gene": "ENSRNOG00000031174"
+        }
       ],
       "isCustom": false,
       "cx": 295.6447375,
@@ -345,20 +835,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_15",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1α",
       "label": "HIF1α",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q16665"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSMUSG00000021109"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "D4A8P8",
+          "added_swiss_prot_ids": [
+            "O35800"
+          ],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSRNOG00000008292"
+        }
       ],
       "isCustom": false,
       "cx": 262.05998125,
@@ -368,20 +875,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_16",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1α",
       "label": "HIF1α",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q16665"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSMUSG00000021109"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "D4A8P8",
+          "added_swiss_prot_ids": [
+            "O35800"
+          ],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSRNOG00000008292"
+        }
       ],
       "isCustom": false,
       "cx": 297.88115625,
@@ -391,26 +915,141 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_17",
-      "originalLabel": "PI3K",
-      "displayLabel": "PI3K",
       "label": "PI3K",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "PIK3C2A",
-        "PIK3C2B",
-        "PIK3C2G",
-        "PIK3R2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P42336",
+        "P42338",
+        "O00329",
+        "P48736",
+        "P27986",
+        "O00459",
+        "Q92569"
       ],
-      "suggested_uniprot_ids": [
-        "O00443",
-        "O00750",
-        "O75747",
-        "O00459"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P42336",
+          "original_uniprot": "P42337",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3ca",
+          "ensembl_gene": "ENSMUSG00000027665"
+        },
+        {
+          "human_uniprot": "P42338",
+          "original_uniprot": "Q8BTI9",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cb",
+          "ensembl_gene": "ENSMUSG00000032462"
+        },
+        {
+          "human_uniprot": "O00329",
+          "original_uniprot": "Q3T9Y0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cd",
+          "ensembl_gene": "ENSMUSG00000039936"
+        },
+        {
+          "human_uniprot": "P48736",
+          "original_uniprot": "Q9JHG7",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cg",
+          "ensembl_gene": "ENSMUSG00000020573"
+        },
+        {
+          "human_uniprot": "P27986",
+          "original_uniprot": "P26450",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r1",
+          "ensembl_gene": "ENSMUSG00000041417"
+        },
+        {
+          "human_uniprot": "O00459",
+          "original_uniprot": "O08908",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r2",
+          "ensembl_gene": "ENSMUSG00000031834"
+        },
+        {
+          "human_uniprot": "Q92569",
+          "original_uniprot": "Q64143",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r3",
+          "ensembl_gene": "ENSMUSG00000028698"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P42336",
+          "original_uniprot": "A0A0G2K344",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3ca",
+          "ensembl_gene": "ENSRNOG00000056371"
+        },
+        {
+          "human_uniprot": "P42338",
+          "original_uniprot": "A6I2C5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cb",
+          "ensembl_gene": "ENSRNOG00000016384"
+        },
+        {
+          "human_uniprot": "P42338",
+          "original_uniprot": "G3V839",
+          "added_swiss_prot_ids": [
+            "Q9Z1L0"
+          ],
+          "target_gene": "Pik3cb",
+          "ensembl_gene": "ENSRNOG00000016384"
+        },
+        {
+          "human_uniprot": "O00329",
+          "original_uniprot": "A0A8I5Y949",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cd",
+          "ensembl_gene": "ENSRNOG00000016846"
+        },
+        {
+          "human_uniprot": "P48736",
+          "original_uniprot": "D3ZFJ0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3cg",
+          "ensembl_gene": "ENSRNOG00000009385"
+        },
+        {
+          "human_uniprot": "P27986",
+          "original_uniprot": "A6I5C6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r1",
+          "ensembl_gene": "ENSRNOG00000018903"
+        },
+        {
+          "human_uniprot": "O00459",
+          "original_uniprot": "A6KA00",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r2",
+          "ensembl_gene": "ENSRNOG00000019228"
+        },
+        {
+          "human_uniprot": "O00459",
+          "original_uniprot": "F7F9A3",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r2",
+          "ensembl_gene": "ENSRNOG00000019228"
+        },
+        {
+          "human_uniprot": "Q92569",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Pik3r3",
+          "ensembl_gene": "ENSRNOG00000000145"
+        }
       ],
       "isCustom": false,
       "cx": 571.82846875,
@@ -420,20 +1059,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.3309
+      "strokeWidth": 4.3309,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_18",
-      "originalLabel": "Src",
-      "displayLabel": "Src",
       "label": "Src",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "SRC"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P12931"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P12931",
+          "original_uniprot": "P05480",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Src",
+          "ensembl_gene": "ENSMUSG00000027646"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P12931",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Src",
+          "ensembl_gene": "ENSRNOG00000009495"
+        }
       ],
       "isCustom": false,
       "cx": 334.1347875,
@@ -447,20 +1103,30 @@
     },
     {
       "id": "cst_overlay_19",
-      "originalLabel": "NOS",
-      "displayLabel": "NOS",
       "label": "NOS",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "NOS3",
-        "NOS2",
-        "NOS1"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P29474"
       ],
-      "suggested_uniprot_ids": [
-        "P29474",
-        "P35228",
-        "P29475"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P29474",
+          "original_uniprot": "P60324",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Nanos3",
+          "ensembl_gene": "ENSMUSG00000056155"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P29474",
+          "original_uniprot": "D4A138",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Nanos3",
+          "ensembl_gene": "ENSRNOG00000031593"
+        }
       ],
       "isCustom": false,
       "cx": 334.81738125000004,
@@ -470,12 +1136,11 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.370690000000001
+      "strokeWidth": 4.370690000000001,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_20",
-      "originalLabel": "Akt",
-      "displayLabel": "Akt",
       "label": "Akt",
       "annotation": "",
       "mappingType": "cst_index",
@@ -484,10 +1149,60 @@
         "AKT2",
         "AKT3"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P31749",
         "P31751",
         "Q9Y243"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P31749",
+          "original_uniprot": "P31750",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt1",
+          "ensembl_gene": "ENSMUSG00000001729"
+        },
+        {
+          "human_uniprot": "P31751",
+          "original_uniprot": "Q60823",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt2",
+          "ensembl_gene": "ENSMUSG00000004056"
+        },
+        {
+          "human_uniprot": "Q9Y243",
+          "original_uniprot": "Q9WUA6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt3",
+          "ensembl_gene": "ENSMUSG00000019699"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P31749",
+          "original_uniprot": "A0A8I5YBI2",
+          "added_swiss_prot_ids": [
+            "P47196"
+          ],
+          "target_gene": "Akt1",
+          "ensembl_gene": "ENSRNOG00000028629"
+        },
+        {
+          "human_uniprot": "P31751",
+          "original_uniprot": "F7EKK8",
+          "added_swiss_prot_ids": [
+            "P47197"
+          ],
+          "target_gene": "Akt2",
+          "ensembl_gene": "ENSRNOG00000018677"
+        },
+        {
+          "human_uniprot": "Q9Y243",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Akt3",
+          "ensembl_gene": "ENSRNOG00000021497"
+        }
       ],
       "isCustom": false,
       "cx": 510.68568750000003,
@@ -501,16 +1216,53 @@
     },
     {
       "id": "cst_overlay_21",
-      "originalLabel": "-Erk1/2",
-      "displayLabel": "Erk1/2",
       "label": "Erk1/2",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "MAPK3"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P27361",
+        "P28482"
       ],
-      "suggested_uniprot_ids": [
-        "P27361"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": "Q63844",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk3",
+          "ensembl_gene": "ENSMUSG00000063065"
+        },
+        {
+          "human_uniprot": "P28482",
+          "original_uniprot": "P63085",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk1",
+          "ensembl_gene": "ENSMUSG00000063358"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk3",
+          "ensembl_gene": "ENSRNOG00000053583"
+        },
+        {
+          "human_uniprot": "P27361",
+          "original_uniprot": "A0A8I6GKL7",
+          "added_swiss_prot_ids": [],
+          "ensembl_gene": "ENSRNOG00000067941"
+        },
+        {
+          "human_uniprot": "P28482",
+          "original_uniprot": "A0A8I6A252",
+          "added_swiss_prot_ids": [
+            "P63086"
+          ],
+          "target_gene": "Mapk1",
+          "ensembl_gene": "ENSRNOG00000001849"
+        }
       ],
       "isCustom": false,
       "cx": 130.87869375,
@@ -520,20 +1272,52 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.624840000000001
+      "strokeWidth": 4.624840000000001,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_22",
-      "originalLabel": "Smad2/3",
-      "displayLabel": "Smad2/3",
       "label": "Smad2/3",
       "annotation": "",
-      "mappingType": "exact_gene",
-      "suggested_gene_symbols": [
-        "SMAD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q15796",
+        "P84022"
       ],
-      "suggested_uniprot_ids": [
-        "B7Z5N5"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q15796",
+          "original_uniprot": "Q62432",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Smad2",
+          "ensembl_gene": "ENSMUSG00000024563"
+        },
+        {
+          "human_uniprot": "P84022",
+          "original_uniprot": "Q8BUN5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Smad3",
+          "ensembl_gene": "ENSMUSG00000032402"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q15796",
+          "original_uniprot": "A0A8I5ZQC4",
+          "added_swiss_prot_ids": [
+            "O70436"
+          ],
+          "target_gene": "Smad2",
+          "ensembl_gene": "ENSRNOG00000018140"
+        },
+        {
+          "human_uniprot": "P84022",
+          "original_uniprot": "P84025",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Smad2",
+          "ensembl_gene": "ENSRNOG00000008620"
+        }
       ],
       "isCustom": false,
       "cx": 456.80274375,
@@ -543,20 +1327,45 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 5.48182
+      "strokeWidth": 5.48182,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_23",
-      "originalLabel": "p38",
-      "displayLabel": "p38 MAPK",
       "label": "p38 MAPK",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "MAPK14"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q16539"
       ],
-      "suggested_uniprot_ids": [
-        "B4E0K5"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16539",
+          "original_uniprot": "P47811",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk14",
+          "ensembl_gene": "ENSMUSG00000053436"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16539",
+          "original_uniprot": "A6JJR8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mapk14",
+          "ensembl_gene": "ENSRNOG00000000513"
+        },
+        {
+          "human_uniprot": "Q16539",
+          "original_uniprot": "G3V617",
+          "added_swiss_prot_ids": [
+            "P70618",
+            "P70618-2"
+          ],
+          "target_gene": "Mapk14",
+          "ensembl_gene": "ENSRNOG00000000513"
+        }
       ],
       "isCustom": false,
       "cx": 407.6362125,
@@ -566,20 +1375,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 5.950100000000001
+      "strokeWidth": 5.950100000000001,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_24",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1α",
       "label": "HIF1α",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q16665"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSMUSG00000021109"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "D4A8P8",
+          "added_swiss_prot_ids": [
+            "O35800"
+          ],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSRNOG00000008292"
+        }
       ],
       "isCustom": false,
       "cx": 132.3578875,
@@ -589,20 +1415,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_25",
-      "originalLabel": "HIF1",
-      "displayLabel": "HIF1α",
       "label": "HIF1α",
       "annotation": "",
-      "mappingType": "alias",
-      "suggested_gene_symbols": [
-        "SETD2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q16665"
       ],
-      "suggested_uniprot_ids": [
-        "Q9BYW2"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSMUSG00000021109"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "original_uniprot": "D4A8P8",
+          "added_swiss_prot_ids": [
+            "O35800"
+          ],
+          "target_gene": "Hif1a",
+          "ensembl_gene": "ENSRNOG00000008292"
+        }
       ],
       "isCustom": false,
       "cx": 98.81755625,
@@ -612,12 +1455,11 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.41738
+      "strokeWidth": 4.41738,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_26",
-      "originalLabel": "MMP",
-      "displayLabel": "MMP",
       "label": "MMP",
       "annotation": "",
       "mappingType": "cst_index",
@@ -646,7 +1488,7 @@
         "MMP8",
         "MMP9"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P03956",
         "P09238",
         "P24347",
@@ -671,6 +1513,356 @@
         "P22894",
         "P14780"
       ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P03956",
+          "original_uniprot": "G5E8A9",
+          "added_swiss_prot_ids": [
+            "Q9EPL6"
+          ],
+          "target_gene": "Mmp1b",
+          "ensembl_gene": "ENSMUSG00000041620"
+        },
+        {
+          "human_uniprot": "P03956",
+          "original_uniprot": "Q9EPL5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp1a",
+          "ensembl_gene": "ENSMUSG00000043089"
+        },
+        {
+          "human_uniprot": "P24347",
+          "original_uniprot": "Q02853",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp11",
+          "ensembl_gene": "ENSMUSG00000000901"
+        },
+        {
+          "human_uniprot": "P39900",
+          "original_uniprot": "P34960",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp12",
+          "ensembl_gene": "ENSMUSG00000049723"
+        },
+        {
+          "human_uniprot": "P45452",
+          "original_uniprot": "P33435",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp13",
+          "ensembl_gene": "ENSMUSG00000050578"
+        },
+        {
+          "human_uniprot": "P50281",
+          "original_uniprot": "P53690",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp14",
+          "ensembl_gene": "ENSMUSG00000000957"
+        },
+        {
+          "human_uniprot": "P51511",
+          "original_uniprot": "O54732",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp15",
+          "ensembl_gene": "ENSMUSG00000031790"
+        },
+        {
+          "human_uniprot": "P51512",
+          "original_uniprot": "Q9WTR0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp16",
+          "ensembl_gene": "ENSMUSG00000028226"
+        },
+        {
+          "human_uniprot": "Q9ULZ9",
+          "original_uniprot": "Q9R0S3",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp17",
+          "ensembl_gene": "ENSMUSG00000029436"
+        },
+        {
+          "human_uniprot": "Q99542",
+          "original_uniprot": "Q9JHI0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp19",
+          "ensembl_gene": "ENSMUSG00000025355"
+        },
+        {
+          "human_uniprot": "P08253",
+          "original_uniprot": "P33434",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp2",
+          "ensembl_gene": "ENSMUSG00000031740"
+        },
+        {
+          "human_uniprot": "O60882",
+          "original_uniprot": "Q3U435",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp25",
+          "ensembl_gene": "ENSMUSG00000023903"
+        },
+        {
+          "human_uniprot": "O75900",
+          "original_uniprot": "O88676",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp23",
+          "ensembl_gene": "ENSMUSG00000029061"
+        },
+        {
+          "human_uniprot": "Q9Y5R2",
+          "original_uniprot": "Q9R0S2",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp24",
+          "ensembl_gene": "ENSMUSG00000027612"
+        },
+        {
+          "human_uniprot": "Q9NPA2",
+          "original_uniprot": "Q3U435",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp25",
+          "ensembl_gene": "ENSMUSG00000023903"
+        },
+        {
+          "human_uniprot": "Q9H306",
+          "original_uniprot": "D3Z6I1",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp27",
+          "ensembl_gene": "ENSMUSG00000070323"
+        },
+        {
+          "human_uniprot": "Q9H239",
+          "original_uniprot": "Q8CGV8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp28",
+          "ensembl_gene": "ENSMUSG00000020682"
+        },
+        {
+          "human_uniprot": "P08254",
+          "original_uniprot": "P28862",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp3",
+          "ensembl_gene": "ENSMUSG00000043613"
+        },
+        {
+          "human_uniprot": "P09237",
+          "original_uniprot": "Q10738",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp7",
+          "ensembl_gene": "ENSMUSG00000018623"
+        },
+        {
+          "human_uniprot": "P22894",
+          "original_uniprot": "O70138",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp8",
+          "ensembl_gene": "ENSMUSG00000005800"
+        },
+        {
+          "human_uniprot": "P14780",
+          "original_uniprot": "P41245",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp9",
+          "ensembl_gene": "ENSMUSG00000017737"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P03956",
+          "original_uniprot": "D3ZRZ2",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp1b",
+          "ensembl_gene": "ENSRNOG00000008881"
+        },
+        {
+          "human_uniprot": "P03956",
+          "original_uniprot": "B5DFD5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp1",
+          "ensembl_gene": "ENSRNOG00000032353"
+        },
+        {
+          "human_uniprot": "P24347",
+          "original_uniprot": "Q499S5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp11",
+          "ensembl_gene": "ENSRNOG00000028344"
+        },
+        {
+          "human_uniprot": "P39900",
+          "original_uniprot": "A0A8I6AB53",
+          "added_swiss_prot_ids": [
+            "Q63341"
+          ],
+          "target_gene": "Mmp12",
+          "ensembl_gene": "ENSRNOG00000030187"
+        },
+        {
+          "human_uniprot": "P45452",
+          "original_uniprot": "A6JN28",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp13",
+          "ensembl_gene": "ENSRNOG00000008478"
+        },
+        {
+          "human_uniprot": "P45452",
+          "original_uniprot": "G3V742",
+          "added_swiss_prot_ids": [
+            "P23097"
+          ],
+          "target_gene": "Mmp13",
+          "ensembl_gene": "ENSRNOG00000008478"
+        },
+        {
+          "human_uniprot": "P50281",
+          "original_uniprot": "Q10739",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp14",
+          "ensembl_gene": "ENSRNOG00000010947"
+        },
+        {
+          "human_uniprot": "P51511",
+          "original_uniprot": "A6JY10",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp15",
+          "ensembl_gene": "ENSRNOG00000012622"
+        },
+        {
+          "human_uniprot": "P51511",
+          "original_uniprot": "D3ZCG5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp15",
+          "ensembl_gene": "ENSRNOG00000012622"
+        },
+        {
+          "human_uniprot": "P51512",
+          "original_uniprot": "A6IIB9",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp16",
+          "ensembl_gene": "ENSRNOG00000005708"
+        },
+        {
+          "human_uniprot": "P51512",
+          "original_uniprot": "F1M7F5",
+          "added_swiss_prot_ids": [
+            "O35548",
+            "O35548-2"
+          ],
+          "target_gene": "Mmp16",
+          "ensembl_gene": "ENSRNOG00000005708"
+        },
+        {
+          "human_uniprot": "Q9ULZ9",
+          "original_uniprot": "D3ZXJ0",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp17",
+          "ensembl_gene": "ENSRNOG00000023643"
+        },
+        {
+          "human_uniprot": "Q99542",
+          "original_uniprot": "A6KSI7",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp19",
+          "ensembl_gene": "ENSRNOG00000006778"
+        },
+        {
+          "human_uniprot": "Q99542",
+          "original_uniprot": "F7EUD4",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp19",
+          "ensembl_gene": "ENSRNOG00000006778"
+        },
+        {
+          "human_uniprot": "P08253",
+          "original_uniprot": "P33436",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp2",
+          "ensembl_gene": "ENSRNOG00000016695"
+        },
+        {
+          "human_uniprot": "O60882",
+          "original_uniprot": "A0A8I6ABC2",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp25",
+          "ensembl_gene": "ENSRNOG00000071032"
+        },
+        {
+          "human_uniprot": "O75900",
+          "original_uniprot": "O88272",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp23",
+          "ensembl_gene": "ENSRNOG00000017477"
+        },
+        {
+          "human_uniprot": "Q9Y5R2",
+          "original_uniprot": "Q99PW6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp24",
+          "ensembl_gene": "ENSRNOG00000047028"
+        },
+        {
+          "human_uniprot": "Q9NPA2",
+          "original_uniprot": "A0A8I6ABC2",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp25",
+          "ensembl_gene": "ENSRNOG00000071032"
+        },
+        {
+          "human_uniprot": "Q9H306",
+          "original_uniprot": "D3ZQ07",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp27",
+          "ensembl_gene": "ENSRNOG00000040208"
+        },
+        {
+          "human_uniprot": "Q9H239",
+          "original_uniprot": "A1EC81",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp28",
+          "ensembl_gene": "ENSRNOG00000047940"
+        },
+        {
+          "human_uniprot": "P08254",
+          "original_uniprot": "A0A0G2KA34",
+          "added_swiss_prot_ids": [
+            "P03957"
+          ],
+          "target_gene": "Mmp3",
+          "ensembl_gene": "ENSRNOG00000032626"
+        },
+        {
+          "human_uniprot": "P09237",
+          "original_uniprot": "A0A8I5ZMN5",
+          "added_swiss_prot_ids": [
+            "P50280"
+          ],
+          "target_gene": "Mmp7",
+          "ensembl_gene": "ENSRNOG00000010507"
+        },
+        {
+          "human_uniprot": "P22894",
+          "original_uniprot": "A6JN36",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Mmp8",
+          "ensembl_gene": "ENSRNOG00000009907"
+        },
+        {
+          "human_uniprot": "P22894",
+          "original_uniprot": "G3V7D0",
+          "added_swiss_prot_ids": [
+            "O88766"
+          ],
+          "target_gene": "Mmp8",
+          "ensembl_gene": "ENSRNOG00000009907"
+        },
+        {
+          "human_uniprot": "P14780",
+          "original_uniprot": "D3ZYK8",
+          "added_swiss_prot_ids": [
+            "P50282"
+          ],
+          "target_gene": "Mmp9",
+          "ensembl_gene": "ENSRNOG00000017539"
+        }
+      ],
       "isCustom": false,
       "cx": 362.43358125,
       "cy": 431.77324999999996,
@@ -683,16 +1875,30 @@
     },
     {
       "id": "cst_overlay_27",
-      "originalLabel": "Cox2",
-      "displayLabel": "Cox2",
       "label": "Cox2",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "MT-CO2"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P35354"
       ],
-      "suggested_uniprot_ids": [
-        "P00403"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P35354",
+          "original_uniprot": "Q05769",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Ptgs2",
+          "ensembl_gene": "ENSMUSG00000032487"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P35354",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Ptgs2",
+          "ensembl_gene": "ENSRNOG00000002525"
+        }
       ],
       "isCustom": false,
       "cx": 395.03221875,
@@ -702,20 +1908,46 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.033970000000001
+      "strokeWidth": 4.033970000000001,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_28",
-      "originalLabel": "VEGFR2",
-      "displayLabel": "VEGFR2",
       "label": "VEGFR2",
       "annotation": "",
       "mappingType": "alias",
       "suggested_gene_symbols": [
         "KDR"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P35968"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P35968",
+          "original_uniprot": "P35918",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Kdr",
+          "ensembl_gene": "ENSMUSG00000062960"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P35968",
+          "original_uniprot": "A0A9K3Y7B7",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Kdr",
+          "ensembl_gene": "ENSRNOG00000046829"
+        },
+        {
+          "human_uniprot": "P35968",
+          "original_uniprot": "Q5PQU0",
+          "added_swiss_prot_ids": [
+            "O08775"
+          ],
+          "target_gene": "Kdr",
+          "ensembl_gene": "ENSRNOG00000046829"
+        }
       ],
       "isCustom": false,
       "cx": 243.72428538842973,
@@ -729,16 +1961,37 @@
     },
     {
       "id": "cst_overlay_29",
-      "originalLabel": "VEGF",
-      "displayLabel": "VEGF",
       "label": "VEGF",
       "annotation": "",
       "mappingType": "alias",
       "suggested_gene_symbols": [
         "VEGFA"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P15692"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P15692",
+          "original_uniprot": "Q00731",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Vegfa",
+          "ensembl_gene": "ENSMUSG00000023951"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P15692",
+          "original_uniprot": "G8JLS5",
+          "added_swiss_prot_ids": [
+            "P16612",
+            "P16612-2",
+            "P16612-3",
+            "P16612-4"
+          ],
+          "target_gene": "Vegfa",
+          "ensembl_gene": "ENSRNOG00000019598"
+        }
       ],
       "isCustom": false,
       "cx": 94.50239917355371,
@@ -752,16 +2005,34 @@
     },
     {
       "id": "cst_overlay_30",
-      "originalLabel": "Tie2",
-      "displayLabel": "Tie2",
       "label": "Tie2",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "TEK"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q02763"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "original_uniprot": "B1AWS8",
+          "added_swiss_prot_ids": [
+            "Q02858"
+          ],
+          "target_gene": "Tek",
+          "ensembl_gene": "ENSMUSG00000006386"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Tek",
+          "ensembl_gene": "ENSRNOG00000008587"
+        }
       ],
       "isCustom": false,
       "cx": 303.28094958677684,
@@ -775,16 +2046,88 @@
     },
     {
       "id": "cst_overlay_31",
-      "originalLabel": "FGFR",
-      "displayLabel": "FGFR",
       "label": "FGFR",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "FGFR4"
-      ],
-      "suggested_uniprot_ids": [
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P11362",
+        "P21802",
+        "P22607",
         "P22455"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P11362",
+          "original_uniprot": "P16092",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Fgfr1",
+          "ensembl_gene": "ENSMUSG00000031565"
+        },
+        {
+          "human_uniprot": "P21802",
+          "original_uniprot": "E9QK53",
+          "added_swiss_prot_ids": [
+            "P21803",
+            "P21803-2"
+          ],
+          "target_gene": "Fgfr2",
+          "ensembl_gene": "ENSMUSG00000030849"
+        },
+        {
+          "human_uniprot": "P22607",
+          "original_uniprot": "E9QNJ9",
+          "added_swiss_prot_ids": [
+            "Q61851",
+            "Q61851-2"
+          ],
+          "target_gene": "Fgfr3",
+          "ensembl_gene": "ENSMUSG00000054252"
+        },
+        {
+          "human_uniprot": "P22455",
+          "original_uniprot": "A0A0R4IZY3",
+          "added_swiss_prot_ids": [
+            "Q03142",
+            "Q03142-2"
+          ],
+          "target_gene": "Fgfr4",
+          "ensembl_gene": "ENSMUSG00000005320"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P11362",
+          "original_uniprot": "F1LM54",
+          "added_swiss_prot_ids": [
+            "Q04589"
+          ],
+          "target_gene": "Fgfr1",
+          "ensembl_gene": "ENSRNOG00000016050"
+        },
+        {
+          "human_uniprot": "P21802",
+          "original_uniprot": "F1LSG7",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Fgfr2",
+          "ensembl_gene": "ENSRNOG00000016374"
+        },
+        {
+          "human_uniprot": "P22607",
+          "original_uniprot": "A0A0G2K210",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Fgfr3",
+          "ensembl_gene": "ENSRNOG00000016818"
+        },
+        {
+          "human_uniprot": "P22455",
+          "original_uniprot": "A0A8L2QQB7",
+          "added_swiss_prot_ids": [
+            "Q498D6"
+          ],
+          "target_gene": "Fgfr4",
+          "ensembl_gene": "ENSRNOG00000016763"
+        }
       ],
       "isCustom": false,
       "cx": 402.58793801652905,
@@ -794,20 +2137,39 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.3056
+      "strokeWidth": 4.3056,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_32",
-      "originalLabel": "IGFR",
-      "displayLabel": "IGFR",
       "label": "IGFR",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "IGF1R"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P08069"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P08069",
+          "original_uniprot": "E9QNX9",
+          "added_swiss_prot_ids": [
+            "Q60751"
+          ],
+          "target_gene": "Igf1r",
+          "ensembl_gene": "ENSMUSG00000005533"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P08069",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Igf1r",
+          "ensembl_gene": "ENSRNOG00000014187"
+        }
       ],
       "isCustom": false,
       "cx": 483.8528157024794,
@@ -821,16 +2183,30 @@
     },
     {
       "id": "cst_overlay_33",
-      "originalLabel": "EGFR",
-      "displayLabel": "EGFR",
       "label": "EGFR",
       "annotation": "",
-      "mappingType": "exact_gene",
-      "suggested_gene_symbols": [
-        "EGFR"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P00533"
       ],
-      "suggested_uniprot_ids": [
-        "C9JYS6"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P00533",
+          "original_uniprot": "Q01279",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Egfr",
+          "ensembl_gene": "ENSMUSG00000020122"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P00533",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Egfr",
+          "ensembl_gene": "ENSRNOG00000004332"
+        }
       ],
       "isCustom": false,
       "cx": 521.2107545454546,
@@ -840,20 +2216,42 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.3056
+      "strokeWidth": 4.3056,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_34",
-      "originalLabel": "PDGFR--",
-      "displayLabel": "PDGFR-β",
       "label": "PDGFR-β",
       "annotation": "",
       "mappingType": "alias",
       "suggested_gene_symbols": [
         "PDGFRB"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P09619"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P09619",
+          "original_uniprot": "E9QN12",
+          "added_swiss_prot_ids": [
+            "P05622",
+            "P05622-2"
+          ],
+          "target_gene": "Pdgfrb",
+          "ensembl_gene": "ENSMUSG00000024620"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P09619",
+          "original_uniprot": "A0A8L2R1W6",
+          "added_swiss_prot_ids": [
+            "Q05030"
+          ],
+          "target_gene": "Pdgfrb",
+          "ensembl_gene": "ENSRNOG00000018461"
+        }
       ],
       "isCustom": false,
       "cx": 143.21845728925624,
@@ -867,8 +2265,6 @@
     },
     {
       "id": "cst_overlay_35",
-      "originalLabel": "ROBO",
-      "displayLabel": "ROBO",
       "label": "ROBO",
       "annotation": "",
       "mappingType": "cst_index",
@@ -878,11 +2274,80 @@
         "ROBO3",
         "ROBO4"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q9Y6N7",
         "Q9HCK4",
         "Q96MS0",
         "Q8WZ75"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q9Y6N7",
+          "original_uniprot": "G5E843",
+          "added_swiss_prot_ids": [
+            "O89026"
+          ],
+          "target_gene": "Robo1",
+          "ensembl_gene": "ENSMUSG00000022883"
+        },
+        {
+          "human_uniprot": "Q9HCK4",
+          "original_uniprot": "A0AAQ4VMV1",
+          "added_swiss_prot_ids": [
+            "Q7TPD3",
+            "Q7TPD3-2"
+          ],
+          "target_gene": "Robo2",
+          "ensembl_gene": "ENSMUSG00000052516"
+        },
+        {
+          "human_uniprot": "Q96MS0",
+          "original_uniprot": "Q9Z2I4",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Robo3",
+          "ensembl_gene": "ENSMUSG00000032128"
+        },
+        {
+          "human_uniprot": "Q8WZ75",
+          "original_uniprot": "Q8C310",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Robo4",
+          "ensembl_gene": "ENSMUSG00000032125"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q9Y6N7",
+          "original_uniprot": "A0A0G2JW21",
+          "added_swiss_prot_ids": [
+            "O55005"
+          ],
+          "target_gene": "Robo1",
+          "ensembl_gene": "ENSRNOG00000029614"
+        },
+        {
+          "human_uniprot": "Q9HCK4",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Robo2",
+          "ensembl_gene": "ENSRNOG00000029598"
+        },
+        {
+          "human_uniprot": "Q96MS0",
+          "original_uniprot": "A0A8I6AJI9",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Robo3",
+          "ensembl_gene": "ENSRNOG00000030016"
+        },
+        {
+          "human_uniprot": "Q8WZ75",
+          "original_uniprot": "F1M7B9",
+          "added_swiss_prot_ids": [
+            "Q80W87"
+          ],
+          "target_gene": "Robo4",
+          "ensembl_gene": "ENSRNOG00000049289"
+        }
       ],
       "isCustom": false,
       "cx": 577.7188768595041,
@@ -896,8 +2361,6 @@
     },
     {
       "id": "cst_overlay_36",
-      "originalLabel": "Notch",
-      "displayLabel": "Notch",
       "label": "Notch",
       "annotation": "",
       "mappingType": "cst_index",
@@ -907,11 +2370,75 @@
         "NOTCH3",
         "NOTCH4"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P46531",
         "Q04721",
         "Q9UM47",
         "Q99466"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P46531",
+          "original_uniprot": "Q01705",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Notch1",
+          "ensembl_gene": "ENSMUSG00000026923"
+        },
+        {
+          "human_uniprot": "Q04721",
+          "original_uniprot": "O35516",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Notch2",
+          "ensembl_gene": "ENSMUSG00000027878"
+        },
+        {
+          "human_uniprot": "Q9UM47",
+          "original_uniprot": "Q61982",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Notch3",
+          "ensembl_gene": "ENSMUSG00000038146"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P46531",
+          "original_uniprot": "Q07008",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Notch1",
+          "ensembl_gene": "ENSRNOG00000019322"
+        },
+        {
+          "human_uniprot": "Q04721",
+          "original_uniprot": "A6K3C8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Notch2",
+          "ensembl_gene": "ENSRNOG00000018835"
+        },
+        {
+          "human_uniprot": "Q04721",
+          "original_uniprot": "G3V8G9",
+          "added_swiss_prot_ids": [
+            "Q9QW30"
+          ],
+          "target_gene": "Notch2",
+          "ensembl_gene": "ENSRNOG00000018835"
+        },
+        {
+          "human_uniprot": "Q9UM47",
+          "original_uniprot": "F1LQX7",
+          "added_swiss_prot_ids": [
+            "Q9R172"
+          ],
+          "target_gene": "Notch3",
+          "ensembl_gene": "ENSRNOG00000004346"
+        },
+        {
+          "human_uniprot": "Q99466",
+          "original_uniprot": "A6KTE6",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Notch4",
+          "ensembl_gene": "ENSRNOG00000000442"
+        }
       ],
       "isCustom": false,
       "cx": 613.9468203305786,
@@ -925,16 +2452,41 @@
     },
     {
       "id": "cst_overlay_48",
-      "originalLabel": "TCEB2",
-      "displayLabel": "TCEB2",
       "label": "TCEB2",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "ELOB"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q15370"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q15370",
+          "original_uniprot": "P62869",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Elob",
+          "ensembl_gene": "ENSMUSG00000055839"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q15370",
+          "original_uniprot": "A0A8I5ZLR5",
+          "added_swiss_prot_ids": [
+            "P62870"
+          ],
+          "target_gene": "Elob",
+          "ensembl_gene": "ENSRNOG00000004814"
+        },
+        {
+          "human_uniprot": "Q15370",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Elobl7",
+          "ensembl_gene": "ENSRNOG00000062517"
+        }
       ],
       "isCustom": true,
       "cx": 63.32394375,
@@ -948,16 +2500,38 @@
     },
     {
       "id": "cst_overlay_49",
-      "originalLabel": "Rbx1",
-      "displayLabel": "Rbx1",
       "label": "Rbx1",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "RBX1"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P62877"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P62877",
+          "original_uniprot": "P62878",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Rbx1",
+          "ensembl_gene": "ENSMUSG00000022400"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P62877",
+          "original_uniprot": "A0A0G2JUC8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Rbx1",
+          "ensembl_gene": "ENSRNOG00000058914"
+        },
+        {
+          "human_uniprot": "P62877",
+          "original_uniprot": "A0A8I6AHI6",
+          "added_swiss_prot_ids": [],
+          "ensembl_gene": "ENSRNOG00000066935"
+        }
       ],
       "isCustom": true,
       "cx": 112.38263125,
@@ -971,16 +2545,32 @@
     },
     {
       "id": "cst_overlay_50",
-      "originalLabel": "Cul2",
-      "displayLabel": "Cul2",
       "label": "Cul2",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "CUL2"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q13617"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q13617",
+          "original_uniprot": "Q9D4H8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Cul2",
+          "ensembl_gene": "ENSMUSG00000024231"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q13617",
+          "original_uniprot": "D4A0H4",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Cul2",
+          "ensembl_gene": "ENSRNOG00000015292"
+        }
       ],
       "isCustom": true,
       "cx": 97.573725,
@@ -994,16 +2584,32 @@
     },
     {
       "id": "cst_overlay_51",
-      "originalLabel": "VHL",
-      "displayLabel": "VHL",
       "label": "VHL",
       "annotation": "",
       "mappingType": "exact_gene",
       "suggested_gene_symbols": [
         "VHL"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P40337"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P40337",
+          "original_uniprot": "P40338",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Vhl",
+          "ensembl_gene": "ENSMUSG00000033933"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P40337",
+          "original_uniprot": "Q64259",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Vhl",
+          "ensembl_gene": "ENSRNOG00000010258"
+        }
       ],
       "isCustom": true,
       "cx": 101.4297,
@@ -1017,16 +2623,49 @@
     },
     {
       "id": "cst_overlay_52",
-      "originalLabel": "PLCλ",
-      "displayLabel": "PLCλ",
       "label": "PLCλ",
       "annotation": "",
-      "mappingType": "forced_review",
-      "suggested_gene_symbols": [
-        "PLCH1"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P19174",
+        "P16885"
       ],
-      "suggested_uniprot_ids": [
-        "Q4KWH8"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P19174",
+          "original_uniprot": "A2A4A6",
+          "added_swiss_prot_ids": [
+            "Q62077"
+          ],
+          "target_gene": "Plcg1",
+          "ensembl_gene": "ENSMUSG00000016933"
+        },
+        {
+          "human_uniprot": "P16885",
+          "original_uniprot": "Q8CIH5",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Plcg2",
+          "ensembl_gene": "ENSMUSG00000034330"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P19174",
+          "original_uniprot": "A0A8I6ACY2",
+          "added_swiss_prot_ids": [
+            "P10686"
+          ],
+          "target_gene": "Plcg1",
+          "ensembl_gene": "ENSRNOG00000051490"
+        },
+        {
+          "human_uniprot": "P16885",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Plcg2",
+          "ensembl_gene": "ENSRNOG00000051986"
+        }
       ],
       "isCustom": true,
       "cx": 499.89451875000003,
@@ -1036,20 +2675,49 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_53",
-      "originalLabel": "FAK",
-      "displayLabel": "FAK",
       "label": "FAK",
       "annotation": "",
       "mappingType": "cst_index",
       "suggested_gene_symbols": [
         "PTK2"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q05397"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q05397",
+          "original_uniprot": "A0A5F8MPY3",
+          "added_swiss_prot_ids": [
+            "P34152",
+            "P34152-2",
+            "P34152-4",
+            "P34152-5",
+            "P34152-6",
+            "P34152-7",
+            "P34152-8",
+            "P34152-9"
+          ],
+          "target_gene": "Ptk2",
+          "ensembl_gene": "ENSMUSG00000022607"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q05397",
+          "original_uniprot": "A0A8L2Q4U8",
+          "added_swiss_prot_ids": [
+            "O35346",
+            "O35346-2"
+          ],
+          "target_gene": "Ptk2",
+          "ensembl_gene": "ENSRNOG00000007916"
+        }
       ],
       "isCustom": true,
       "cx": 368.3588874999999,
@@ -1063,16 +2731,36 @@
     },
     {
       "id": "cst_overlay_54",
-      "originalLabel": "PAI-1",
-      "displayLabel": "PAI-1",
       "label": "PAI-1",
       "annotation": "",
       "mappingType": "forced_review",
       "suggested_gene_symbols": [
         "SERPINE1"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "P05121"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P05121",
+          "original_uniprot": "G5E899",
+          "added_swiss_prot_ids": [
+            "P22777"
+          ],
+          "target_gene": "Serpine1",
+          "ensembl_gene": "ENSMUSG00000037411"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P05121",
+          "original_uniprot": "F1LM16",
+          "added_swiss_prot_ids": [
+            "P20961"
+          ],
+          "target_gene": "Serpine1",
+          "ensembl_gene": "ENSRNOG00000001414"
+        }
       ],
       "isCustom": true,
       "cx": 362.72168124999996,
@@ -1086,16 +2774,30 @@
     },
     {
       "id": "cst_overlay_55",
-      "originalLabel": "elF4E1",
-      "displayLabel": "elF4E1",
       "label": "elF4E1",
       "annotation": "",
-      "mappingType": "forced_review",
-      "suggested_gene_symbols": [
-        "EIF4E"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "P06730"
       ],
-      "suggested_uniprot_ids": [
-        "D6RBW1"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P06730",
+          "original_uniprot": "P63073",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Eif4e",
+          "ensembl_gene": "ENSMUSG00000028156"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P06730",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Eif4e",
+          "ensembl_gene": "ENSRNOG00000052343"
+        }
       ],
       "isCustom": true,
       "cx": 353.87825624999994,
@@ -1105,20 +2807,37 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_56",
-      "originalLabel": "4E-BP1",
-      "displayLabel": "4E-BP1",
       "label": "4E-BP1",
       "annotation": "",
       "mappingType": "forced_review",
       "suggested_gene_symbols": [
         "EIF4EBP1"
       ],
-      "suggested_uniprot_ids": [
+      "human_uniprot_ids": [
         "Q13541"
+      ],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q13541",
+          "original_uniprot": "Q60876",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Eif4ebp1",
+          "ensembl_gene": "ENSMUSG00000031490"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q13541",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene": "Eif4ebp1",
+          "ensembl_gene": "ENSRNOG00000081081"
+        }
       ],
       "isCustom": true,
       "cx": 446.80236249999996,
@@ -1132,16 +2851,66 @@
     },
     {
       "id": "cst_overlay_57",
-      "originalLabel": "PHDs",
-      "displayLabel": "PHDs",
       "label": "PHDs",
       "annotation": "",
-      "mappingType": "forced_review",
-      "suggested_gene_symbols": [
-        "EGLN1"
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
+      "human_uniprot_ids": [
+        "Q9GZT9",
+        "Q96KS0",
+        "Q9H6Z9"
       ],
-      "suggested_uniprot_ids": [
-        "Q9GZT9"
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q9GZT9",
+          "original_uniprot": "Q91YE3",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Egln1",
+          "ensembl_gene": "ENSMUSG00000031987"
+        },
+        {
+          "human_uniprot": "Q96KS0",
+          "original_uniprot": "Q91YE2",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Egln2",
+          "ensembl_gene": "ENSMUSG00000058709"
+        },
+        {
+          "human_uniprot": "Q9H6Z9",
+          "original_uniprot": "A0A0R4J0H9",
+          "added_swiss_prot_ids": [
+            "Q91UZ4"
+          ],
+          "target_gene": "Egln3",
+          "ensembl_gene": "ENSMUSG00000035105"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q96KS0",
+          "original_uniprot": "A0A8I5ZS56",
+          "added_swiss_prot_ids": [
+            "Q6AYU4"
+          ],
+          "target_gene": "Egln2",
+          "ensembl_gene": "ENSRNOG00000020947"
+        },
+        {
+          "human_uniprot": "Q9H6Z9",
+          "original_uniprot": "A6HBJ8",
+          "added_swiss_prot_ids": [],
+          "target_gene": "Egln3",
+          "ensembl_gene": "ENSRNOG00000005053"
+        },
+        {
+          "human_uniprot": "Q9H6Z9",
+          "original_uniprot": "G3V6N9",
+          "added_swiss_prot_ids": [
+            "Q62630"
+          ],
+          "target_gene": "Egln3",
+          "ensembl_gene": "ENSRNOG00000005053"
+        }
       ],
       "isCustom": true,
       "cx": 241.47173125,
@@ -1151,17 +2920,18 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 1.0,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn9avyow_1",
-      "originalLabel": "",
-      "displayLabel": "",
       "label": "",
       "annotation": "",
       "mappingType": "unresolved",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 394.11882271758776,
       "cy": 556.6746002644337,
@@ -1174,13 +2944,13 @@
     },
     {
       "id": "cst_overlay_mnckzg01_2",
-      "originalLabel": "OH",
-      "displayLabel": "OH",
       "label": "OH",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 321.9734651084711,
       "cy": 131.3707658674189,
@@ -1201,13 +2971,13 @@
     },
     {
       "id": "cst_overlay_mnckzhb0_3",
-      "originalLabel": "OH",
-      "displayLabel": "OH",
       "label": "OH",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 279.79229651342973,
       "cy": 194.92003878702397,
@@ -1228,13 +2998,13 @@
     },
     {
       "id": "cst_overlay_mnckzi3j_4",
-      "originalLabel": "OH",
-      "displayLabel": "OH",
       "label": "OH",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 173.53846676136365,
       "cy": 240.84640409026798,
@@ -1255,13 +3025,13 @@
     },
     {
       "id": "cst_overlay_mnckzjyg_5",
-      "originalLabel": "Target Genes",
-      "displayLabel": "Target Genes",
       "label": "Target Genes",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 300.0819725464876,
       "cy": 372.2171699576869,
@@ -1282,13 +3052,13 @@
     },
     {
       "id": "cst_overlay_mnckzmqd_6",
-      "originalLabel": "HRE",
-      "displayLabel": "HRE",
       "label": "HRE",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 260.5704981663223,
       "cy": 370.6150874471086,
@@ -1309,13 +3079,13 @@
     },
     {
       "id": "cst_overlay_mnckznlb_7",
-      "originalLabel": "Degradation",
-      "displayLabel": "Degradation",
       "label": "Degradation",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 97.18521221590909,
       "cy": 370.0810599435825,
@@ -1336,13 +3106,13 @@
     },
     {
       "id": "cst_overlay_mnckzopx_8",
-      "originalLabel": "• Growth Factors\n• Cytokines\n• ECM Proteases",
-      "displayLabel": "• Growth Factors\n• Cytokines\n• ECM Proteases",
       "label": "• Growth Factors\n• Cytokines\n• ECM Proteases",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 487.4945064307852,
       "cy": 365.2748124118476,
@@ -1363,13 +3133,13 @@
     },
     {
       "id": "cst_overlay_mnckzuda_9",
-      "originalLabel": "Hypoxia",
-      "displayLabel": "Hypoxia",
       "label": "Hypoxia",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 326.778914695248,
       "cy": 284.6366593794076,
@@ -1390,13 +3160,13 @@
     },
     {
       "id": "cst_overlay_mnckzvs0_10",
-      "originalLabel": "Normoxia",
-      "displayLabel": "Normoxia",
       "label": "Normoxia",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 325.1770981663223,
       "cy": 206.66864386459804,
@@ -1417,13 +3187,13 @@
     },
     {
       "id": "cst_overlay_mnckzxgl_11",
-      "originalLabel": "E3 Ligase Complex",
-      "displayLabel": "E3 Ligase Complex",
       "label": "E3 Ligase Complex",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 103.05853948863637,
       "cy": 197.59017630465442,
@@ -1444,13 +3214,13 @@
     },
     {
       "id": "cst_overlay_mncl00u7_12",
-      "originalLabel": "Extracellular\nMatrix",
-      "displayLabel": "Extracellular\nMatrix",
       "label": "Extracellular\nMatrix",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 76.89553618285125,
       "cy": 444.3108829337094,
@@ -1471,13 +3241,13 @@
     },
     {
       "id": "cst_overlay_mncl05br_13",
-      "originalLabel": "Matrix Remodeling",
-      "displayLabel": "Matrix Remodeling",
       "label": "Matrix Remodeling",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 228.00022874483471,
       "cy": 440.5726904090268,
@@ -1498,13 +3268,13 @@
     },
     {
       "id": "cst_overlay_mncl0bkj_14",
-      "originalLabel": "Survival",
-      "displayLabel": "Survival",
       "label": "Survival",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 282.995929571281,
       "cy": 689.9635345557123,
@@ -1525,13 +3295,13 @@
     },
     {
       "id": "cst_overlay_mncl0cph_15",
-      "originalLabel": "Vascular\nPermeability",
-      "displayLabel": "Vascular\nPermeability",
       "label": "Vascular\nPermeability",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 335.3219361828513,
       "cy": 695.8378370944993,
@@ -1552,13 +3322,13 @@
     },
     {
       "id": "cst_overlay_mncl0flj_16",
-      "originalLabel": "Migration",
-      "displayLabel": "Migration",
       "label": "Migration",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 399.3945973398761,
       "cy": 691.5656170662905,
@@ -1579,13 +3349,13 @@
     },
     {
       "id": "cst_overlay_mncl0gyh_17",
-      "originalLabel": "Proliferation",
-      "displayLabel": "Proliferation",
       "label": "Proliferation",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 490.6981394886364,
       "cy": 691.0315895627645,
@@ -1606,13 +3376,13 @@
     },
     {
       "id": "cst_overlay_mncl0j3t_18",
-      "originalLabel": "Vascular\nGuidance",
-      "displayLabel": "Vascular\nGuidance",
       "label": "Vascular\nGuidance",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 535.5490022985538,
       "cy": 696.3718645980254,
@@ -1633,13 +3403,13 @@
     },
     {
       "id": "cst_overlay_mncl0lf8_19",
-      "originalLabel": "Cell Fate",
-      "displayLabel": "Cell Fate",
       "label": "Cell Fate",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 550.4992899018595,
       "cy": 660.5920218617771,
@@ -1660,13 +3430,13 @@
     },
     {
       "id": "cst_overlay_mncl0mzt_20",
-      "originalLabel": "Pericyte\nProliferation",
-      "displayLabel": "Pericyte\nProliferation",
       "label": "Pericyte\nProliferation",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 130.28942048037192,
       "cy": 689.9635345557123,
@@ -1687,13 +3457,13 @@
     },
     {
       "id": "cst_overlay_mncl0q0k_21",
-      "originalLabel": "Basement\nMembrane",
-      "displayLabel": "Basement\nMembrane",
       "label": "Basement\nMembrane",
       "annotation": "",
       "mappingType": "text",
       "suggested_gene_symbols": [],
-      "suggested_uniprot_ids": [],
+      "human_uniprot_ids": [],
+      "mouse_orthologs": [],
+      "rat_orthologs": [],
       "isCustom": true,
       "cx": 38.45193948863636,
       "cy": 565.0010987306065,

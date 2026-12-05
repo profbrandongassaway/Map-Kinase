@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "purpose": "Independent adjudication targets for reviewer-reported CST mapping cases.",
+  "source_policy": "Entries are derived from reviewer statements and canonical gene nomenclature, not from the application mapping tables.",
+  "entries": [
+    {"id": "LEDGER-RAC", "label_regex": "^Rac$", "expected_gene_symbols": ["RAC1", "RAC2"], "forbidden_gene_symbols": ["AKT1"], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-HIF1", "label_regex": "^HIF1$", "expected_gene_symbols": ["HIF1A", "EPAS1", "HIF3A"], "forbidden_gene_symbols": ["SETD2"], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-GBETAL", "label_regex": "^GbetaL(?: \\(mLST8\\))?$", "expected_gene_symbols": ["MLST8"], "forbidden_gene_symbols": ["RACK1"], "expected_kind": "protein", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-YAPTAZ", "label_regex": "^YAP/TAZ$", "expected_gene_symbols": ["YAP1", "WWTR1"], "forbidden_gene_symbols": ["TAFAZZIN"], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-CIP1", "label_regex": "^(?:p21|CIP1|p21 \\(CIP1\\))$", "expected_gene_symbols": ["CDKN1A"], "forbidden_gene_symbols": ["SLC12A9"], "expected_kind": "protein", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-CYCLIN-D", "label_regex": "^Cyclin D$", "expected_gene_symbols": ["CCND1", "CCND2", "CCND3"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-CDK46", "label_regex": "^CDK4/6$", "expected_gene_symbols": ["CDK4", "CDK6"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-ATMATR", "label_regex": "^ATM/ATR$", "expected_gene_symbols": ["ATM", "ATR"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-CHK12", "label_regex": "^Chk1/2$", "expected_gene_symbols": ["CHEK1", "CHEK2"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-METHYLATION", "label_regex": "^\\(Me[0-9][^)]*\\)$", "expected_gene_symbols": [], "forbidden_gene_symbols": ["ME1", "ME2", "ME3"], "expected_kind": "non_protein_annotation", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-AKT", "label_regex": "^Akt$", "expected_gene_symbols": ["AKT1", "AKT2", "AKT3"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-PI3K", "label_regex": "^PI3K$", "expected_gene_symbols": ["PIK3CA", "PIK3CB", "PIK3CD", "PIK3CG", "PIK3R1", "PIK3R2", "PIK3R3", "PIK3R4", "PIK3R5"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-RAS", "label_regex": "^Ras$", "expected_gene_symbols": ["HRAS", "KRAS", "NRAS"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-JNK", "label_regex": "^JNK$", "expected_gene_symbols": ["MAPK8", "MAPK9", "MAPK10"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-PKC", "label_regex": "^PKC$", "expected_gene_symbols": ["PRKCA", "PRKCB", "PRKCD", "PRKCE", "PRKCG", "PRKCI", "PRKCQ", "PRKCZ"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-NFKB", "label_regex": "^NF[-–—]?B$", "expected_gene_symbols": ["NFKB1", "NFKB2", "RELA", "RELB"], "forbidden_gene_symbols": ["B2M", "ITGB3"], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-ERK12", "label_regex": "^Erk1/2$", "expected_gene_symbols": ["MAPK1", "MAPK3"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-GBETAL-GREEK", "label_regex": "^GβL$", "expected_gene_symbols": ["MLST8"], "forbidden_gene_symbols": ["RACK1"], "expected_kind": "protein", "source": "reviewer_R2_issue2"},
+    {"id": "LEDGER-P53", "label_regex": "^p53$", "expected_gene_symbols": ["TP53"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"},
+    {"id": "LEDGER-BAX", "label_regex": "^Bax$", "expected_gene_symbols": ["BAX"], "forbidden_gene_symbols": ["SLC25A4"], "expected_kind": "protein", "source": "canonical_gene_symbol"},
+    {"id": "LEDGER-SOS", "label_regex": "^SOS$", "expected_gene_symbols": ["SOS1", "SOS2"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-LC3", "label_regex": "^LC3$", "expected_gene_symbols": ["MAP1LC3A", "MAP1LC3B", "MAP1LC3C"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-P38", "label_regex": "^p38$", "expected_gene_symbols": ["MAPK11", "MAPK12", "MAPK13", "MAPK14"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"},
+    {"id": "LEDGER-IKKALPHA", "label_regex": "^IKKα$|^IKK-alpha$", "expected_gene_symbols": ["CHUK"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"},
+    {"id": "LEDGER-NFKB-FRAGMENT", "label_regex": "^NF--B$", "expected_gene_symbols": ["NFKB1", "NFKB2", "RELA", "RELB"], "forbidden_gene_symbols": ["B2M", "ITGB3"], "expected_kind": "protein_family", "source": "fragment-normalization-review"},
+    {"id": "LEDGER-ERK", "label_regex": "^Erk$", "expected_gene_symbols": ["MAPK1", "MAPK3"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-P21", "label_regex": "^p21$", "expected_gene_symbols": ["CDKN1A"], "forbidden_gene_symbols": ["SLC12A9"], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P85", "label_regex": "^p85$", "expected_gene_symbols": ["PIK3R1"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-S6", "label_regex": "^S6$", "expected_gene_symbols": ["RPS6"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-BETA-CATENIN", "label_regex": "^β-catenin$|^beta-catenin$", "expected_gene_symbols": ["CTNNB1"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P15", "label_regex": "^p15$", "expected_gene_symbols": ["CDKN2B"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P52", "label_regex": "^p52$", "expected_gene_symbols": ["NFKB2"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P65", "label_regex": "^p65$", "expected_gene_symbols": ["RELA"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-RAF", "label_regex": "^Raf$", "expected_gene_symbols": ["ARAF", "BRAF", "RAF1"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-PKA", "label_regex": "^PKA$", "expected_gene_symbols": ["PRKACA", "PRKACB", "PRKACG"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-SHC", "label_regex": "^Shc$", "expected_gene_symbols": ["SHC1", "SHC2", "SHC3", "SHC4"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-GSK3", "label_regex": "^GSK-3$|^GSK3$", "expected_gene_symbols": ["GSK3A", "GSK3B"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-IKKB", "label_regex": "^IKKβ$|^IKK-beta$", "expected_gene_symbols": ["IKBKB"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-SRC", "label_regex": "^Src$", "expected_gene_symbols": ["SRC"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-MEK", "label_regex": "^MEK$", "expected_gene_symbols": ["MAP2K1", "MAP2K2"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-TAU", "label_regex": "^Tau$", "expected_gene_symbols": ["MAPT"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-BIP", "label_regex": "^BiP$", "expected_gene_symbols": ["HSPA5"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-IKKG", "label_regex": "^IKKγ$|^IKK-gamma$", "expected_gene_symbols": ["IKBKG"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-CBP-P300", "label_regex": "^CBP/p300$", "expected_gene_symbols": ["CREBBP", "EP300"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-NIK", "label_regex": "^NIK$", "expected_gene_symbols": ["MAP3K14"], "forbidden_gene_symbols": ["MAP4K4"], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P70S6K", "label_regex": "^p70 S6K$|^S6K$", "expected_gene_symbols": ["RPS6KB1", "RPS6KB2"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-PLCBETA", "label_regex": "^PLCβ$|^PLC-beta$", "expected_gene_symbols": ["PLCB1", "PLCB2", "PLCB3", "PLCB4"], "forbidden_gene_symbols": ["AGPAT2"], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-TRAF2", "label_regex": "^TRAF2$", "expected_gene_symbols": ["TRAF2"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-AMPK", "label_regex": "^AMPK$", "expected_gene_symbols": ["PRKAA1", "PRKAA2"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-HIFALPHA", "label_regex": "^HIF-α$|^HIF-alpha$", "expected_gene_symbols": ["HIF1A", "EPAS1", "HIF3A"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-HP1", "label_regex": "^HP1$", "expected_gene_symbols": ["CBX1", "CBX3", "CBX5"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-GAQO", "label_regex": "^Gαq/o$|^Galphaq/o$", "expected_gene_symbols": ["GNAQ", "GNAO1"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-CK1", "label_regex": "^CK1$", "expected_gene_symbols": ["CSNK1A1", "CSNK1A1L", "CSNK1D", "CSNK1E", "CSNK1G1", "CSNK1G2", "CSNK1G3"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+    ,{"id": "LEDGER-YAP", "label_regex": "^YAP$", "expected_gene_symbols": ["YAP1"], "forbidden_gene_symbols": ["TAFAZZIN"], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-FAK", "label_regex": "^FAK$", "expected_gene_symbols": ["PTK2"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-RB", "label_regex": "^Rb$", "expected_gene_symbols": ["RB1"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P16", "label_regex": "^p16$", "expected_gene_symbols": ["CDKN2A"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-P18", "label_regex": "^p18$", "expected_gene_symbols": ["CDKN2C"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-HHN", "label_regex": "^HhN$", "expected_gene_symbols": ["SHH"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-ACC", "label_regex": "^ACC$", "expected_gene_symbols": ["ACACA"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-C3G", "label_regex": "^C3G$", "expected_gene_symbols": ["RAPGEF1"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-DR6", "label_regex": "^DR6$", "expected_gene_symbols": ["TNFRSF21"], "forbidden_gene_symbols": [], "expected_kind": "protein", "source": "canonical_gene_symbol"}
+    ,{"id": "LEDGER-ERK-UPPER", "label_regex": "^ERK$", "expected_gene_symbols": ["MAPK1", "MAPK3"], "forbidden_gene_symbols": [], "expected_kind": "protein_family", "source": "canonical_gene_family"}
+  ]
+}

@@ -57,6 +57,21 @@ def main() -> None:
         "inFullscreen ? 'none'" not in viewer_html
         and "preserveAspectRatio: 'xMidYMid meet'" in viewer_html,
     )
+    _assert_case(
+        "returning to a tab refreshes visible pathway viewers",
+        "document.addEventListener('shown.bs.tab'" in viewer_html
+        and "api.refreshLayout()" in viewer_html,
+    )
+    _assert_case(
+        "viewer refresh reapplies the pathway background",
+        "refreshLayout: () =>" in viewer_html
+        and "applyBackgroundPreview();" in viewer_html,
+    )
+    _assert_case(
+        "delayed initialization is scoped to the current viewer",
+        "setTimeout(safeInit, 1500)" in viewer_html
+        and "setTimeout(window.__mkSafeInit, 1500)" not in viewer_html,
+    )
 
 
 if __name__ == "__main__":

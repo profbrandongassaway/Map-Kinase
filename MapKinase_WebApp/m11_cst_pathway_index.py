@@ -102,9 +102,13 @@ def _display_name_from_saved_node(node: Dict[str, Any]) -> str:
 
 
 def _mapping_for_saved_node(node: Dict[str, Any], file_path: Path) -> Dict[str, Any]:
+    from MapKinase_WebApp.mk_cst_curation import curated_mapping, saved_accessions
     from MapKinase_WebApp.m7_cst_viewer import _resolve_cst_label_mapping
 
-    saved_ids = [str(item).strip().upper() for item in list(node.get("suggested_uniprot_ids") or []) if str(item).strip()]
+    manual = curated_mapping(node)
+    if manual is not None:
+        return manual
+    saved_ids = saved_accessions(node)
     saved_genes = [str(item).strip().upper() for item in list(node.get("suggested_gene_symbols") or []) if str(item).strip()]
     saved_type = str(node.get("mappingType") or node.get("mapping_type") or "").strip().lower()
     if saved_type or saved_ids or saved_genes:
@@ -163,6 +167,8 @@ def iter_effective_cst_modules(base_dir: Path) -> Iterable[Dict[str, str]]:
             for node in saved_nodes:
                 protein_name = _display_name_from_saved_node(node)
                 mapping = _mapping_for_saved_node(node, file_path)
+                if mapping.get("mapping_type") == "excluded":
+                    continue
                 yield _module_row(pathway_name, protein_name, mapping)
             continue
         indexed = get_cst_pathway_mapping(pathway_name)

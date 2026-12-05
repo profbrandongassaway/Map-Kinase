@@ -1,7 +1,10 @@
 import copy
+from MapKinase_WebApp.mk_comparison_dividers import COMPARISON_DIVIDERS_JS
+from MapKinase_WebApp.mk_ptm_layout import PTM_SHAPE_JS
 import json
 import math
 import os
+import uuid
 from pathlib import Path
 from typing import Optional
 from shiny import App, ui, render, reactive
@@ -140,6 +143,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
     if not json_data:
         return ui.div("Error: Could not load JSON data.")
     settings = json_data.get('general_data', {}).get('settings', {})
+    viewer_instance_id = uuid.uuid4().hex
+    comparison_columns = settings.get('main_columns') or json_data.get('general_data', {}).get('data', {}).get('protein', {}).get('main_columns') or []
+    comparison_names = [str(value) for value in comparison_columns if str(value).strip()]
     protein_data = json_data.get('protein_data', {})
     protbox_data = json_data.get('protbox_data', [])
     groups = json_data.get('groups', [])
@@ -199,6 +205,15 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
         container_height_style = f"{max_y + 20}px"
         canvas_width_style = f"{max_x}px"
         canvas_height_style = f"{max_y}px"
+    initial_viewbox = (0.0, 0.0, float(max_x), float(max_y))
+    requested_viewbox = json_data.get('_initial_viewbox')
+    if isinstance(requested_viewbox, dict):
+        try:
+            candidate = tuple(float(requested_viewbox[key]) for key in ('x', 'y', 'width', 'height'))
+            if all(math.isfinite(value) for value in candidate) and candidate[2] > 0 and candidate[3] > 0:
+                initial_viewbox = candidate
+        except (KeyError, TypeError, ValueError):
+            pass
     # Embed the full JSON (including any 'kegg_bg_image' and preview settings) for the client
     data_script = f"""<script type="application/json" id="pathway-data">{_safe_json_dumps(json_data)}</script>"""
     catalog_script = f"""<script type="application/json" id="global-protein-catalog">{_safe_json_dumps(catalog_data)}</script>"""
@@ -206,11 +221,12 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
     svg_js = f"""
         <script src="https://cdnjs.cloudflare.com/ajax/libs/svg.js/3.2.0/svg.min.js"></script>
     <script>
-    // Use `var` for globals so re-rendering the HTML (which runs this script again)
-    // won't throw a 'Identifier ... has already been declared' error.
+    (function() {{
+    // Keep geometry, selection, and snapshot state local to this viewer.
+    // Other mounted tabs run the same script and must not replace it.
     var selectedElement = null, selectedType = null, selectedId = null, selectedProtboxId = null, selectedVisual = null;
     var zoomLevel = 1, minZoom = 0.5, maxZoom = 20;
-    var viewBox = {{ x: 0, y: 0, width: {max_x}, height: {max_y} }};
+    var viewBox = {{ x: {initial_viewbox[0]}, y: {initial_viewbox[1]}, width: {initial_viewbox[2]}, height: {initial_viewbox[3]} }};
     var isPanning = false, startPanX = null, startPanY = null, startViewBoxX = null, startViewBoxY = null;
     var arrowHandleGroups = arrowHandleGroups || {{}};
     var snapRadius = 3;
@@ -254,7 +270,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
     var textHandleGroups = textHandleGroups || {{}};
     var activeTextEditorId = typeof activeTextEditorId === 'string' ? activeTextEditorId : null;
     var isTextEditing = typeof isTextEditing === 'boolean' ? isTextEditing : false;
-    var rootContainer = (document.currentScript && document.currentScript.closest('.svg-container')) || document.querySelector('.svg-container');
+    var rootContainer = document.querySelector('[data-mk-viewer-instance="{viewer_instance_id}"]');
     function getScopedNodeById(id) {{
         return rootContainer ? rootContainer.querySelector(`#${{id}}`) : document.getElementById(id);
     }}
@@ -296,6 +312,10 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             const container = rootContainer || document.querySelector('.svg-container');
             const canvas = getCanvasEl();
             if (!container || !canvas) return;
+            if (container.__mkTooltipPinKeyHandler) document.removeEventListener('keydown', container.__mkTooltipPinKeyHandler);
+            container.querySelectorAll('.mk-pinned-tooltip').forEach(node => node.remove());
+            if (container.__mkPtmOverflowObserver) container.__mkPtmOverflowObserver.disconnect();
+            container.__mkRefreshPtmOverflowIndicators = null;
             while (canvas.firstChild) {{canvas.removeChild(canvas.firstChild);}}
             // Reset client-side caches so switching pathways/modes doesn't keep stale geometry data
             selectedElement = null;
@@ -323,6 +343,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
             }} catch (e) {{ console.log('bg pre-check failed', e); }}
             const draw = SVG().addTo(canvas).size({max_x}, {max_y}).viewbox(viewBox.x, viewBox.y, viewBox.width, viewBox.height);
+            {COMPARISON_DIVIDERS_JS}
+            window.mkComparisonDividers.watch(draw.node);
             const fullWidthCanvas = {str(full_width).lower()};
             const syncSvgCanvasSize = () => {{
                 const canvasEl = getCanvasEl();
@@ -343,11 +365,14 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
             }};
             const defaultPtmPositionPriority = ['N1','N3','S1','S3','W1','E1','W2','E2','N2','S2'];
+            {PTM_SHAPE_JS}
             const ksPtmPositionPriority = ['W1','W2','E1','E2','N1','S1','N2','S2','N3','S3'];
             let ptmPositionPriority = defaultPtmPositionPriority;
             let prioritizedPtmPositions = ptmPositionPriority.slice(0, 4);
             let blockedTemporalPtmPositions = new Set();
             const isBlockedPtmPosition = (key) => blockedTemporalPtmPositions.has(String(key || '').toUpperCase());
+            const isAutomaticPtmPositionBlocked = (protboxId, key) => isBlockedPtmPosition(key) ||
+                (findProtboxById(protboxId)?.blocked_ptm_positions || []).includes(String(key || '').toUpperCase());
             const filterBlockedPtmPositions = (order) => Array.isArray(order) ? order.filter((key) => !isBlockedPtmPosition(key)) : [];
             const buildProtboxSnapMap = (pbX, pbY, width, height, spacing) => {{
               return {{
@@ -362,6 +387,16 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 'E1': {{ x: pbX + width + spacing, y: pbY + height * 0.33 - 2 }},
                 'E2': {{ x: pbX + width + spacing, y: pbY + height * 0.66 + 2 }},
               }};
+            }};
+            const updateProtboxSnapPoints = (id, x, y, width, height) => {{
+                const points = buildProtboxSnapMap(x, y, width, height, settings.ptm_circle_spacing || 4);
+                protboxSnapPoints[id] = points;
+                for (const {{element}} of elementGroups[id] || []) {{
+                    if (element.attr('data-type') !== 'ptm-snap-circle') continue;
+                    const point = points[element.attr('data-pos-key')];
+                    element.cx(point.x).cy(point.y);
+                }}
+                return points;
             }};
             const getBlockedPtmReplacementOrder = (blockedKey) => {{
               const key = String(blockedKey || '').toUpperCase();
@@ -409,7 +444,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
               // Preferred order (tweak if you like)
               const order = [...preferredOrder, ...ptmPositionPriority].map((key) => String(key || '').toUpperCase()).filter((key, idx, arr) => key && arr.indexOf(key) === idx);
               for (const key of order) {{
-                if (snaps[key] && !occupied.has(key)) return {{ key, x: snaps[key].x, y: snaps[key].y }};
+                if (snaps[key] && !occupied.has(key) && !isAutomaticPtmPositionBlocked(protboxId, key)) {{
+                  return {{ key, x: snaps[key].x, y: snaps[key].y }};
+                }}
               }}
               return null;
             }};
@@ -466,6 +503,11 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         const cachedSettings = (cached.general_data && cached.general_data.settings) || {{}};
                         cached.general_data = cached.general_data || {{}};
                         cached.general_data.settings = Object.assign({{}}, cachedSettings, incomingSettings);
+                        // Foreground edit snapshots omit these server-supplied
+                        // background fields. Restore them when a tab remounts.
+                        ['kegg_bg_image', 'kegg_bg_size', '_kegg_preview'].forEach((key) => {{
+                            if (Object.prototype.hasOwnProperty.call(data, key)) cached[key] = data[key];
+                        }});
                         cached._active_fc_index = data._active_fc_index || cached._active_fc_index || 1;
                         if (data._color_preview_override) {{
                             cached._color_preview_override = data._color_preview_override;
@@ -485,6 +527,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             }}
             const bookmarkKey = (data && data._bookmark_key ? String(data._bookmark_key).toLowerCase() : '');
             const viewerSettings = (data && data.general_data && data.general_data.settings) ? data.general_data.settings : {{}};
+            const comparisonNames = {_safe_json_dumps(comparison_names)};
             blockedTemporalPtmPositions = Boolean(viewerSettings.temporal_mode) ? new Set(['N2', 'S2']) : new Set();
             ptmPositionPriority = filterBlockedPtmPositions(bookmarkKey === 'ks' ? ksPtmPositionPriority : defaultPtmPositionPriority);
             prioritizedPtmPositions = ptmPositionPriority.slice(0, 4);
@@ -513,14 +556,17 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         const fh = Number(size.height);
                         const hasFallbackSize = Number.isFinite(fw) && fw > 0 && Number.isFinite(fh) && fh > 0;
                         const fallbackSize = hasFallbackSize ? {{ width: fw, height: fh }} : null;
+                        const vectorBackground = String(data.kegg_bg_image || '').toLowerCase().startsWith('data:image/svg+xml');
                         try {{
                             const scale = typeof activePreview.scale === 'number' ? activePreview.scale : 1.0;
                             console.log('m3: embedding/updating kegg bg image (canvas)', {max_x}, {max_y}, 'scale', scale, 'offsets', activeOffx, activeOffy, 'opacity', opacity);
                             const targetScale = Number.isFinite(scale) ? scale : 1;
                             let imgEl = existingBg;
                             const applySizing = (element, naturalWidth, naturalHeight) => {{
-                                const baseWidth = Number(naturalWidth) || (fallbackSize ? fallbackSize.width : null) || Number(element.width()) || {max_x};
-                                const baseHeight = Number(naturalHeight) || (fallbackSize ? fallbackSize.height : null) || Number(element.height()) || {max_y};
+                                // The SVG's width/height may describe a thumbnail; its
+                                // viewBox (supplied as kegg_bg_size) matches GPML nodes.
+                                const baseWidth = (vectorBackground && fallbackSize ? fallbackSize.width : null) || Number(naturalWidth) || (fallbackSize ? fallbackSize.width : null) || Number(element.width()) || {max_x};
+                                const baseHeight = (vectorBackground && fallbackSize ? fallbackSize.height : null) || Number(naturalHeight) || (fallbackSize ? fallbackSize.height : null) || Number(element.height()) || {max_y};
                                 const width = baseWidth * targetScale;
                                 const height = baseHeight * targetScale;
                                 console.log('m3: applySizing offsets', activeOffx, activeOffy, 'width/height', width, height);
@@ -537,16 +583,19 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                                 applySizing(imgEl, naturalWidth, naturalHeight);
                                 console.log('m3: updated existing kegg bg image');
                             }} else {{
-                                imgEl = draw.image(data.kegg_bg_image);
-                                try {{ imgEl.attr({{ 'data-kegg-bg': '1' }}); }} catch (aerr) {{ /* ignore */ }}
-                                imgEl.loaded(function(loader) {{
+                                // SVG.js 3 accepts the load callback in image();
+                                // the old loaded() API leaves this image at zero size.
+                                imgEl = draw.image(data.kegg_bg_image, function(event) {{
+                                    const loader = event && event.target;
                                     const candidateWidth = Number(loader && loader.width);
                                     const candidateHeight = Number(loader && loader.height);
                                     const naturalWidth = Number.isFinite(candidateWidth) && candidateWidth > 0 ? candidateWidth : (fallbackSize ? fallbackSize.width : Number(imgEl.width()) || {max_x});
                                     const naturalHeight = Number.isFinite(candidateHeight) && candidateHeight > 0 ? candidateHeight : (fallbackSize ? fallbackSize.height : Number(imgEl.height()) || {max_y});
-                                    applySizing(imgEl, naturalWidth, naturalHeight);
+                                    applySizing(this, naturalWidth, naturalHeight);
                                     console.log('m3: kegg bg image embedded');
                                 }});
+                                try {{ imgEl.attr({{ 'data-kegg-bg': '1' }}); }} catch (aerr) {{ /* ignore */ }}
+                                if (fallbackSize) applySizing(imgEl, fallbackSize.width, fallbackSize.height);
                             }}
                         }} catch (eimg) {{
                             console.log('embedding/updating bg image failed', eimg);
@@ -582,6 +631,10 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
               text_data: textBlocks = [],   
               general_data: {{ settings = {{}} }} 
             }} = data;
+            const proteinForProtbox = (id, accession) => {{
+                const placeholder = proteinData[`unknown_${{id}}`];
+                return proteinData[accession] || (placeholder?.ptm_only_protein ? placeholder : {{}});
+            }};
             const buildExportSnapshot = () => {{
                 const exportProtboxes = Array.isArray(protBoxes) ? protBoxes.map(pb => {{
                     if (!pb || typeof pb !== 'object') return pb;
@@ -593,18 +646,71 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }}
                     const pid = normalizeProtboxId(clone.protbox_id);
                     const mapEntry = (pid && protboxMap && protboxMap[pid]) ? protboxMap[pid] : null;
+                    const rect = draw.findOne(`[data-type="prot-box"][data-id="${{clone.protbox_id}}"]`);
                     if (mapEntry) {{
-                        if (Number.isFinite(mapEntry.x)) clone.x = mapEntry.x;
-                        if (Number.isFinite(mapEntry.y)) clone.y = mapEntry.y;
-                        if (Number.isFinite(mapEntry.width)) clone.width = mapEntry.width;
-                        if (Number.isFinite(mapEntry.height)) clone.height = mapEntry.height;
+                        // Save the base rectangle so a saved appearance can resize it once on reload.
+                        const original = rect?.node.dataset;
+                        clone.width = Number(original?.mkAppearanceOriginalwidth || mapEntry.width);
+                        clone.height = Number(original?.mkAppearanceOriginalheight || mapEntry.height);
+                        clone.x = mapEntry.x + (mapEntry.width - clone.width) / 2;
+                        clone.y = mapEntry.y + (mapEntry.height - clone.height) / 2;
                     }}
                     const selected = (currentSelected && (currentSelected[clone.protbox_id] || currentSelected[pid])) || null;
                     if (selected) clone.selected_uniprot = selected;
+                    const uid = clone.selected_uniprot || clone.proteins?.[0];
+                    if (uid && rect) {{
+                        const spacing = settings.ptm_circle_spacing || 4;
+                        const basePoints = buildProtboxSnapMap(clone.x, clone.y, clone.width, clone.height, spacing);
+                        const visualPoints = protboxSnapPoints[pid] || {{}};
+                        const layout = {{version:1,enabled:clone.ptm_layout?.enabled !== false,placements:[],hidden_ranks:[]}};
+                        Object.keys(proteinData[uid]?.PTMs || {{}}).forEach((key,rank) => {{
+                            const override = getPtmOverride(clone.protbox_id,uid,key);
+                            if (override?.hidden === true && !override.layout_omitted) layout.hidden_ranks.push(rank);
+                            const saved = capturePtmSnapshot(clone.protbox_id,{{uniprot:uid,ptmKey:key}});
+                            if (!saved?.shape) return;
+                            layout.enabled = true;
+                            const slot = saved.shape.posKey || null;
+                            const basePoint = basePoints[slot], visualPoint = visualPoints[slot];
+                            const dx = basePoint && visualPoint ? basePoint.x - visualPoint.x : 0;
+                            const dy = basePoint && visualPoint ? basePoint.y - visualPoint.y : 0;
+                            const x = saved.shape.x + dx, y = saved.shape.y + dy;
+                            clone.ptm_overrides = clone.ptm_overrides || {{}};
+                            clone.ptm_overrides[uid] = clone.ptm_overrides[uid] || {{}};
+                            const savedOverride = Object.assign({{}}, clone.ptm_overrides[uid][key] || override || {{}}, {{
+                                shape_x:x, shape_y:y, ptm_position:slot,
+                                placement_automatic:(override?.placement_automatic !== false), coordinate_space:'viewer'
+                            }});
+                            if (saved.label) Object.assign(savedOverride, {{label_x:saved.label.x+dx,label_y:saved.label.y+dy,label_centering:saved.label.center}});
+                            if (saved.symbol) Object.assign(savedOverride, {{symbol_x:saved.symbol.x+dx,symbol_y:saved.symbol.y+dy}});
+                            clone.ptm_overrides[uid][key] = savedOverride;
+                            const entry = {{rank,dx:x-rect.cx(),dy:y-rect.cy(),slot}};
+                            if (saved.label) {{
+                                const label = draw.findOne(`[data-id="${{ptmElementId(clone.protbox_id,uid,key,'label')}}"]`);
+                                Object.assign(entry,{{label_dx:Number(label.attr('x'))-saved.shape.x,label_dy:Number(label.attr('y'))-saved.shape.y,label_centering:saved.label.center,label_anchor:true}});
+                            }}
+                            if (saved.symbol) {{
+                                const symbol = draw.findOne(`[data-id="${{ptmElementId(clone.protbox_id,uid,key,'symbol')}}"]`);
+                                const text = String(symbol.type).toLowerCase() === 'text';
+                                Object.assign(entry,{{symbol_dx:(text ? Number(symbol.attr('x')) : saved.symbol.x)-saved.shape.x,symbol_dy:(text ? Number(symbol.attr('y')) : saved.symbol.y)-saved.shape.y,symbol_anchor:text}});
+                            }}
+                            layout.placements.push(entry);
+                        }});
+                        clone.ptm_layout = layout;
+                    }}
                     return clone;
                 }}) : protBoxes;
+                const snapshotSettings = Object.assign({{}}, settings || {{}});
+                const committedAppearance = window.__mkAppearanceCommitted && window.__mkAppearanceCommitted[exportKey];
+                if (committedAppearance && typeof committedAppearance === 'object') {{
+                    snapshotSettings.appearance_overrides = Object.assign(
+                        {{}},
+                        snapshotSettings.appearance_overrides || {{}},
+                        {{ [exportKey]: Object.assign({{}}, committedAppearance) }}
+                    );
+                }}
                 const snapshot = {{
-                    general_data: {{ settings }},
+                    _bookmark_key: exportKey,
+                    general_data: {{ settings: snapshotSettings }},
                     protbox_data: exportProtboxes,
                     protein_data: proteinData,
                     groups,
@@ -647,6 +753,19 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         }});
                     }}));
                 }}
+                if (!window.__mkTabViewerRefreshBound) {{
+                    window.__mkTabViewerRefreshBound = true;
+                    const refreshVisibleViewers = () => {{
+                        Object.keys(window.__mkViewerControls || {{}}).forEach((key) => {{
+                            const api = window.__mkViewerControls[key];
+                            if (api && typeof api.refreshLayout === 'function') api.refreshLayout();
+                        }});
+                    }};
+                    document.addEventListener('shown.bs.tab', () => {{
+                        window.requestAnimationFrame(() => window.requestAnimationFrame(refreshVisibleViewers));
+                        window.setTimeout(refreshVisibleViewers, 150);
+                    }});
+                }}
             }} catch (observerErr) {{
                 console.log('svg resize observer setup failed', observerErr);
             }}
@@ -684,7 +803,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }}
                     const snapshot = buildExportSnapshot();
                     if (!snapshot || typeof snapshot !== 'object') return;
-                    const merged = Object.assign({{}}, snapshot, {{
+                    // Keep renderer metadata (including the background) alongside
+                    // the edited foreground snapshot used when returning to a tab.
+                    const merged = Object.assign({{}}, data, snapshot, {{
                         _bookmark_key: __mkPersistKey,
                         _persist_token: (__mkPersistToken === '__no_token__' ? '' : __mkPersistToken)
                     }});
@@ -694,6 +815,22 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     console.log('m3: persist snapshot sync failed', persistSyncErr);
                 }}
             }};
+            document.addEventListener('hide.bs.tab', () => {{
+                const canvasEl = getCanvasEl();
+                const activePane = canvasEl && canvasEl.closest('.tab-pane.active');
+                if (!activePane) return;
+                // Capture before Shiny suspends this hidden viewer output.
+                persistSnapshotToCache();
+                if (!window.Shiny || typeof Shiny.setInputValue !== 'function' || !__mkPersistKey) return;
+                const snapshot = buildExportSnapshot();
+                if (!snapshot || typeof snapshot !== 'object') return;
+                Shiny.setInputValue('viewer_tab_snapshot', {{
+                    prefix: __mkPersistKey,
+                    persist_token: (__mkPersistToken === '__no_token__' ? '' : __mkPersistToken),
+                    payload: snapshot,
+                    ts: Date.now()
+                }}, {{ priority: 'event' }});
+            }});
             persistSnapshotToCache();
             document.addEventListener('mk-viewer-history-state', (evt) => {{
                 const key = (evt && evt.detail && evt.detail.key) ? String(evt.detail.key).toLowerCase() : '';
@@ -732,6 +869,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 ptmSymbols: true,
                 arrows: true,
                 compounds: true,
+                compoundLabels: true,
                 groups: true,
                 tooltips: true
             }};
@@ -913,6 +1051,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 const overrides = ensureProtboxOverride(protboxId, uniprot);
                 if (!overrides || !ptmKey || !payload || typeof payload !== 'object') return;
                 overrides[ptmKey] = {{ ...(overrides[ptmKey] || {{}}), ...payload }};
+                if (Object.prototype.hasOwnProperty.call(payload,'hidden')) overrides[ptmKey].layout_omitted = false;
             }};
             const getProtboxesForUniprot = (uniprot) => {{
                 if (!uniprot) return [];
@@ -1158,6 +1297,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }},
                 }};
             }};
+            let applyArrowAppearanceTrim = null;
             const refreshArrowGeometry = (arrowId) => {{
                 const arrow = getArrowById(arrowId);
                 if (!arrow) return;
@@ -1206,6 +1346,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }}
                 }}
                 bringArrowControlsToFront(arrowId);
+                if (typeof applyArrowAppearanceTrim === 'function') {{
+                    try {{ applyArrowAppearanceTrim(arrowId); }} catch (trimErr) {{ console.warn('m3: unable to apply edge trim', trimErr); }}
+                }}
             }};
             const bringArrowControlsToFront = (arrowId) => {{
                 if (!arrowId) return;
@@ -1251,6 +1394,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (overrideNum !== null) return overrideNum;
                 return toFiniteNumber(baseVal);
             }};
+            const resolvePtmShapeCoordinate = (override, ptm, field) => toFiniteNumber(
+                override && Object.prototype.hasOwnProperty.call(override, field) ? override[field] : ptm[field]
+            );
             const parsePtmElementId = (elementId) => {{
                 if (!elementId) return null;
                 const str = String(elementId);
@@ -1303,7 +1449,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (!entity) return null;
                 const key = `outline_fold_change_${{idx}}`;
                 const raw = entity[key];
-                if (raw === null || raw === undefined) return null;
+                if (raw === null || raw === undefined || (typeof raw === 'string' && !raw.trim())) return null;
                 const num = Number(raw);
                 return Number.isFinite(num) ? num : null;
             }};
@@ -1336,8 +1482,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }};
                 const negLimit = toNumberOr(pickSettingValue('max_negative', -2), -2) || -2;
                 const posLimit = toNumberOr(pickSettingValue('max_positive', 2), 2) || 2;
-                const negColor = normalizeColor(pickSettingValue('negative_color', [255, 0, 0]), [255, 0, 0]);
-                const posColor = normalizeColor(pickSettingValue('positive_color', [0, 0, 255]), [0, 0, 255]);
+                const negColor = normalizeColor(pickSettingValue('negative_color', [2, 81, 150]), [2, 81, 150]);
+                const posColor = normalizeColor(pickSettingValue('positive_color', [253, 179, 56]), [253, 179, 56]);
                 const rawStops = normalizeStops(pickSettingValue('gradient_stops', []));
                 const stops = rawStops.length >= 2
                     ? rawStops
@@ -1346,12 +1492,16 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         {{ value: 0, color: [255, 255, 255] }},
                         {{ value: posLimit === 0 ? 2 : posLimit, color: posColor }},
                     ].sort((a, b) => a.value - b.value);
+                const customOutlineStops = normalizeStops(pickSettingValue('outline_gradient_stops', []));
+                const outlineStops = !pickSettingValue('outline_use_node_gradient', true) && customOutlineStops.length >= 2
+                    ? customOutlineStops : stops;
                 return {{
                     negColor,
                     posColor,
                     maxNeg: Number(stops[0].value),
                     maxPos: Number(stops[stops.length - 1].value),
                     stops,
+                    outlineStops,
                 }};
             }})();
             const protOutlineWidth = (() => {{
@@ -1362,9 +1512,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 const raw = Number(pickSettingValue('ptm_outline_width', 1));
                 return Number.isFinite(raw) && raw >= 0 ? raw : 1;
             }})();
-            const gradientColorFromFold = (foldValue) => {{
+            const gradientColorFromFold = (foldValue, useOutline = false) => {{
                 if (!Number.isFinite(foldValue)) return defaultGray;
-                const stops = Array.isArray(gradientConfig.stops) ? gradientConfig.stops : [];
+                const stops = useOutline ? gradientConfig.outlineStops : gradientConfig.stops;
                 if (stops.length < 2) return defaultGray;
                 if (foldValue <= Number(stops[0].value)) {{
                     return `rgb(${{stops[0].color.map(clampChannel).join(',')}})`;
@@ -1385,6 +1535,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 return `rgb(${{stops[stops.length - 1].color.map(clampChannel).join(',')}})`;
             }};
             const entityColor = (entity, idx = activeFcIndex) => {{
+                if (pickSettingValue('input_layout', 'basic') === 'static_significance') {{
+                    return toRgbString(entity && entity[`fc_color_${{idx}}`]);
+                }}
                 const foldVal = parseFoldChange(entity, idx);
                 if (foldVal !== null) {{
                     return gradientColorFromFold(foldVal);
@@ -1392,19 +1545,56 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 return toRgbString(entity && entity[`fc_color_${{idx}}`]);
             }};
             const entityOutlineColor = (entity, idx = activeFcIndex) => {{
+                if (['basic', 'outline_significance', 'static_significance'].includes(pickSettingValue('input_layout', 'basic'))) {{
+                    return toRgbString(entity && entity[`outline_color_${{idx}}`], 'black');
+                }}
                 const foldVal = parseOutlineFoldChange(entity, idx);
                 if (foldVal !== null) {{
-                    return gradientColorFromFold(foldVal);
+                    return gradientColorFromFold(foldVal, true);
                 }}
+                if (Object.prototype.hasOwnProperty.call(entity || {{}}, `outline_fold_change_${{idx}}`)) return 'black';
                 return toRgbString(entity && entity[`outline_color_${{idx}}`], 'black');
             }};
             const proteinOutlineColor = (entity, idx = activeFcIndex) => {{
-                if (pickSettingValue('use_black_protein_outlines', false)) {{
+                if (pickSettingValue('use_black_protein_outlines', false) && pickSettingValue('input_layout', 'basic') !== 'outline_significance') {{
                     return 'black';
                 }}
                 return entityOutlineColor(entity, idx);
             }};
             const temporalModeEnabled = () => Boolean(pickSettingValue('temporal_mode', Boolean(viewerSettings.temporal_mode)));
+            const numericTemporalIndices = (entity) => {{
+                const indices = Object.keys(entity || {{}}).map(key => {{
+                    const match = key.match(/^fold_change_(\d+)$/);
+                    return match ? Number(match[1]) : null;
+                }}).filter(idx => idx && Number.isFinite(Number(entity[`fold_change_${{idx}}`])) && entity[`fold_change_${{idx}}`] !== null && entity[`fold_change_${{idx}}`] !== '');
+                return indices.sort((a, b) => a - b);
+            }};
+            const ptmDatasetComparisonIndices = new Map();
+            Object.values(proteinData || {{}}).forEach(protein => {{
+                Object.values(protein?.PTMs || {{}}).forEach(ptm => {{
+                    const datasetId = String(ptm?.dataset_id || '');
+                    if (!datasetId) return;
+                    const indices = ptmDatasetComparisonIndices.get(datasetId) || new Set();
+                    numericTemporalIndices(ptm).forEach(idx => indices.add(idx));
+                    ptmDatasetComparisonIndices.set(datasetId, indices);
+                }});
+            }});
+            const measuredTemporalIndices = (entity, kind = 'ptm') => {{
+                const assignedIndices = Array.isArray(entity?.measured_comparison_indices)
+                    ? [...new Set(entity.measured_comparison_indices.map(Number).filter(idx => Number.isInteger(idx) && idx > 0 && idx <= comparisonNames.length))].sort((a, b) => a - b)
+                    : [];
+                if (assignedIndices.length) return assignedIndices;
+                const datasetId = String(entity?.dataset_id || '');
+                const datasetIndices = datasetId ? ptmDatasetComparisonIndices.get(datasetId) : null;
+                if (datasetIndices?.size) return [...datasetIndices].sort((a, b) => a - b);
+                const ownIndices = numericTemporalIndices(entity);
+                if (kind === 'compound' && ownIndices.length) {{
+                    const compoundIndices = new Set();
+                    compounds.forEach(compound => numericTemporalIndices(compound).forEach(idx => compoundIndices.add(idx)));
+                    if (compoundIndices.size) return [...compoundIndices].sort((a, b) => a - b);
+                }}
+                return ownIndices.length ? ownIndices : [1];
+            }};
             const getProtboxTemporalSegmentCount = (protein) => {{
                 const configuredColumns = pickSettingValue('main_columns', []);
                 if (Array.isArray(configuredColumns) && configuredColumns.length) {{
@@ -1428,6 +1618,9 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (!protein || typeof protein !== 'object') {{
                     return false;
                 }}
+                if (pickSettingValue('input_layout', 'basic') === 'outline_significance') {{
+                    return true;
+                }}
                 for (let idx = 1; idx <= segmentCount; idx += 1) {{
                     if (parseOutlineFoldChange(protein, idx) !== null) {{
                         return true;
@@ -1450,6 +1643,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }});
                 const shouldSegment = temporalModeEnabled();
                 const segmentCount = shouldSegment ? getProtboxTemporalSegmentCount(protein) : 1;
+                rect.attr('data-comparison-segments', segmentCount > 1 ? segmentCount : null);
                 if (!shouldSegment || segmentCount <= 1) {{
                     rect.fill(entityColor(protein));
                     rect.stroke({{ color: proteinOutlineColor(protein), width: protOutlineWidth }});
@@ -1474,6 +1668,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                             'data-id': `${{protboxId}}_segment_${{idx}}`,
                             'data-type': 'prot-box-segment',
                             'data-protbox-id': protboxId,
+                            'data-comparison-name': comparisonNames[idx - 1] || '',
                             'pointer-events': 'none'
                         }});
                     try {{
@@ -1521,25 +1716,13 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 makeOutline(`${{protboxId}}_outline_right`, x + width, y, x + width, y + height, rightColor);
             }};
             const getPtmTemporalSegmentCount = (ptm) => {{
-                if (!ptm || typeof ptm !== 'object') {{
-                    return 1;
-                }}
-                let maxIndex = 0;
-                Object.keys(ptm).forEach((key) => {{
-                    const match = key.match(/^(?:fold_change|fc_color)_(\d+)$/);
-                    if (!match) return;
-                    const idx = Number(match[1]);
-                    if (Number.isFinite(idx) && idx > maxIndex) {{
-                        maxIndex = idx;
-                    }}
-                }});
-                return Math.max(1, maxIndex);
+                return measuredTemporalIndices(ptm).length;
             }};
             const hasPtmTemporalOutlineData = (ptm, segmentCount) => {{
                 if (!ptm || typeof ptm !== 'object') {{
                     return false;
                 }}
-                for (let idx = 1; idx <= segmentCount; idx += 1) {{
+                for (const idx of measuredTemporalIndices(ptm)) {{
                     if (parseOutlineFoldChange(ptm, idx) !== null) {{
                         return true;
                     }}
@@ -1555,6 +1738,13 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (shapeObj.type === 'circle') {{
                     return {{ x: toCoordinateNumber(shapeObj.cx && shapeObj.cx()), y: toCoordinateNumber(shapeObj.cy && shapeObj.cy()) }};
                 }}
+                if (shapeObj.type === 'polygon' && shapeObj.node.points.numberOfItems) {{
+                    // A hidden SVG has no layout box. Its vertices still give the shape center.
+                    const points = Array.from(shapeObj.node.points);
+                    const xs = points.map(point => point.x);
+                    const ys = points.map(point => point.y);
+                    return {{ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }};
+                }}
                 const width = toCoordinateNumber(shapeObj.width && shapeObj.width(), 0);
                 const height = toCoordinateNumber(shapeObj.height && shapeObj.height(), 0);
                 return {{
@@ -1562,12 +1752,15 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     y: toCoordinateNumber(shapeObj.y && shapeObj.y(), 0) + (height / 2)
                 }};
             }};
+            const multiplePtmDatasets = (data?.general_data?.data?.ptm || []).length > 1 ||
+                new Set(Object.values(proteinData).flatMap(protein => Object.values(protein.PTMs || {{}}).map(ptm => ptm.dataset_id).filter(Boolean))).size > 1;
             const getPtmRenderSpec = (ptm, centerX, centerY) => {{
                 const radius = settings.ptm_circle_radius || 5;
                 const nativeShape = (ptm?.shape || 'circle').toLowerCase();
                 const segmentCount = temporalModeEnabled() ? getPtmTemporalSegmentCount(ptm) : 1;
-                const renderShape = segmentCount >= 3 ? 'pill' : nativeShape;
-                const width = renderShape === 'pill'
+                const wide = segmentCount >= 3 && !multiplePtmDatasets;
+                const renderShape = mkPtmGeometry.renderShape(nativeShape, wide);
+                const width = wide
                     ? Math.max(radius * 4, segmentCount * radius * 1.5)
                     : (radius * 2);
                 const height = radius * 2;
@@ -1588,7 +1781,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (!temporalModeEnabled()) {{
                     return false;
                 }}
-                return getPtmTemporalSegmentCount(ptm) >= 3;
+                return !multiplePtmDatasets && getPtmTemporalSegmentCount(ptm) >= 3;
             }};
             const createPtmShapeObject = (ptm, centerX, centerY, outlineColor) => {{
                 const spec = getPtmRenderSpec(ptm, centerX, centerY);
@@ -1596,6 +1789,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 let shapeObj;
                 if (spec.renderShape === 'circle') {{
                     shapeObj = protboxGroup.circle(spec.radius * 2).cx(centerX).cy(centerY).fill(fillColor).stroke({{ color: outlineColor, width: ptmOutlineWidth }});
+                }} else if (spec.renderShape === 'diamond' || spec.renderShape === 'hexagon') {{
+                    shapeObj = protboxGroup.polygon(mkPtmGeometry.polygon(spec)).fill(fillColor).stroke({{ color: outlineColor, width: ptmOutlineWidth, linejoin: 'round' }});
                 }} else {{
                     shapeObj = protboxGroup.rect(spec.width, spec.height).move(spec.left, spec.top).fill(fillColor).stroke({{ color: outlineColor, width: ptmOutlineWidth }});
                     if (spec.renderShape === 'pill') {{
@@ -1603,11 +1798,12 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }}
                 }}
                 shapeObj.attr({{ 'pointer-events': 'all' }});
+                shapeObj.attr({{ 'data-observation-id': ptm.observation_id || '', 'data-dataset-id': ptm.dataset_id || '', 'data-site-label':ptm.label || '', 'data-ptm-shape': spec.nativeShape, 'data-ptm-outline-width':ptmOutlineWidth }});
                 return {{ shapeObj, spec }};
             }};
             const clearPtmSegmentEntries = (protboxId, shapeId) => {{
                 const entries = elementGroups[protboxId] || (elementGroups[protboxId] = []);
-                elementGroups[protboxId] = entries.filter((entry) => {{
+                const retained = entries.filter((entry) => {{
                     const entryShapeId = entry?.element?.attr ? entry.element.attr('data-ptm-shape-id') : null;
                     if (entryShapeId !== shapeId) {{
                         return true;
@@ -1617,6 +1813,12 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }} catch (ptmSegErr) {{}}
                     return false;
                 }});
+                // Spawn retains this array while adding its label and symbol.
+                // Keep that reference valid when rebuilding fill segments.
+                entries.splice(0, entries.length, ...retained);
+                // Also remove any stale DOM parts left by an earlier hide or
+                // recovery; group bookkeeping alone cannot discover those.
+                draw.find(`[data-ptm-shape-id="${{shapeId}}"]`).forEach(part => part.remove());
             }};
             const makeCirclePtmSegmentPath = (centerX, centerY, radius, side) => {{
                 const topY = centerY - radius;
@@ -1655,13 +1857,17 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (!protboxId || !shapeId || !shapeObj) return;
                 clearPtmSegmentEntries(protboxId, shapeId);
                 const segmentCount = temporalModeEnabled() ? getPtmTemporalSegmentCount(ptm) : 1;
+                shapeObj.attr('data-comparison-segments', segmentCount > 1 ? segmentCount : null);
+                const comparisonIndices = measuredTemporalIndices(ptm);
                 if (segmentCount <= 1) {{
-                    shapeObj.fill(entityColor(ptm));
-                    shapeObj.stroke({{ color: entityOutlineColor(ptm), width: ptmOutlineWidth }});
+                    const colorIndex = temporalModeEnabled() ? comparisonIndices[0] : activeFcIndex;
+                    shapeObj.fill(entityColor(ptm, colorIndex));
+                    shapeObj.stroke({{ color: entityOutlineColor(ptm, colorIndex), width: ptmOutlineWidth }});
                     return;
                 }}
                 const center = getPtmShapeCenter(shapeObj);
                 const spec = getPtmRenderSpec(ptm, center.x, center.y);
+                const polygon = mkPtmGeometry.polygon(spec);
                 const segmentWidth = spec.width / segmentCount;
                 const protboxRect = draw.findOne(`[data-id="${{protboxId}}"]`);
                 const pbX = protboxRect ? protboxRect.x() : 0;
@@ -1671,13 +1877,16 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 shapeObj.stroke(hasSegmentedOutline ? {{ color: 'none', width: 0 }} : {{ color: entityOutlineColor(ptm), width: ptmOutlineWidth }});
                 const segmentBounds = [];
                 for (let idx = 1; idx <= segmentCount; idx += 1) {{
-                    const color = entityColor(ptm, idx);
+                    const originalIdx = comparisonIndices[idx - 1];
+                    const color = entityColor(ptm, originalIdx);
                     let segmentObj = null;
                     const segLeft = spec.left + ((idx - 1) * segmentWidth);
                     const segRight = idx === segmentCount ? (spec.left + spec.width) : (spec.left + (idx * segmentWidth));
-                    segmentBounds.push({{ idx, x1: segLeft, x2: segRight }});
-                    if (spec.renderShape === 'circle' && segmentCount === 2) {{
-                        segmentObj = protboxGroup.path(makeCirclePtmSegmentPath(center.x, center.y, spec.radius, idx === 1 ? 'left' : 'right'))
+                    segmentBounds.push({{ idx: originalIdx, x1: segLeft, x2: segRight }});
+                    if (polygon) {{
+                        segmentObj = protboxGroup.polygon(mkPtmGeometry.slicePolygon(polygon, segLeft, segRight)).fill(color).stroke({{ color: 'none', width: 0 }});
+                    }} else if (spec.renderShape === 'circle') {{
+                        segmentObj = protboxGroup.path(mkPtmGeometry.circleSlice(center.x,center.y,spec.radius,segLeft,segRight))
                             .fill(color)
                             .stroke({{ color: 'none', width: 0 }});
                     }} else if (spec.renderShape === 'pill') {{
@@ -1705,6 +1914,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         'data-id': `${{shapeId}}_segment_${{idx}}`,
                         'data-type': 'ptm-shape-segment',
                         'data-ptm-shape-id': shapeId,
+                        'data-comparison-name': comparisonNames[originalIdx - 1] || '',
                         'pointer-events': 'none'
                     }});
                     try {{
@@ -1742,15 +1952,25 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                             jsonY: center.y
                         }});
                     }};
-                    if (spec.renderShape === 'circle' && segmentCount === 2) {{
+                    if (polygon) {{
+                        segmentBounds.forEach(segment => pushOutline(
+                            protboxGroup.path(mkPtmGeometry.sliceBoundary(polygon, segment.x1, segment.x2)).fill('none').stroke({{ color: entityOutlineColor(ptm, segment.idx), width: ptmOutlineWidth, linejoin: 'round' }}),
+                            `${{shapeId}}_outline_${{segment.idx}}`
+                        ));
+                    }} else if (spec.renderShape === 'circle' && segmentCount === 2) {{
                         for (let idx = 1; idx <= 2; idx += 1) {{
                             pushOutline(
                                 protboxGroup.path(makeCircleHalfOutlinePath(center.x, center.y, spec.radius, idx === 1 ? 'left' : 'right'))
                                     .fill('none')
-                                    .stroke({{ color: entityOutlineColor(ptm, idx), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'round' }}),
+                                    .stroke({{ color: entityOutlineColor(ptm, comparisonIndices[idx - 1]), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'round' }}),
                                 `${{shapeId}}_outline_${{idx}}`
                             );
                         }}
+                    }} else if (spec.renderShape === 'circle') {{
+                        segmentBounds.forEach(segment => pushOutline(
+                            protboxGroup.path(mkPtmGeometry.circleSlice(center.x,center.y,spec.radius,segment.x1,segment.x2,true)).fill('none').stroke({{color:entityOutlineColor(ptm,segment.idx),width:ptmOutlineWidth,linecap:'butt'}}),
+                            `${{shapeId}}_outline_${{segment.idx}}`
+                        ));
                     }} else if (spec.renderShape === 'pill') {{
                         const radius = spec.height / 2;
                         const straightLeft = spec.left + radius;
@@ -1775,13 +1995,13 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         pushOutline(
                             protboxGroup.path(makePillSideOutlinePath(spec.left, spec.top, spec.width, spec.height, 'left'))
                                 .fill('none')
-                                .stroke({{ color: entityOutlineColor(ptm, 1), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'round' }}),
+                                .stroke({{ color: entityOutlineColor(ptm, comparisonIndices[0]), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'round' }}),
                             `${{shapeId}}_outline_left`
                         );
                         pushOutline(
                             protboxGroup.path(makePillSideOutlinePath(spec.left, spec.top, spec.width, spec.height, 'right'))
                                 .fill('none')
-                                .stroke({{ color: entityOutlineColor(ptm, segmentCount), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'round' }}),
+                                .stroke({{ color: entityOutlineColor(ptm, comparisonIndices[segmentCount - 1]), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'round' }}),
                             `${{shapeId}}_outline_right`
                         );
                     }} else {{
@@ -1800,15 +2020,28 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         }});
                         pushOutline(
                             protboxGroup.line(spec.left, spec.top, spec.left, spec.top + spec.height)
-                                .stroke({{ color: entityOutlineColor(ptm, 1), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'miter' }}),
+                                .stroke({{ color: entityOutlineColor(ptm, comparisonIndices[0]), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'miter' }}),
                             `${{shapeId}}_outline_left`
                         );
                         pushOutline(
                             protboxGroup.line(spec.left + spec.width, spec.top, spec.left + spec.width, spec.top + spec.height)
-                                .stroke({{ color: entityOutlineColor(ptm, segmentCount), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'miter' }}),
+                                .stroke({{ color: entityOutlineColor(ptm, comparisonIndices[segmentCount - 1]), width: ptmOutlineWidth, linecap: 'butt', linejoin: 'miter' }}),
                             `${{shapeId}}_outline_right`
                         );
                     }}
+                }}
+                // A dragged protbox rebuilds its comparison pieces. Apply the
+                // current shape scale immediately so new fills and outlines
+                // keep covering the resized PTM body during that drag.
+                const currentScale = Number(activeAppearance && activeAppearance.ptm_scale || 100) / 100;
+                if (Number.isFinite(currentScale) && Math.abs(currentScale - 1) > 0.001) {{
+                    const scaledCenter = getPtmShapeCenter(shapeObj);
+                    draw.find(`[data-ptm-shape-id="${{shapeId}}"]`).forEach(part => {{
+                        const role = String(part.attr('data-type') || '');
+                        if (role === 'ptm-shape-segment' || role === 'ptm-shape-outline') {{
+                            setAppearanceScaleTransform(part.node, currentScale, scaledCenter.x, scaledCenter.y);
+                        }}
+                    }});
                 }}
                 if (!shouldUseInternalTemporalPtmText(ptm)) {{
                     return;
@@ -2127,29 +2360,38 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }};
             }};
             const captureAttachedArrowSnapshots = (protboxId) => {{
-                if (!protboxId || !attachments[protboxId]) return [];
+                if (!protboxId) return [];
                 const seen = new Set();
                 const snapshots = [];
-                Object.values(attachments[protboxId]).forEach(sideAttachments => {{
+                const capture = (arrowId, endType) => {{
+                    if (!arrowId || !endType) return;
+                    const key = `${{arrowId}}_${{endType}}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    const arrowElement = draw.find(`[data-id="${{arrowId}}"]`)[0];
+                    if (!arrowElement) return;
+                    const coordXAttr = endType === 'start' ? 'x1' : 'x2';
+                    const coordYAttr = endType === 'start' ? 'y1' : 'y2';
+                    snapshots.push({{
+                        arrowId,
+                        endType,
+                        x: toCoordinateNumber(arrowElement.attr(coordXAttr), 0),
+                        y: toCoordinateNumber(arrowElement.attr(coordYAttr), 0),
+                        lineType: arrowElement.attr('data-line-type') || 'arrow'
+                    }});
+                }};
+                Object.values(attachments[protboxId] || {{}}).forEach(sideAttachments => {{
                     sideAttachments.forEach(att => {{
                         const arrowId = att?.arrowId;
                         const endType = att?.type;
-                        if (!arrowId || !endType) return;
-                        const key = `${{arrowId}}_${{endType}}`;
-                        if (seen.has(key)) return;
-                        seen.add(key);
-                        const arrowElement = draw.find(`[data-id="${{arrowId}}"]`)[0];
-                        if (!arrowElement) return;
-                        const coordXAttr = endType === 'start' ? 'x1' : 'x2';
-                        const coordYAttr = endType === 'start' ? 'y1' : 'y2';
-                        snapshots.push({{
-                            arrowId,
-                            endType,
-                            x: toCoordinateNumber(arrowElement.attr(coordXAttr), 0),
-                            y: toCoordinateNumber(arrowElement.attr(coordYAttr), 0),
-                            lineType: arrowElement.attr('data-line-type') || 'arrow'
-                        }});
+                        capture(arrowId, endType);
                     }});
+                }});
+                arrows.forEach((arrow, index) => {{
+                    if (!arrow) return;
+                    const arrowId = arrowIdFromIndex(index);
+                    if (normalizeProtboxId(arrow.protbox_id_1) === normalizeProtboxId(protboxId) && !arrow.protbox_id_1_side) capture(arrowId, 'start');
+                    if (normalizeProtboxId(arrow.protbox_id_2) === normalizeProtboxId(protboxId) && !arrow.protbox_id_2_side) capture(arrowId, 'end');
                 }});
                 return snapshots;
             }};
@@ -2483,11 +2725,11 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }};
             }};
 
-            // Create or reuse a single tooltip element so repeated renders don't append duplicates
-            let tooltip = document.getElementById('mk-tooltip');
+            // Keep each viewer's tooltip in its own container across tab changes.
+            let tooltip = container.querySelector('.mk-viewer-tooltip');
             if (!tooltip) {{
                 tooltip = document.createElement('div');
-                tooltip.id = 'mk-tooltip';
+                tooltip.className = 'mk-viewer-tooltip';
             }}
             // offsets (in px) for tooltip and context menus to position them near the cursor
             // negative Y values move the element upward relative to the cursor
@@ -2571,8 +2813,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 return false;
             }};
             Object.assign(tooltip.style, {{position: 'absolute', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white',padding: '5px 10px', borderRadius: '4px', fontSize: '12px', pointerEvents: 'none',display: 'none', maxWidth: '300px', whiteSpace: 'normal', wordWrap: 'break-word'}});
-            if (!document.getElementById('mk-tooltip')) container.appendChild(tooltip);
-            const tooltipShowDelayMs = 1000;
+            if (tooltip.parentNode !== container) container.appendChild(tooltip);
+            const tooltipShowDelayMs = 450;
             let tooltipShowTimer = null;
             let tooltipPending = null;
             const clearTooltipTimer = () => {{
@@ -2607,7 +2849,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                             }}
                             const attrs = Array.from(child.attributes || []);
                             for (const attr of attrs) {{
-                                child.removeAttribute(attr.name);
+                                const className = String(attr.value || '');
+                                if (attr.name.toLowerCase() !== 'class' || !['ptm-site-annotation-card', 'ptm-site-annotation-pair'].includes(className)) child.removeAttribute(attr.name);
                             }}
                             walk(child);
                         }} else if (child.nodeType === Node.COMMENT_NODE) {{
@@ -2655,6 +2898,11 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
                 if (useHtml) {{
                     tooltip.innerHTML = sanitizeTooltipHtml(content || '');
+                    const pair = tooltip.querySelector('.ptm-site-annotation-pair');
+                    if (pair) {{
+                        Object.assign(pair.style, {{display: 'flex', gap: '5px', maxWidth: '280px', whiteSpace: 'normal'}});
+                        pair.querySelectorAll('.ptm-site-annotation-card').forEach(card => Object.assign(card.style, {{width: '132px', maxWidth: '132px', whiteSpace: 'normal', overflowWrap: 'anywhere'}}));
+                    }}
                 }} else {{
                     tooltip.textContent = content || '';
                 }}
@@ -2701,6 +2949,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     tooltip.style.display = 'block';
                     tooltip.style.left = `${{pending.left}}px`;
                     tooltip.style.top = `${{pending.top}}px`;
+                    if (tooltipPinMode) pinVisibleTooltip(pending.target);
                 }}, tooltipShowDelayMs);
                 return true;
             }};
@@ -2723,6 +2972,71 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 tooltip.style.top = `${{pos.y + tooltipOffsetY}}px`;
                 return true;
             }};
+            const bindPtmTooltipHover = (element, ptm) => {{
+                if (!element?.node) return;
+                element.attr({{
+                    'data-tooltip': ptm?.tooltip || '',
+                    'data-tooltip-html': ptm?.tooltip_html || ''
+                }});
+                element.node.addEventListener('mouseenter', evt => {{
+                    const htmlTip = element.attr('data-tooltip-html') || '';
+                    const tip = htmlTip || element.attr('data-tooltip') || '';
+                    if (hoverTooltipsAllowed() && tip) scheduleTooltipShow(tip, Boolean(htmlTip), evt);
+                }});
+                element.node.addEventListener('mousemove', evt => {{
+                    if (hoverTooltipsAllowed()) moveTooltipFromEvent(evt);
+                }});
+                element.node.addEventListener('mouseleave', () => hideTooltipNow());
+            }};
+            const pinIndicator = container.closest('.pathway-viewer-card')?.querySelector('[data-mk-tooltip-pin-indicator]');
+            let tooltipPinMode = false;
+            const pinnedTooltips = new Map();
+            const setPinIndicator = (visible) => {{
+                if (!pinIndicator) return;
+                pinIndicator.style.display = visible ? 'inline-flex' : 'none';
+                pinIndicator.textContent = 'Tooltips pinned (' + pinnedTooltips.size + ') · Ctrl+Alt+T to unpin';
+            }};
+            setPinIndicator(false);
+            const pinVisibleTooltip = (sourceTarget) => {{
+                if (tooltip.style.display !== 'block' || !tooltip.textContent?.trim()) return;
+                const key = sourceTarget?.getAttribute?.('data-id') ||
+                    [tooltip.innerHTML, tooltip.style.left, tooltip.style.top].join('|');
+                if (pinnedTooltips.has(key)) {{ hideTooltipNow(); return; }}
+                const pinnedTooltip = tooltip.cloneNode(true);
+                pinnedTooltip.removeAttribute('id');
+                pinnedTooltip.className = 'mk-pinned-tooltip';
+                pinnedTooltip.style.display = 'block';
+                pinnedTooltip.style.pointerEvents = 'none';
+                pinnedTooltip.style.zIndex = '2000';
+                container.appendChild(pinnedTooltip);
+                pinnedTooltips.set(key, pinnedTooltip);
+                hideTooltipNow();
+                setPinIndicator(true);
+            }};
+            const togglePinnedTooltip = () => {{
+                if (tooltipPinMode) {{
+                    pinnedTooltips.forEach(node => node.remove());
+                    pinnedTooltips.clear();
+                    tooltipPinMode = false;
+                    setPinIndicator(false);
+                    return;
+                }}
+                tooltipPinMode = true;
+                pinVisibleTooltip(tooltipPending?.target || null);
+                setPinIndicator(true);
+            }};
+            const tooltipPinKeyHandler = evt => {{
+                if (!(evt.ctrlKey && evt.altKey && !evt.shiftKey && String(evt.key || '').toLowerCase() === 't')) return;
+                const card = container.closest('.pathway-viewer-card');
+                if (!card || !card.getClientRects().length) return;
+                const target = evt.target;
+                if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(String(target?.tagName || ''))) return;
+                if (!tooltipPinMode && !container.matches(':hover') && !container.contains(document.activeElement)) return;
+                evt.preventDefault();
+                togglePinnedTooltip();
+            }};
+            document.addEventListener('keydown', tooltipPinKeyHandler);
+            container.__mkTooltipPinKeyHandler = tooltipPinKeyHandler;
             const clearTooltipContent = () => {{
                 if (!tooltip) return;
                 tooltip.innerHTML = '';
@@ -2858,14 +3172,12 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
             }};
             const ensureArrowPlacementOverlay = () => {{
-                if (arrowPlacementOverlay) return arrowPlacementOverlay;
-                arrowPlacementOverlay = handleGroup.rect({max_x}, {max_y})
-                    .move(0, 0)
-                    .fill({{ color: '#ffffff', opacity: 0.001 }})
-                    .attr({{ 'data-type': 'arrow-placement-overlay' }})
-                    .hide();
-                arrowPlacementOverlay.node.style.pointerEvents = 'none';
-                arrowPlacementOverlay.node.addEventListener('mousemove', (evt) => {{
+                if (arrowPlacementOverlay) return;
+                // Listen on the SVG itself. A fixed transparent rectangle only
+                // covers the original viewBox and leaves dead zones after pan
+                // or zoom, especially near newly placed protboxes.
+                arrowPlacementOverlay = true;
+                draw.node.addEventListener('mousemove', (evt) => {{
                     if (!arrowPlacementMode || !arrowPlacementStart) return;
                     const point = draw.point(evt.clientX, evt.clientY);
                     if (!point) return;
@@ -2884,10 +3196,10 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     arrowPlacementPreviewLine.show();
                     handleGroup.front();
                 }});
-                arrowPlacementOverlay.node.addEventListener('mousedown', (evt) => {{
+                draw.node.addEventListener('mousedown', (evt) => {{
                     if (evt.button !== 0 || !arrowPlacementMode) return;
                     evt.preventDefault();
-                    evt.stopPropagation();
+                    evt.stopImmediatePropagation();
                     const point = draw.point(evt.clientX, evt.clientY);
                     if (!point) return;
                     if (!arrowPlacementStart) {{
@@ -2907,22 +3219,15 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     arrowPlacementStart = null;
                     clearArrowPlacementPreview();
                     handleGroup.front();
-                }});
-                return arrowPlacementOverlay;
+                }}, true);
             }};
             const setArrowPlacementMode = (type = null) => {{
                 arrowPlacementMode = type ? String(type || 'arrow') : null;
                 arrowPlacementStart = null;
                 clearArrowPlacementPreview();
-                const overlay = ensureArrowPlacementOverlay();
+                ensureArrowPlacementOverlay();
                 if (arrowPlacementMode) {{
-                    overlay.show();
-                    overlay.front();
-                    overlay.node.style.pointerEvents = 'all';
                     handleGroup.front();
-                }} else {{
-                    overlay.hide();
-                    overlay.node.style.pointerEvents = 'none';
                 }}
                 syncCanvasCursor();
                 emitArrowPlacementState();
@@ -2952,10 +3257,11 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             }};
             const applyViewerOverlayState = () => {{
                 setSelectorVisibility('[data-kegg-bg="1"]', overlayState.background !== false);
-                setSelectorVisibility('[data-type="prot-box"], [data-type="prot-label"]', overlayState.protboxes !== false);
+                setSelectorVisibility('[data-type="prot-box"], [data-type="prot-label"], [data-type="ptm-overflow-indicator"]', overlayState.protboxes !== false);
                 setSelectorVisibility('[data-type="ptm-shape"], [data-type="ptm-shape-segment"], [data-type="ptm-shape-outline"]', overlayState.ptms !== false);
                 setSelectorVisibility('[data-type="ptm-label"], [data-type="ptm-internal-label"]', overlayState.ptms !== false && overlayState.ptmLabels !== false);
                 setSelectorVisibility('[data-type="ptm-symbol"], [data-type="ptm-internal-symbol"]', overlayState.ptms !== false && overlayState.ptmSymbols !== false);
+                if (typeof container.__mkRefreshPtmOverflowIndicators === 'function') container.__mkRefreshPtmOverflowIndicators();
                 if (overlayState.arrows === false) {{
                     arrowGroup.hide();
                 }} else {{
@@ -2966,6 +3272,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }} else {{
                     compoundGroup.show();
                 }}
+                setSelectorVisibility('[data-type="compound"] [data-type="compound-label"]', overlayState.compounds !== false && overlayState.compoundLabels !== false);
                 if (overlayState.groups === false) {{
                     groupBackgroundLayer.hide();
                     groupOverlay.hide();
@@ -2982,7 +3289,431 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 emitViewerOverlayState();
             }};
             window.__mkViewerControls = window.__mkViewerControls || {{}};
+            let appearanceObserver = null;
+            let activeAppearance = {{}};
+            applyArrowAppearanceTrim = (arrowId) => {{
+                const arrow = getArrowById(arrowId);
+                const line = draw.find(`[data-id="${{arrowId}}"]`)[0];
+                const head = draw.find(`[data-id="${{arrowId}}_head"]`)[0];
+                if (!arrow || !line || !line.node) return;
+                const fullPath = buildArrowPathString(arrow);
+                line.attr('d', fullPath);
+                let totalLength = 0;
+                try {{ totalLength = line.node.getTotalLength(); }} catch (err) {{ return; }}
+                if (!Number.isFinite(totalLength) || totalLength <= 0) return;
+                const backTrim = Math.max(0, Number(activeAppearance.edge_back_trim) || 0);
+                const frontTrim = Math.max(0, Number(activeAppearance.edge_front_trim) || 0);
+                const startLength = Math.min(totalLength, backTrim);
+                const endLength = Math.max(startLength, totalLength - frontTrim);
+                const tipLength = Math.max(0, totalLength - frontTrim);
+                const tip = frontTrim > 0 ? line.node.getPointAtLength(tipLength) : {{ x: Number(arrow.x2 || 0), y: Number(arrow.y2 || 0) }};
+                const tangentPoint = frontTrim > 0
+                    ? line.node.getPointAtLength(Math.max(0, tipLength - Math.min(2, tipLength)))
+                    : {{ x: Number(arrow.x2 || 0) - Math.cos(getArrowTangentAngle(arrow, false)), y: Number(arrow.y2 || 0) - Math.sin(getArrowTangentAngle(arrow, false)) }};
+                let visiblePath = '';
+                if (endLength - startLength <= 0.1) {{
+                    visiblePath = '';
+                }} else if (startLength <= 0.01 && endLength >= totalLength - 0.01) {{
+                    visiblePath = fullPath;
+                }} else {{
+                    const span = endLength - startLength;
+                    const steps = Math.min(1200, Math.max(1, Math.ceil(span / 1.5)));
+                    let path = '';
+                    for (let idx = 0; idx <= steps; idx += 1) {{
+                        const point = line.node.getPointAtLength(startLength + (span * idx / steps));
+                        path += (idx === 0 ? 'M ' : ' L ') + Number(point.x).toFixed(3) + ' ' + Number(point.y).toFixed(3);
+                    }}
+                    visiblePath = path;
+                }}
+                line.attr('d', visiblePath);
+                const hit = draw.find(`[data-id="${{arrowId}}_hit"]`)[0];
+                if (hit) hit.attr('d', visiblePath);
+                const group = arrowHandleGroups[arrowId] || {{}};
+                if (group.headHitbox) group.headHitbox.cx(Number(tip.x)).cy(Number(tip.y));
+                if (!head) return;
+                const angle = Math.atan2(Number(tip.y) - Number(tangentPoint.y), Number(tip.x) - Number(tangentPoint.x));
+                const baseType = getArrowBaseType(arrow);
+                if (baseType === 'arrow' && typeof head.plot === 'function') {{
+                    const decor = getArrowDecorPoints(Number(tip.x), Number(tip.y), angle, 5);
+                    head.plot([[decor.tip.x, decor.tip.y], [decor.left.x, decor.left.y], [decor.right.x, decor.right.y]]);
+                }} else if (baseType === 'inhibition' && typeof head.plot === 'function') {{
+                    const barAngle = getArrowInhibitorBarAngle(arrow, angle);
+                    const bar = getArrowInhibitorBar(Number(tip.x), Number(tip.y), barAngle, 5);
+                    head.plot(bar.left.x, bar.left.y, bar.right.x, bar.right.y);
+                }}
+            }};
+            const setAppearanceScaleTransform = (el, scale, centerX, centerY) => {{
+                if (!el || !el.dataset) return;
+                const originalKey = 'mkAppearanceOriginaltransform';
+                if (!(originalKey in el.dataset)) el.dataset[originalKey] = el.getAttribute('transform') || '';
+                const originXKey = 'mkAppearanceScaleOriginX';
+                const originYKey = 'mkAppearanceScaleOriginY';
+                if (!(originXKey in el.dataset)) el.dataset[originXKey] = String(centerX);
+                if (!(originYKey in el.dataset)) el.dataset[originYKey] = String(centerY);
+                if (!('mkAppearanceMoveX' in el.dataset)) el.dataset.mkAppearanceMoveX = '0';
+                if (!('mkAppearanceMoveY' in el.dataset)) el.dataset.mkAppearanceMoveY = '0';
+                const originX = Number(el.dataset[originXKey]);
+                const originY = Number(el.dataset[originYKey]);
+                const moveX = Number(el.dataset.mkAppearanceMoveX) || 0;
+                const moveY = Number(el.dataset.mkAppearanceMoveY) || 0;
+                const originalTransform = String(el.dataset[originalKey] || '').trim();
+                // Combine the size and drag offset into one affine matrix.
+                // A separate translate() in a transform list can be scaled
+                // depending on transform order, causing comparison slices to
+                // drift away from the PTM body while its protbox is dragged.
+                const translateX = originX * (1 - scale) + moveX;
+                const translateY = originY * (1 - scale) + moveY;
+                const needsMatrix = scale !== 1 || Math.abs(moveX) + Math.abs(moveY) > 0.001;
+                const scaleAndMove = needsMatrix
+                    ? `matrix(${{scale}} 0 0 ${{scale}} ${{translateX}} ${{translateY}})`
+                    : '';
+                const nextTransform = [originalTransform, scaleAndMove].filter(Boolean).join(' ');
+                if (nextTransform) el.setAttribute('transform', nextTransform);
+                else el.removeAttribute('transform');
+            }};
+            const moveAppearanceScaledElement = (el, deltaX, deltaY, scale, centerX, centerY) => {{
+                if (!el || !el.dataset) return false;
+                const hasAppearanceState = 'mkAppearanceOriginaltransform' in el.dataset ||
+                    'mkAppearanceScaleOriginX' in el.dataset || 'mkAppearanceMoveX' in el.dataset;
+                if (!hasAppearanceState) return false;
+                setAppearanceScaleTransform(el, scale, centerX, centerY);
+                el.dataset.mkAppearanceMoveX = String((Number(el.dataset.mkAppearanceMoveX) || 0) + deltaX);
+                el.dataset.mkAppearanceMoveY = String((Number(el.dataset.mkAppearanceMoveY) || 0) + deltaY);
+                setAppearanceScaleTransform(el, scale, centerX, centerY);
+                return true;
+            }};
+            const alignPtmsToSnapPoints = (protboxId, points) => {{
+                const entries = elementGroups[protboxId] || [];
+                const moves = new Map();
+                for (const {{element}} of entries) {{
+                    if (element.attr('data-type') !== 'ptm-shape') continue;
+                    const point = points[String(element.attr('data-pos-key') || '').toUpperCase()];
+                    if (!point) continue;
+                    const center = getPtmShapeCenter(element);
+                    const dx = point.x - center.x, dy = point.y - center.y;
+                    if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {{
+                        moves.set(element.attr('data-id'), {{ center, dx, dy }});
+                    }}
+                }}
+                if (!moves.size) return;
+                const ptmScale = Number(activeAppearance.ptm_scale || 100) / 100;
+                for (const entry of entries) {{
+                    const {{element}} = entry;
+                    const type = element.attr('data-type');
+                    if (!type?.startsWith('ptm-')) continue;
+                    const shapeId = element.attr('data-ptm-shape-id') ||
+                        String(element.attr('data-id') || '').replace(/_(label|symbol)$/, '_shape');
+                    const move = moves.get(shapeId);
+                    if (!move) continue;
+                    const {{center, dx, dy}} = move;
+                    const isComparisonPiece = type === 'ptm-shape-segment' || type === 'ptm-shape-outline';
+                    if (!isComparisonPiece || !moveAppearanceScaledElement(element, dx, dy, ptmScale, center.x, center.y)) {{
+                        element.dmove(dx, dy);
+                    }}
+                    if (Number.isFinite(entry.jsonX)) entry.jsonX += dx;
+                    if (Number.isFinite(entry.jsonY)) entry.jsonY += dy;
+                }}
+            }};
+            const squarePtmLabelPadding = ['kegg', 'wikipathways'].includes(String(settings.pathway_source || '').toLowerCase()) ? 2 : 0;
+            const ptmLabelDirections = {{N1:[0,-1],N2:[0,-1],N3:[0,-1],S1:[0,1],S2:[0,1],S3:[0,1],W1:[-1,0],W2:[-1,0],E1:[1,0],E2:[1,0]}};
+            const applyPtmLabelDistance = (el) => {{
+                const posKey = String(el.dataset.posKey || '').toUpperCase();
+                const direction = ptmLabelDirections[posKey];
+                const shapePadding = el.dataset.ptmShape === 'square' ? squarePtmLabelPadding : 0;
+                const offset = shapePadding + Math.max(0, Number(activeAppearance.ptm_label_offset) || 0);
+                if ((!direction || !offset) && el.dataset.mkAppearanceOriginalTransform === undefined) return;
+                const originalTransform = (el.dataset.mkAppearanceOriginalTransform ??= el.getAttribute('transform') || '').trim();
+                const nextTransform = direction && offset > 0
+                    ? [originalTransform, `translate(${{direction[0] * offset}} ${{direction[1] * offset}})`].filter(Boolean).join(' ')
+                    : originalTransform;
+                if (nextTransform) el.setAttribute('transform', nextTransform); else el.removeAttribute('transform');
+            }};
+            const compoundSvgNs = 'http://www.w3.org/2000/svg';
+            const wikiCompoundPolygons = {{
+                hexagon: [[0,0.5],[0.215,0],[0.785,0],[1,0.5],[0.785,1],[0.215,1]],
+                pentagon: [[0,0.19],[0.62,0],[1,0.5],[0.62,1],[0,0.81]],
+            }};
+            const wikiCompoundShapes = new Set(['oval', 'rectangle', 'roundedrectangle', 'hexagon', 'pentagon', 'none']);
+            const setWikiCompoundGeometry = (node, shape, x, y, width, height) => {{
+                const element = SVG.adopt(node);
+                if (shape === 'oval') {{
+                    element.attr({{cx:x, cy:y, rx:width / 2, ry:height / 2}});
+                }} else if (wikiCompoundPolygons[shape]) {{
+                    element.plot(wikiCompoundPolygons[shape].map(([px, py]) => [x + width * (px - 0.5), y + height * (py - 0.5)]));
+                }} else {{
+                    const radius = shape === 'roundedrectangle' ? Math.min(width / 2, height / 2, 15 * height / Number(node.dataset.baseHeight)) : 0;
+                    element.attr({{x:x - width / 2, y:y - height / 2, width, height, rx:radius, ry:radius}});
+                }}
+            }};
+            const setCompoundComparisonClip = (rect, x, y, width, height, index, count) => {{
+                rect.setAttribute('x', String(x - width / 2 + width * index / count));
+                rect.setAttribute('y', String(y - height / 2 - 2));
+                rect.setAttribute('width', String(width / count + 0.2));
+                rect.setAttribute('height', String(height + 4));
+            }};
+            const applyAppearanceToCanvas = () => {{
+                const canvasNode = getScopedNodeById('svgCanvas');
+                if (!canvasNode) return false;
+                const remember = (el, attr) => {{
+                    const key = `mkAppearanceOriginal${{attr.replace(/[^a-z]/gi, '')}}`;
+                    if (!(key in el.dataset)) el.dataset[key] = el.getAttribute(attr) || '';
+                    return el.dataset[key];
+                }};
+                const paint = (el, attr, value, enabled) => {{
+                    const original = remember(el, attr);
+                    el.setAttribute(attr, enabled && value ? value : original);
+                }};
+                const setScaled = (el, attr, value) => {{
+                    const original = Number(remember(el, attr));
+                    const scale = Number(value) / 100;
+                    if (!Number.isFinite(original) || !Number.isFinite(scale)) return;
+                    if (attr === 'width' || attr === 'height') {{
+                        const positionAttr = attr === 'width' ? 'x' : 'y';
+                        const currentPosition = Number(el.getAttribute(positionAttr));
+                        const currentSize = Number(el.getAttribute(attr));
+                        const position = Number.isFinite(currentPosition) ? currentPosition : Number(remember(el, positionAttr));
+                        const size = Number.isFinite(currentSize) ? currentSize : original;
+                        if (Number.isFinite(position) && Number.isFinite(size)) {{
+                            // Scale around the current center, not the initial
+                            // saved coordinates. Appearance updates (including
+                            // edge-only changes) must preserve user-moved nodes.
+                            const currentCenter = position + size / 2;
+                            el.setAttribute(positionAttr, String(currentCenter - (original * scale) / 2));
+                        }}
+                    }}
+                    el.setAttribute(attr, String(original * scale));
+                }};
+                const style = activeAppearance || {{}};
+                canvasNode.querySelectorAll('[data-type="prot-box"]').forEach((el) => {{
+                    const proteinScale = Number(style.protein_scale || 100);
+                    const previousWidth = Number(el.getAttribute('width'));
+                    const previousHeight = Number(el.getAttribute('height'));
+                    setScaled(el, 'width', style.protein_scale || 100);
+                    setScaled(el, 'height', style.protein_scale || 100);
+                    const id = el.getAttribute('data-id');
+                    if (elementGroups[id]) {{
+                        const x = Number(el.getAttribute('x')), y = Number(el.getAttribute('y'));
+                        const width = Number(el.getAttribute('width')), height = Number(el.getAttribute('height'));
+                        protboxMap[id] = {{ x, y, width, height }};
+                        const points = updateProtboxSnapPoints(id, x, y, width, height);
+                        if (proteinScale !== 100 || width !== previousWidth || height !== previousHeight) {{
+                            alignPtmsToSnapPoints(id, points);
+                        }}
+                    }}
+                    paint(el, 'fill', style.protein_fill, style.protein_fill_enabled === true);
+                    paint(el, 'stroke', style.protein_outline, style.protein_outline_enabled === true);
+                    if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
+                    if (style.protein_outline_width !== undefined) el.setAttribute('stroke-width', style.protein_outline_width);
+                }});
+                canvasNode.querySelectorAll('[data-type="prot-box-segment"]').forEach((el) => {{
+                    paint(el, 'fill', style.protein_fill, style.protein_fill_enabled === true);
+                    if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
+                    const scale = Number(style.protein_scale || 100) / 100;
+                    const protboxId = String(el.getAttribute('data-protbox-id') || '');
+                    const base = Array.from(canvasNode.querySelectorAll('[data-type="prot-box"]')).find((item) => item.getAttribute('data-id') === protboxId);
+                    if (base && Number.isFinite(scale)) {{
+                        const centerX = Number(base.getAttribute('x')) + Number(base.getAttribute('width')) / 2;
+                        const centerY = Number(base.getAttribute('y')) + Number(base.getAttribute('height')) / 2;
+                        setAppearanceScaleTransform(el, scale, centerX, centerY);
+                    }}
+                }});
+                canvasNode.querySelectorAll('[data-type="prot-box-outline"]').forEach((el) => {{
+                    paint(el, 'stroke', style.protein_outline, style.protein_outline_enabled === true);
+                    if (style.protein_outline_width !== undefined) el.setAttribute('stroke-width', style.protein_outline_width);
+                    if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
+                }});
+                canvasNode.querySelectorAll('[data-type="prot-label"]').forEach((el) => {{
+                    if (style.protein_label_size) el.setAttribute('font-size', style.protein_label_size);
+                    if (style.protein_label_font) el.setAttribute('font-family', style.protein_label_font);
+                    paint(el, 'fill', style.protein_text, style.protein_text_enabled === true);
+                    if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
+                }});
+                canvasNode.querySelectorAll('[data-type="ptm-shape"], [data-type="ptm-shape-segment"], [data-type="ptm-shape-outline"]').forEach((el) => {{
+                    const scale = Number(style.ptm_scale || 100) / 100;
+                    const isRelatedSegment = el.getAttribute('data-type') === 'ptm-shape-segment' || el.getAttribute('data-type') === 'ptm-shape-outline';
+                    if (isRelatedSegment) {{
+                        const shapeId = String(el.getAttribute('data-ptm-shape-id') || '');
+                        const shape = Array.from(canvasNode.querySelectorAll('[data-id]')).find((item) => item.getAttribute('data-id') === shapeId);
+                        if (shape && Number.isFinite(scale)) {{
+                            const readShapeNumber = (name) => {{
+                                const raw = shape.getAttribute(name);
+                                return raw === null || raw.trim() === '' ? NaN : Number(raw);
+                            }};
+                            // The hit shape may be a rect (pill) or a circle.
+                            // Missing cx/cy must not coerce to zero; use its
+                            // actual SVG bounding box to find the PTM anchor.
+                            let centerX = readShapeNumber('cx');
+                            let centerY = readShapeNumber('cy');
+                            if (!Number.isFinite(centerX) || !Number.isFinite(centerY)) {{
+                                let bounds = null;
+                                try {{ bounds = shape.getBBox(); }} catch (bboxErr) {{}}
+                                if (bounds) {{
+                                    if (!Number.isFinite(centerX)) centerX = bounds.x + bounds.width / 2;
+                                    if (!Number.isFinite(centerY)) centerY = bounds.y + bounds.height / 2;
+                                }}
+                            }}
+                            if (!Number.isFinite(centerX)) centerX = readShapeNumber('x') + readShapeNumber('width') / 2;
+                            if (!Number.isFinite(centerY)) centerY = readShapeNumber('y') + readShapeNumber('height') / 2;
+                            if (!Number.isFinite(centerX) || !Number.isFinite(centerY)) return;
+                            setAppearanceScaleTransform(el, scale, centerX, centerY);
+                        }}
+                    }} else {{
+                        if (el.hasAttribute('r')) setScaled(el, 'r', style.ptm_scale || 100);
+                        else if (el.hasAttribute('points')) {{
+                            const original = String(remember(el, 'points') || '');
+                            const coordinates = original.trim().split(/[\\s,]+/).map(Number);
+                            if (coordinates.length >= 6 && coordinates.length % 2 === 0 && coordinates.every(Number.isFinite) && Number.isFinite(scale)) {{
+                                const xs = coordinates.filter((_, index) => index % 2 === 0);
+                                const ys = coordinates.filter((_, index) => index % 2 === 1);
+                                const originalX = (Math.min(...xs) + Math.max(...xs)) / 2;
+                                const originalY = (Math.min(...ys) + Math.max(...ys)) / 2;
+                                const bounds = el.getBBox();
+                                const centerX = bounds.x + bounds.width / 2;
+                                const centerY = bounds.y + bounds.height / 2;
+                                const scaled = coordinates.map((value, index) =>
+                                    (index % 2 === 0 ? centerX + (value - originalX) * scale : centerY + (value - originalY) * scale));
+                                const scaledPairs = [];
+                                for (let index = 0; index < scaled.length; index += 2) scaledPairs.push([scaled[index], scaled[index + 1]]);
+                                const polygon = SVG.adopt(el);
+                                if (polygon && typeof polygon.plot === 'function') polygon.plot(scaledPairs);
+                            }}
+                        }} else {{
+                            if (el.hasAttribute('width')) setScaled(el, 'width', style.ptm_scale || 100);
+                            if (el.hasAttribute('height')) setScaled(el, 'height', style.ptm_scale || 100);
+                            if (el.hasAttribute('rx')) setScaled(el, 'rx', style.ptm_scale || 100);
+                            if (el.hasAttribute('ry')) setScaled(el, 'ry', style.ptm_scale || 100);
+                        }}
+                    }}
+                    if (!String(el.dataset.type || '').includes('outline')) paint(el, 'fill', style.ptm_fill, style.ptm_fill_enabled === true);
+                    paint(el, 'stroke', style.ptm_outline, style.ptm_outline_enabled === true);
+                    if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
+                    if (style.ptm_outline_width !== undefined) el.setAttribute('stroke-width', style.ptm_outline_width);
+                }});
+                canvasNode.querySelectorAll('[data-type="ptm-label"], [data-type="ptm-internal-label"]').forEach((el) => {{
+                    if (style.ptm_label_size) el.setAttribute('font-size', style.ptm_label_size);
+                    if (style.ptm_label_font) el.setAttribute('font-family', style.ptm_label_font);
+                    paint(el, 'fill', style.ptm_text, style.ptm_text_enabled === true);
+                    if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
+                    applyPtmLabelDistance(el);
+                }});
+                canvasNode.querySelectorAll('[data-type="ptm-symbol"], [data-type="ptm-internal-symbol"]').forEach((el) => {{
+                    if (style.ptm_symbol_size) {{
+                        const requestedSize = Number(style.ptm_symbol_size);
+                        if (Number.isFinite(requestedSize) && requestedSize > 0 && String(el.localName || '').toLowerCase() === 'image') {{
+                            const x = Number(el.getAttribute('x'));
+                            const y = Number(el.getAttribute('y'));
+                            const width = Number(el.getAttribute('width'));
+                            const height = Number(el.getAttribute('height'));
+                            if ([x, y, width, height].every(Number.isFinite)) {{
+                                const centerX = x + width / 2;
+                                const centerY = y + height / 2;
+                                el.setAttribute('x', String(centerX - requestedSize / 2));
+                                el.setAttribute('y', String(centerY - requestedSize / 2));
+                                el.setAttribute('width', String(requestedSize));
+                                el.setAttribute('height', String(requestedSize));
+                            }}
+                        }} else {{
+                            el.setAttribute('font-size', String(requestedSize));
+                        }}
+                    }}
+                    if (style.ptm_label_font) el.setAttribute('font-family', style.ptm_label_font);
+                    paint(el, 'fill', style.ptm_text, style.ptm_text_enabled === true);
+                    if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
+                }});
+                canvasNode.querySelectorAll('[data-type="compound"] [data-role="compound-shape"]').forEach((el) => {{
+                    const wikiShape = el.dataset.wikiCompoundShape;
+                    if (wikiShape && style.metabolite_scale) {{
+                        const scale = Number(style.metabolite_scale) / 100;
+                        const width = Number(el.dataset.baseWidth) * scale;
+                        const height = Number(el.dataset.baseHeight) * scale;
+                        const {{x, y}} = wikiShape === 'oval'
+                            ? {{x:Number(el.getAttribute('cx')), y:Number(el.getAttribute('cy'))}}
+                            : getPtmShapeCenter(SVG.adopt(el));
+                        setWikiCompoundGeometry(el, wikiShape, x, y, width, height);
+                        const compound = el.parentElement;
+                        const slices = compound.querySelectorAll('[data-role="compound-comparison-clip"]');
+                        compound.querySelectorAll('[data-role="compound-segment"]').forEach((segment, index) => {{
+                            setWikiCompoundGeometry(segment, wikiShape, x, y, width, height);
+                            setCompoundComparisonClip(slices[index], x, y, width, height, index, slices.length);
+                        }});
+                    }} else if (style.metabolite_scale) {{
+                        const scale = Number(style.metabolite_scale) / 100;
+                        const originalRadius = Number(remember(el, 'r'));
+                        const centerX = Number(el.getAttribute('cx'));
+                        const centerY = Number(el.getAttribute('cy'));
+                        if (Number.isFinite(originalRadius) && Number.isFinite(scale) && scale > 0) {{
+                            const radius = originalRadius * scale;
+                            el.setAttribute('r', String(radius));
+                            const compound = el.parentElement;
+                            const segments = Array.from(compound.querySelectorAll('[data-role="compound-segment"]'));
+                            const clipRects = Array.from(compound.querySelectorAll('[data-role="compound-comparison-clip"]'));
+                            segments.forEach((segment, index) => {{
+                                segment.setAttribute('r', String(radius));
+                                const clipRect = clipRects[index];
+                                if (!clipRect || !Number.isFinite(centerX) || !Number.isFinite(centerY)) return;
+                                setCompoundComparisonClip(clipRect, centerX, centerY, 2 * radius, 2 * radius, index, segments.length);
+                            }});
+                            const label = compound.querySelector('[data-type="compound-label"]');
+                            if (label) {{
+                                const originalY = Number(remember(label, 'y'));
+                                if (Number.isFinite(originalY)) label.setAttribute('y', String(originalY + radius - originalRadius));
+                            }}
+                        }}
+                    }}
+                    paint(el, 'fill', style.metabolite_fill, style.metabolite_fill_enabled === true);
+                    paint(el, 'stroke', style.metabolite_outline, style.metabolite_outline_enabled === true);
+                    if (style.metabolite_opacity !== undefined) el.setAttribute('opacity', String(Number(style.metabolite_opacity) / 100));
+                    if (style.metabolite_outline_width !== undefined) el.setAttribute('stroke-width', style.metabolite_outline_width);
+                }});
+                canvasNode.querySelectorAll('[data-role="compound-segment"]').forEach((el) => {{
+                    paint(el, 'fill', style.metabolite_fill, style.metabolite_fill_enabled === true);
+                    paint(el, 'stroke', style.metabolite_outline, style.metabolite_outline_enabled === true);
+                    if (style.metabolite_opacity !== undefined) el.setAttribute('opacity', String(Number(style.metabolite_opacity) / 100));
+                    if (style.metabolite_outline_width !== undefined) el.setAttribute('stroke-width', style.metabolite_outline_width);
+                }});
+                canvasNode.querySelectorAll('[data-type="compound-label"]').forEach((el) => {{
+                    if (style.metabolite_label_size) el.setAttribute('font-size', style.metabolite_label_size);
+                    if (style.metabolite_label_font) el.setAttribute('font-family', style.metabolite_label_font);
+                    paint(el, 'fill', style.metabolite_text, style.metabolite_text_enabled === true);
+                    if (style.metabolite_opacity !== undefined) el.setAttribute('opacity', String(Number(style.metabolite_opacity) / 100));
+                }});
+                canvasNode.querySelectorAll('[data-type="arrow"], [data-type="arrow"] path, [data-type="arrow"] line, [data-type="arrow"] polygon, [data-type="arrow-head"], path[data-role="arrow-path"]').forEach((el) => {{
+                    const isArrowGroup = el.getAttribute('data-type') === 'arrow';
+                    if (el.getAttribute('data-type') === 'arrow-head') paint(el, 'fill', style.edge_color, style.edge_color_enabled === true);
+                    else paint(el, 'stroke', style.edge_color, style.edge_color_enabled === true);
+                    if (style.edge_width && !isArrowGroup) el.setAttribute('stroke-width', style.edge_width);
+                    if ((isArrowGroup || el.getAttribute('data-type') === 'arrow-head') && style.edge_opacity !== undefined) el.setAttribute('opacity', String(Number(style.edge_opacity) / 100));
+                }});
+                Object.keys(protboxMap).forEach((protboxId) => updateHandleDists(protboxId));
+                Object.keys(protboxMap).forEach((protboxId) => {{
+                    if (!attachments[protboxId]) return;
+                    Object.keys(attachments[protboxId]).forEach((side) => updateArrowPositions(protboxId, side));
+                }});
+                arrows.forEach((_arrow, index) => applyArrowAppearanceTrim(arrowIdFromIndex(index)));
+                return true;
+            }};
+            const applyAppearance = (style = {{}}) => {{
+                activeAppearance = Object.assign({{}}, style || {{}});
+                if (!applyAppearanceToCanvas()) return false;
+                if (appearanceObserver) appearanceObserver.disconnect();
+                const canvasNode = getScopedNodeById('svgCanvas');
+                if (canvasNode && typeof MutationObserver !== 'undefined') {{
+                    appearanceObserver = new MutationObserver((records) => {{
+                        // SVG.js .front() reorders existing children by
+                        // removing and re-adding them. Those are not new
+                        // appearance targets; reapplying for each reorder
+                        // loops through arrow refreshes during a node drag.
+                        const removedNodes = new Set();
+                        records.forEach((record) => Array.from(record.removedNodes || []).forEach((node) => removedNodes.add(node)));
+                        const addedNewContent = records.some((record) => Array.from(record.addedNodes || []).some((node) => !removedNodes.has(node)));
+                        if (addedNewContent) applyAppearanceToCanvas();
+                    }});
+                    appearanceObserver.observe(canvasNode, {{ childList: true, subtree: true }});
+                }}
+                return true;
+            }};
             const viewerControlApi = window.__mkViewerControls[exportKey] = {{
+                applyAppearance,
                 toggle: (key) => {{
                     if (!(key in overlayState)) return Object.assign({{}}, overlayState);
                     overlayState[key] = !(overlayState[key] !== false);
@@ -2996,11 +3727,14 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     return Object.assign({{}}, overlayState);
                 }},
                 getState: () => Object.assign({{}}, overlayState),
+                getAppearance: () => Object.assign({{}}, activeAppearance),
                 apply: () => {{
                     applyViewerOverlayState();
                     return Object.assign({{}}, overlayState);
                 }}
             }};
+            const savedAppearance = settings.appearance_overrides && settings.appearance_overrides[exportKey];
+            if (savedAppearance && typeof savedAppearance === 'object') window.setTimeout(() => applyAppearance(savedAppearance), 0);
             let mouseMode = 'drag';
             const canDeleteSelection = () => {{
                 if (resolveSelectedArrowActionId()) return true;
@@ -3981,7 +4715,17 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         }}
                     }}
                 }});
-                protboxHandleDists[protboxId] = {{North: northHas ? 10 : 5,South: southHas ? 10 : 5,West: westHas ? 10 : 5,East: eastHas ? 10 : 5}};
+                const configuredDistance = (side, hasPtm) => {{
+                    const key = `protein_handle_${{side.toLowerCase()}}_${{hasPtm ? 'ptm' : 'non_ptm'}}`;
+                    const value = Number(activeAppearance && activeAppearance[key]);
+                    return Number.isFinite(value) ? Math.max(0, value) : (hasPtm ? 10 : 5);
+                }};
+                protboxHandleDists[protboxId] = {{
+                    North: configuredDistance('North', northHas),
+                    South: configuredDistance('South', southHas),
+                    West: configuredDistance('West', westHas),
+                    East: configuredDistance('East', eastHas),
+                }};
                 elementGroups[protboxId].forEach(el => {{
                     const type = el.element.attr('data-type');
                     const id_ = el.element.attr('data-id');
@@ -4102,11 +4846,16 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 if (!target) return;
                 const originalColor = target.attr('data-original-stroke') || '#000';
                 const originalWidth = parseFloat(target.attr('data-original-stroke-width')) || 1;
+                const width = appearanceOutlineWidth(role === 'compound-shape' ? 'metabolite_outline_width' : '', originalWidth);
                 if (color) {{
-                    target.stroke({{ color, width: originalWidth }});
+                    target.stroke({{ color, width }});
                 }} else {{
-                    target.stroke({{ color: originalColor, width: originalWidth }});
+                    target.stroke({{ color: originalColor, width }});
                 }}
+            }};
+            const appearanceOutlineWidth = (key, fallback) => {{
+                const value = key ? Number(activeAppearance && activeAppearance[key]) : NaN;
+                return Number.isFinite(value) && value >= 0 ? value : fallback;
             }};
             const setGroupLabelColor = (group, labelType, color = null) => {{
                 if (!group || typeof group.findOne !== 'function') return;
@@ -4182,7 +4931,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }} else if (type === 'ptm-label') {{
                     element.stroke({{ color: 'none' }});
                 }} else {{
-                    element.stroke({{ color: 'red', width: 1 }});
+                    const key = type === 'prot-box' ? 'protein_outline_width' : type === 'ptm-shape' ? 'ptm_outline_width' : '';
+                    element.stroke({{ color: 'red', width: appearanceOutlineWidth(key, Number(element.attr('stroke-width')) || 1) }});
                 }}
                 if (asPrimary && type === 'prot-box' && id && elementGroups[id]) {{
                     elementGroups[id].forEach(el => {{
@@ -4260,12 +5010,17 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }} else if (type === 'prot-box') {{
                     const pb = protBoxes.find(p => p.protbox_id === id);
                     const selected = currentSelected[id] || pb?.selected_uniprot || pb?.proteins?.[0] || '';
-                    const prot = (selected && proteinData[selected]) ? proteinData[selected] : {{}};
+                    const prot = proteinForProtbox(id, selected);
                     if (temporalModeEnabled()) {{
                         syncProtboxSegments(id, prot, element, element.x(), element.y(), element.width(), element.height());
                     }} else {{
-                        element.stroke({{ color: proteinOutlineColor(prot), width: protOutlineWidth }});
+                        element.stroke({{ color: proteinOutlineColor(prot), width: appearanceOutlineWidth('protein_outline_width', protOutlineWidth) }});
                     }}
+                    const width = activeAppearance && activeAppearance.protein_outline_width;
+                    if (width !== undefined && element.attr('stroke') !== 'none') element.attr('stroke-width', width);
+                    if (width !== undefined) draw.find(`[data-protbox-id="${{id}}"]`).forEach(part => {{
+                        if (part.attr('data-type') === 'prot-box-outline') part.attr('stroke-width', width);
+                    }});
                 }} else if (type === 'ptm-shape') {{
                     const parsed = parsePtmElementId(id);
                     let ptm = null;
@@ -4276,8 +5031,13 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     if (temporalModeEnabled()) {{
                         syncPtmShapeSegments(selectedProtboxId, id, ptm, element);
                     }} else {{
-                        element.stroke({{ color: entityOutlineColor(ptm), width: ptmOutlineWidth }});
+                        element.stroke({{ color: entityOutlineColor(ptm), width: appearanceOutlineWidth('ptm_outline_width', ptmOutlineWidth) }});
                     }}
+                    const width = activeAppearance && activeAppearance.ptm_outline_width;
+                    if (width !== undefined && element.attr('stroke') !== 'none') element.attr('stroke-width', width);
+                    if (width !== undefined) draw.find(`[data-ptm-shape-id="${{id}}"]`).forEach(part => {{
+                        if (part.attr('data-type') === 'ptm-shape-outline') part.attr('stroke-width', width);
+                    }});
                 }} else {{
                     element.stroke({{ color: 'black', width: 1 }});
                 }}
@@ -4309,7 +5069,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             const selectElement = (element, type, id, protboxId = null, options = {{}}) => {{
                 let targetType = type;
                 let targetId = id;
-                if (type !== 'group' && !activeGroupEditId) {{
+                if (type !== 'group' && !activeGroupEditId && !(bookmarkKey === 'ks' && type === 'prot-box')) {{
                     const gs = groupsForEntry(type, id);
                     if (gs && gs.size) {{
                         targetId = resolveRootGroup(Array.from(gs)[0]);
@@ -6388,26 +7148,70 @@ function rebuildGroupIndexes() {{
                                 parseFloat(assocElement.element.attr('y2') || 0) + actualDY
                             );
                         }} else {{
-                            assocElement.element.dmove(actualDX, actualDY);
+                            let movedWithAppearanceScale = false;
+                            if (assocType === 'prot-box-segment') {{
+                                const scale = Number(activeAppearance && activeAppearance.protein_scale || 100) / 100;
+                                const centerX = Number(rect.x()) + Number(rect.width()) / 2;
+                                const centerY = Number(rect.y()) + Number(rect.height()) / 2;
+                                movedWithAppearanceScale = moveAppearanceScaledElement(assocElement.element, actualDX, actualDY, scale, centerX, centerY);
+                            }} else if (assocType === 'ptm-shape-segment' || assocType === 'ptm-shape-outline') {{
+                                const ptmScale = Number(activeAppearance && activeAppearance.ptm_scale || 100) / 100;
+                                if (Math.abs(ptmScale - 1) > 0.001) {{
+                                    // Rebuild scaled comparison pieces from the
+                                    // moved PTM shape below. Translating paths
+                                    // after scaling can amplify their movement.
+                                    return;
+                                }}
+                            }}
+                            if (!movedWithAppearanceScale) assocElement.element.dmove(actualDX, actualDY);
                             if (Number.isFinite(assocElement.jsonX)) assocElement.jsonX += actualDX;
                             if (Number.isFinite(assocElement.jsonY)) assocElement.jsonY += actualDY;
                         }}
                     }});
+                    const movedPtmShapes = Math.abs(Number(activeAppearance && activeAppearance.ptm_scale || 100) / 100 - 1) > 0.001
+                        ? group.filter((entry) => entry.element.attr('data-type') === 'ptm-shape')
+                        : [];
+                    movedPtmShapes.forEach((entry) => {{
+                        const shapeId = String(entry.element.attr('data-id') || '');
+                        const meta = parsePtmElementId(shapeId);
+                        const protein = meta ? proteinData[meta.uniprot] : null;
+                        const ptm = meta && protein && protein.PTMs ? protein.PTMs[meta.ptmKey] : null;
+                        if (ptm && temporalModeEnabled() && getPtmTemporalSegmentCount(ptm) > 1) {{
+                            syncPtmShapeSegments(protboxId, shapeId, ptm, entry.element);
+                        }}
+                    }});
                 }}
-                if (protboxId in attachments) {{
-                    Object.keys(attachments[protboxId]).forEach(side => updateArrowPositions(protboxId, side));
-                }}
-                const spacing = settings.ptm_circle_spacing || 4;
                 const width = rect.width();
                 const height = rect.height();
                 const pbX = rect.x();
                 const pbY = rect.y();
-                protboxSnapPoints[protboxId] = {{'N1': {{x: pbX + width * 0.2, y: pbY - spacing}},'N2': {{x: pbX + width * 0.5, y: pbY - spacing}},'N3': {{x: pbX + width * 0.8, y: pbY - spacing}},'S1': {{x: pbX + width * 0.2, y: pbY + height + spacing}},'S2': {{x: pbX + width * 0.5, y: pbY + height + spacing}},'S3': {{x: pbX + width * 0.8, y: pbY + height + spacing}},'W1': {{x: pbX - spacing, y: pbY + height * 0.33 - 2}},'W2': {{x: pbX - spacing, y: pbY + height * 0.66 + 2}},'E1': {{x: pbX + width + spacing, y: pbY + height * 0.33 - 2}},'E2': {{x: pbX + width + spacing, y: pbY + height * 0.66 + 2}}}};
+                if (protboxMap[protboxId]) {{
+                    // Arrow endpoints are calculated from this cache, so it
+                    // must reflect the moved rectangle before attachments run.
+                    protboxMap[protboxId].x = pbX;
+                    protboxMap[protboxId].y = pbY;
+                }}
+                arrows.forEach((arrow, index) => {{
+                    if (!arrow) return;
+                    const arrowId = arrowIdFromIndex(index);
+                    let movedEndpoint = false;
+                    if (normalizeProtboxId(arrow.protbox_id_1) === normalizeProtboxId(protboxId) && !arrow.protbox_id_1_side) {{
+                        arrow.x1 = toCoordinateNumber(arrow.x1, 0) + actualDX;
+                        arrow.y1 = toCoordinateNumber(arrow.y1, 0) + actualDY;
+                        movedEndpoint = true;
+                    }}
+                    if (normalizeProtboxId(arrow.protbox_id_2) === normalizeProtboxId(protboxId) && !arrow.protbox_id_2_side) {{
+                        arrow.x2 = toCoordinateNumber(arrow.x2, 0) + actualDX;
+                        arrow.y2 = toCoordinateNumber(arrow.y2, 0) + actualDY;
+                        movedEndpoint = true;
+                    }}
+                    if (movedEndpoint) refreshArrowGeometry(arrowId);
+                }});
+                if (protboxId in attachments) {{
+                    Object.keys(attachments[protboxId]).forEach(side => updateArrowPositions(protboxId, side));
+                }}
+                updateProtboxSnapPoints(protboxId, pbX, pbY, width, height);
                 if (group) {{
-                    group.filter(el => el.element.attr('data-type') === 'ptm-snap-circle').forEach(snapC => {{
-                        const key = snapC.element.attr('data-pos-key');
-                        snapC.element.cx(protboxSnapPoints[protboxId][key].x).cy(protboxSnapPoints[protboxId][key].y);
-                    }});
                     // Persist attached PTM coordinates when protboxes move so PTMs stay with the protbox on reload.
                     group.forEach(assocEntry => {{
                         const el = assocEntry?.element;
@@ -6430,22 +7234,20 @@ function rebuildGroupIndexes() {{
                             return;
                         }}
                         if (assocType === 'ptm-label') {{
+                            const centeredBaseline = el.attr && String(el.attr('dominant-baseline') || '') === 'central';
                             recordPtmOverride(protboxId, meta.uniprot, meta.ptmKey, {{
                                 label_x: trackedX !== null ? trackedX : Number(el.x && el.x()),
-                                label_y: trackedY !== null ? trackedY : (Number(el.y && el.y()) - textOffsetY),
+                                label_y: trackedY !== null ? trackedY : (centeredBaseline ? Number(el.y && el.y()) : (Number(el.y && el.y()) - textOffsetY)),
                                 label_centering: resolveLabelCenteringFromElement(el)
                             }});
                             return;
                         }}
+                        const centeredBaseline = el.attr && String(el.attr('dominant-baseline') || '') === 'central';
                         recordPtmOverride(protboxId, meta.uniprot, meta.ptmKey, {{
                             symbol_x: trackedX !== null ? trackedX : Number(el.x && el.x()),
-                            symbol_y: trackedY !== null ? trackedY : (Number(el.y && el.y()) - textOffsetY)
+                            symbol_y: trackedY !== null ? trackedY : (centeredBaseline ? Number(el.y && el.y()) : (Number(el.y && el.y()) - textOffsetY))
                         }});
                     }});
-                }}
-                if (protboxMap[protboxId]) {{
-                    protboxMap[protboxId].x = pbX;
-                    protboxMap[protboxId].y = pbY;
                 }}
                 if (protboxDragInProgress) {{
                     markProtboxDirty(protboxId);
@@ -6578,6 +7380,28 @@ function rebuildGroupIndexes() {{
                     mover();
                 }}
             }};
+            const bringPtmVisualsToFront = (shapeId) => {{
+                if (!shapeId || !protboxGroup?.node) return;
+                const labelId = shapeId.replace(/_shape$/, '') + '_label';
+                const symbolId = shapeId.replace(/_shape$/, '') + '_symbol';
+                const children = Array.from(protboxGroup.node.children || []);
+                const related = children.filter((node) => node.getAttribute('data-ptm-shape-id') === shapeId);
+                const companions = children.filter((node) => {{
+                    const id = node.getAttribute('data-id');
+                    return id === shapeId || id === labelId || id === symbolId;
+                }});
+                const unique = Array.from(new Set([...related, ...companions]));
+                const rank = (node) => {{
+                    const type = node.getAttribute('data-type') || '';
+                    if (type === 'ptm-shape') return 0;
+                    if (type === 'ptm-shape-segment') return 1;
+                    if (type === 'ptm-shape-outline') return 2;
+                    if (type === 'ptm-internal-symbol' || type === 'ptm-internal-label') return 3;
+                    return 4;
+                }};
+                unique.sort((left, right) => rank(left) - rank(right));
+                unique.forEach((node) => protboxGroup.node.appendChild(node));
+            }};
             const moveSelectedElement = (deltaX, deltaY, pointerX = null, pointerY = null) => {{
                 if (!selectedElement) return;
                 const memberGroups = !activeGroupEditId ? groupsForEntry(selectedType, selectedId) : null;
@@ -6675,7 +7499,7 @@ function rebuildGroupIndexes() {{
                         (snap.guides || []).forEach(g => addAlignmentGuide(g.x1, g.y1, g.x2, g.y2));
                     }}
                 }}
-                if (selectedType === 'prot-box' && protboxInAnyGroup(selectedId) && !activeGroupEditId) {{
+                if (selectedType === 'prot-box' && bookmarkKey !== 'ks' && protboxInAnyGroup(selectedId) && !activeGroupEditId) {{
                     const members = allMembersForEntry('prot-box', selectedId);
                     const visitedHandles = new Set();
                     members.forEach(m => {{
@@ -6853,6 +7677,7 @@ function rebuildGroupIndexes() {{
                     const ptm = meta && prot.PTMs ? prot.PTMs[meta.ptmKey] : null;
                     if (meta && ptm && selectedProtboxId) {{
                         syncPtmShapeSegments(selectedProtboxId, selectedId, ptm, selectedElement);
+                        bringPtmVisualsToFront(selectedId);
                     }}
                 }}
                 if (selectedType === 'arrow-start' || selectedType === 'arrow-end') {{
@@ -7156,7 +7981,8 @@ function rebuildGroupIndexes() {{
                     currentY = parseFloat(rawY || 0);
                     let reportedY = currentY;
                     if (selectedType === 'ptm-label' || selectedType === 'ptm-symbol') {{
-                        reportedY = currentY - textOffsetY;
+                        const usesCenterBaseline = selectedElement?.attr && String(selectedElement.attr('dominant-baseline') || '') === 'central';
+                        reportedY = usesCenterBaseline ? currentY : currentY - textOffsetY;
                     }}
                     const eventPayload = {{ type: selectedType, id: selectedId, x: currentX, y: reportedY }};
                     if (selectedType === 'text-box') {{
@@ -7175,6 +8001,7 @@ function rebuildGroupIndexes() {{
                     }}
                     if (selectedType === 'ptm-shape') {{
                         const ptmCenter = getPtmShapeCenter(selectedElement);
+                        eventPayload.placement_pinned = true;
                         eventPayload.x = ptmCenter.x;
                         eventPayload.y = ptmCenter.y;
                         const posKeyAttr = selectedElement?.attr ? selectedElement.attr('data-pos-key') : null;
@@ -7184,6 +8011,7 @@ function rebuildGroupIndexes() {{
                     }}
                     if (selectedType === 'ptm-label') {{
                         eventPayload.label_centering = resolveLabelCenteringFromElement(selectedElement);
+                        eventPayload.label_manual = true;
                     }}
                     Shiny?.setInputValue('element_moved', eventPayload, {{ priority: 'event' }});
                     if (selectedType === 'ptm-shape') {{
@@ -7200,10 +8028,12 @@ function rebuildGroupIndexes() {{
                                 overridePayload.shape_x = eventPayload.x;
                                 overridePayload.shape_y = eventPayload.y;
                                 overridePayload.ptm_position = eventPayload.ptm_position || null;
+                                overridePayload.placement_automatic = false;
                             }} else if (selectedType === 'ptm-label') {{
                                 overridePayload.label_x = currentX;
                                 overridePayload.label_y = reportedY;
                                 overridePayload.label_centering = eventPayload.label_centering || resolveLabelCenteringFromElement(selectedElement);
+                                overridePayload.label_manual = true;
                             }} else if (selectedType === 'ptm-symbol') {{
                                 overridePayload.symbol_x = currentX;
                                 overridePayload.symbol_y = reportedY;
@@ -7642,6 +8472,7 @@ function rebuildGroupIndexes() {{
                 const shapeId = ptmElementId(targetId, meta.uniprot, meta.ptmKey, 'shape');
                 const labelId = ptmElementId(targetId, meta.uniprot, meta.ptmKey, 'label');
                 const symbolId = ptmElementId(targetId, meta.uniprot, meta.ptmKey, 'symbol');
+                clearPtmSegmentEntries(targetId, shapeId);
                 [shapeId, labelId, symbolId].forEach(id => removeElementByDataId(id));
                 elementGroups[targetId] = entries.filter(entry => {{
                     if (!entry?.element?.attr) return true;
@@ -8328,7 +9159,10 @@ function rebuildGroupIndexes() {{
                 }}
                 return false;
             }};
-            document.addEventListener('keydown', e => {{
+            if (container.__mkViewerKeyboardHandler) {{
+                document.removeEventListener('keydown', container.__mkViewerKeyboardHandler);
+            }}
+            const viewerKeyboardHandler = (e) => {{
                 if (e.key === 'Shift') {{
                     shiftKeyDown = true;
                 }}
@@ -8554,6 +9388,11 @@ function rebuildGroupIndexes() {{
                     return;
                 }}
                 if (!selectedElement) return;
+                // Each pathway viewer installs a document-level shortcut
+                // listener. The selection variables are shared by the inline
+                // viewer scripts, so only the listener that owns the selected
+                // SVG element may apply its local movement/group data.
+                if (!selectedElement.node || !container.contains(selectedElement.node)) return;
                 if (selectedType === 'text-box' && e.key === 'Enter') {{
                     if (isEditableTarget(e.target)) return;
                     e.preventDefault();
@@ -8578,13 +9417,20 @@ function rebuildGroupIndexes() {{
                         moveSelectedElement(deltaX, deltaY);
                     }}
                 }}
-            }});
-            document.addEventListener('keyup', e => {{
+            }};
+            container.__mkViewerKeyboardHandler = viewerKeyboardHandler;
+            document.addEventListener('keydown', viewerKeyboardHandler);
+            if (container.__mkViewerKeyboardKeyupHandler) {{
+                document.removeEventListener('keyup', container.__mkViewerKeyboardKeyupHandler);
+            }}
+            const viewerKeyboardKeyupHandler = (e) => {{
                 if (e.key === 'Shift') {{
                     shiftKeyDown = false;
                     clearAlignmentGuides();
                 }}
-            }});
+            }};
+            container.__mkViewerKeyboardKeyupHandler = viewerKeyboardKeyupHandler;
+            document.addEventListener('keyup', viewerKeyboardKeyupHandler);
             draw.node.addEventListener('click', e => {{
                 if (suppressNextBackgroundClick) {{
                     suppressNextBackgroundClick = false;
@@ -8650,9 +9496,10 @@ function rebuildGroupIndexes() {{
                 if (labelEl) {{
                     const rawX = toCoordinateNumber(labelEl.x && labelEl.x());
                     const rawY = toCoordinateNumber(labelEl.y && labelEl.y());
+                    const usesCenterBaseline = labelEl.attr && String(labelEl.attr('dominant-baseline') || '') === 'central';
                     snapshot.label = {{
                         x: rawX,
-                        y: rawY - textOffsetY,
+                        y: usesCenterBaseline ? rawY : rawY - textOffsetY,
                         center: resolveLabelCenteringFromElement(labelEl)
                     }};
                 }}
@@ -8660,11 +9507,12 @@ function rebuildGroupIndexes() {{
                     const rawX = toCoordinateNumber(symbolEl.x && symbolEl.x());
                     const rawY = toCoordinateNumber(symbolEl.y && symbolEl.y());
                     const isImageSymbol = String(symbolEl.type || symbolEl.node?.nodeName || '').toLowerCase() === 'image';
+                    const usesCenterBaseline = symbolEl.attr && String(symbolEl.attr('dominant-baseline') || '') === 'central';
                     const symbolWidth = isImageSymbol ? toCoordinateNumber(symbolEl.width && symbolEl.width()) : null;
                     const symbolHeight = isImageSymbol ? toCoordinateNumber(symbolEl.height && symbolEl.height()) : null;
                     snapshot.symbol = {{
                         x: isImageSymbol && symbolWidth !== null ? rawX + (symbolWidth / 2) : rawX,
-                        y: isImageSymbol && symbolHeight !== null ? rawY + (symbolHeight / 2) : (rawY - textOffsetY)
+                        y: isImageSymbol && symbolHeight !== null ? rawY + (symbolHeight / 2) : (usesCenterBaseline ? rawY : rawY - textOffsetY)
                     }};
                 }}
                 return snapshot;
@@ -8718,7 +9566,7 @@ function rebuildGroupIndexes() {{
                 protboxSnapPoints[protboxId] = buildProtboxSnapMap(pbX, pbY, pbWidth, pbHeight, spacing);
                 const snapPoints = protboxSnapPoints[protboxId];
                 const preferredSnapKeyRaw = options?.preferredSnapKey || null;
-                const preferredSnapKey = isBlockedPtmPosition(preferredSnapKeyRaw) ? null : preferredSnapKeyRaw;
+                const preferredSnapKey = isAutomaticPtmPositionBlocked(protboxId, preferredSnapKeyRaw) ? null : preferredSnapKeyRaw;
                 const fixedPosition = options?.fixedPosition || null;
                 const forceCenterSpawn = options?.spawnInCenter === true;
                 const snapshotSeed = options?.snapshot || null;
@@ -8731,7 +9579,7 @@ function rebuildGroupIndexes() {{
                 if (!snapshotSeed?.shape) {{
                     if (fixedPosition && fixedPosition.x !== undefined && fixedPosition.y !== undefined) {{
                         snapChoice = {{ x: fixedPosition.x, y: fixedPosition.y, key: isBlockedPtmPosition(fixedPosition.key) ? null : (fixedPosition.key || null) }};
-                    }} else if (!preferredSnapKey && existingOverride && !isBlockedPtmPosition(existingOverride?.ptm_position)) {{
+                    }} else if (!preferredSnapKey && existingOverride && toFiniteNumber(existingOverride.shape_x) !== null && toFiniteNumber(existingOverride.shape_y) !== null && !isAutomaticPtmPositionBlocked(protboxId, existingOverride?.ptm_position) && !occupiedSnapKeys.has(String(existingOverridePosKey || '').toUpperCase())) {{
                         const overrideX = toFiniteNumber(existingOverride.shape_x);
                         const overrideY = toFiniteNumber(existingOverride.shape_y);
                         if (overrideX !== null && overrideY !== null) {{
@@ -8763,8 +9611,9 @@ function rebuildGroupIndexes() {{
                     newX = centerX;
                     newY = centerY;
                 }} else {{
-                    newX = centerX;
-                    newY = pbY - spacing;
+                    // Automatic placement uses this protein's remaining named slots.
+                    // Both datasets share occupiedSnapKeys; there is no spatial reflow.
+                    return false;
                 }}
                 const radius = settings.ptm_circle_radius || 5;
                 const ptmOutline = entityOutlineColor(ptm);
@@ -8778,19 +9627,7 @@ function rebuildGroupIndexes() {{
                     'data-tooltip-html': ptm.tooltip_html || '',
                     ...(posKey ? {{ 'data-pos-key': posKey }} : {{}})
                 }});
-                shapeObj.node.addEventListener('mouseenter', e => {{
-                    const htmlTip = shapeObj.attr('data-tooltip-html') || '';
-                    const tip = htmlTip || shapeObj.attr('data-tooltip') || '';
-                    if (hoverTooltipsAllowed() && tip) {{
-                        scheduleTooltipShow(tip, Boolean(htmlTip), e);
-                    }}
-                }});
-                shapeObj.node.addEventListener('mousemove', e => {{
-                    if (hoverTooltipsAllowed()) moveTooltipFromEvent(e);
-                }});
-                shapeObj.node.addEventListener('mouseleave', () => {{
-                    hideTooltipNow();
-                }});
+                bindPtmTooltipHover(shapeObj, ptm);
                 workingEntries.push({{ element: shapeObj, offsetX: newX - pbX, offsetY: newY - pbY, jsonX: newX, jsonY: newY }});
                 syncPtmShapeSegments(protboxId, shapeId, ptm, shapeObj);
                 makeDraggable(shapeObj, 'ptm-shape', shapeId, protboxId);
@@ -8817,17 +9654,24 @@ function rebuildGroupIndexes() {{
                     const labelColor = Array.isArray(ptm.label_color) && ptm.label_color.length === 3 ? `rgb(${{ptm.label_color.join(',')}})` : 'black';
                     const labelCenter = labelCenteringValue.toLowerCase();
                     const textAnchor = anchorMap[labelCenter] || 'middle';
-                const labelText = protboxGroup.text(ptm.label).move(labelX, labelY + textOffsetY).font({{
+                const labelText = protboxGroup.text(ptm.label).font({{
                         size: settings.ptm_label_size || 10,
                         family: settings.ptm_label_font || 'Arial',
                         anchor: textAnchor,
                         leading: '1.2em'
                     }}).fill(labelColor).attr({{
+                        x: labelX,
+                        y: labelY,
+                        'dominant-baseline': 'central',
                         'data-id': ptmElementId(protboxId, uniprot, ptmKey, 'label'),
                         'data-type': 'ptm-label',
+                        'data-ptm-shape': shapeObj.attr('data-ptm-shape'),
+                        'data-pos-key': posKey || '',
                         'data-protbox-id': protboxId
                     }});
-                workingEntries.push({{ element: labelText, offsetX: labelX - pbX, offsetY: (labelY + textOffsetY) - pbY, jsonX: labelX, jsonY: labelY }});
+                applyPtmLabelDistance(labelText.node);
+                workingEntries.push({{ element: labelText, offsetX: labelX - pbX, offsetY: labelY - pbY, jsonX: labelX, jsonY: labelY }});
+                bindPtmTooltipHover(labelText, ptm);
                 makeDraggable(labelText, 'ptm-label', ptmElementId(protboxId, uniprot, ptmKey, 'label'), protboxId);
                 bindPtmContextMenu(labelText, protboxId, ptmMeta);
                 }}
@@ -8860,18 +9704,21 @@ function rebuildGroupIndexes() {{
                         }});
                     }} else {{
                         const symbolColor = Array.isArray(ptm.symbol_color) && ptm.symbol_color.length === 3 ? `rgb(${{ptm.symbol_color.join(',')}})` : 'black';
-                        const symbolText = protboxGroup.text(ptm.symbol).move(symbolX, symbolY + textOffsetY).font({{
+                const symbolText = protboxGroup.text(ptm.symbol).font({{
                             size: symbolSize,
                             family: ptm.symbol_font || settings.ptm_label_font || 'Arial',
                             anchor: 'middle',
                             leading: '1.2em'
                         }}).fill(symbolColor).attr({{
+                            x: symbolX,
+                            y: symbolY,
+                            'dominant-baseline': 'central',
                             'data-id': symbolId,
                             'data-type': 'ptm-symbol',
                             'pointer-events': 'none',
                             'data-protbox-id': protboxId
                         }});
-                        workingEntries.push({{ element: symbolText, offsetX: symbolX - pbX, offsetY: (symbolY + textOffsetY) - pbY, jsonX: symbolX, jsonY: symbolY }});
+                    workingEntries.push({{ element: symbolText, offsetX: symbolX - pbX, offsetY: symbolY - pbY, jsonX: symbolX, jsonY: symbolY }});
                     }}
                 }}
                 if (isPrimaryForProtein) {{
@@ -8884,6 +9731,7 @@ function rebuildGroupIndexes() {{
                     ptm.symbol_y = symbolY;
                 }}
                 recordPtmOverride(protboxId, uniprot, ptmKey, {{
+                    placement_automatic: true,
                     shape_x: newX,
                     shape_y: newY,
                     ptm_position: posKey || null,
@@ -8946,6 +9794,7 @@ function rebuildGroupIndexes() {{
             // Read box preview stretch factor (server provides under _box_preview.y_stretch)
             const boxPreview = data._box_preview || {{}};
             const boxYStretch = typeof boxPreview.y_stretch === 'number' ? boxPreview.y_stretch : (boxPreview.y_stretch ? Number(boxPreview.y_stretch) : 1.0);
+            const ptmOverflowEntries = [];
             const renderProtbox = (pb, index) => {{ 
                 try {{
                     const id = pb.protbox_id || `unknown_${{index}}`, x = pb.x || 0, y = pb.y || 0, width = pb.width || 46, height = pb.height || 17;
@@ -8953,15 +9802,25 @@ function rebuildGroupIndexes() {{
                     const yPos = Math.round(y * boxYStretch);
                     let selectedUniprot = pb.selected_uniprot || pb.proteins?.[0] || '';
                     currentSelected[id] = selectedUniprot;
-                    let protein = proteinData[selectedUniprot] || {{}};
+                    let protein = proteinForProtbox(id, selectedUniprot);
                     const overrideMap = pb?.ptm_overrides?.[selectedUniprot] || null;
                     const isPrimaryForProtein = isPrimaryProtbox(id, selectedUniprot);
                     let label = debugMode ? String(id) : (protein.label || pb.backup_label || 'Unknown');
+                    const selectableProteins = [...new Set(Array.isArray(pb.proteins) ? pb.proteins.filter(Boolean) : [])]
+                        .filter(uid => proteinData[uid]?.ptm_only_protein || Object.entries(proteinData[uid] || {{}}).some(([key, raw]) =>
+                            /^fold_change_[0-9]+$/.test(key) && raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw))));
+                    const representativeRule = protein.ptm_only_protein
+                        ? 'Automatic selection uses the top-ranked PTM across matching proteins.'
+                        : 'Representative: largest absolute measured protein fold-change across comparisons; ties use accession order.';
+                    const memberTip = selectableProteins.length > 1
+                        ? `Multiple proteins (${{selectableProteins.length}}) match this node; displaying ${{selectedUniprot}}. ${{representativeRule}}`
+                        : '';
                     let labelColor = protein.label_color || [0, 0, 0];
                     elementGroups[id] = [];
                     const outlineRgb = proteinOutlineColor(protein);
                     const labelRgb = Array.isArray(labelColor) && labelColor.length === 3 && labelColor.every(c => typeof c === 'number' && c >= 0 && c <= 255) ? `rgb(${{labelColor.join(',')}})` : 'black';
-                    const rect = protboxGroup.rect(width, height).move(x, yPos).fill(entityColor(protein)).stroke({{ color: outlineRgb, width: protOutlineWidth }}).attr({{ 'data-id': id, 'data-type': 'prot-box', 'data-tooltip': (pb && pb.tooltip) || (protein && protein.tooltip) || '', 'pointer-events': 'all' }});
+                    const baseTip = (pb && pb.tooltip) || (protein && protein.tooltip) || '';
+                    const rect = protboxGroup.rect(width, height).move(x, yPos).fill(entityColor(protein)).stroke({{ color: outlineRgb, width: protOutlineWidth }}).attr({{ 'data-id': id, 'data-type': 'prot-box', 'data-tooltip': [baseTip, memberTip].filter(Boolean).join(' | '), 'pointer-events': 'all' }});
                     // Tooltip handlers for prot-box
                     rect.node.addEventListener('mouseenter', e => {{
                         const tip = rect.attr('data-tooltip') || '';
@@ -8973,8 +9832,23 @@ function rebuildGroupIndexes() {{
                         if (hoverTooltipsAllowed()) moveTooltipFromEvent(e);
                     }});
                     rect.node.addEventListener('mouseleave', () => {{ hideTooltipNow(); }});
-                    const text = protboxGroup.text(label).move(x + width / 2, yPos + height / 2 + textOffsetY).font({{ size: settings.prot_label_size || 12, family: settings.prot_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(labelRgb).attr({{ 'data-id': id + '_label', 'data-type': 'prot-label', 'pointer-events': 'none' }});
+                    const text = protboxGroup.text(label).font({{ size: settings.prot_label_size || 12, family: settings.prot_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(labelRgb).attr({{ x: x + width / 2, y: yPos + height / 2, 'dominant-baseline': 'central', 'data-protbox-id': id, 'data-id': id + '_label', 'data-type': 'prot-label', 'pointer-events': 'none' }});
                     elementGroups[id].push({{ element: text, offsetX: width / 2, offsetY: height / 2, jsonX: x + width / 2, jsonY: y + height / 2 }});
+                    const ptmDataOwner = String(pb?.selected_uniprot || pb?.proteins?.[0] || '');
+                    const hasOwnPtmData = Object.prototype.hasOwnProperty.call(pb || {{}}, 'ptm_data') &&
+                        ptmDataOwner === String(selectedUniprot) && pb.ptm_data && typeof pb.ptm_data === 'object';
+                    const availablePtms = hasOwnPtmData ? pb.ptm_data : (protein.PTMs || {{}});
+                    const availablePtmKeys = Object.keys(availablePtms || {{}});
+                    if (availablePtmKeys.length) {{
+                        const markerX = x + width - 4.5;
+                        const markerY = yPos + 5.5;
+                        const marker = protboxGroup.text('*').font({{ size: 9, family: 'Arial', weight: 'bold', anchor: 'middle' }}).fill('#000000').stroke({{ color: '#ffffff', width: 1.25, linejoin: 'round' }}).attr({{
+                            x: markerX, y: markerY, 'dominant-baseline': 'central', 'paint-order': 'stroke fill', 'stroke-opacity': 0.6,
+                            'data-id': id + '_ptm_overflow', 'data-type': 'ptm-overflow-indicator', 'pointer-events': 'none'
+                        }});
+                        elementGroups[id].push({{ element: marker, offsetX: width - 4.5, offsetY: 5.5, jsonX: markerX, jsonY: y + 5.5 }});
+                        ptmOverflowEntries.push({{ marker, protboxId: id, uniprot: selectedUniprot, keys: availablePtmKeys }});
+                    }}
                     syncProtboxSegments(id, protein, rect, x, yPos, width, height);
                     makeDraggable(rect, 'prot-box', id, id);
                     const spacing = settings.ptm_circle_spacing || 4;
@@ -8982,23 +9856,36 @@ function rebuildGroupIndexes() {{
                     const claimedSnapKeys = new Set();
                     let northHas = false, southHas = false, westHas = false, eastHas = false;
                     if (selectedUniprot && selectedUniprot in proteinData) {{
-                        const proteinPtms = proteinData[selectedUniprot].PTMs || {{}};
+                        const ptmDataOwner = String(pb?.selected_uniprot || pb?.proteins?.[0] || '');
+                        const hasProtboxPtmData = Object.prototype.hasOwnProperty.call(pb || {{}}, 'ptm_data') &&
+                            ptmDataOwner === String(selectedUniprot) && pb.ptm_data && typeof pb.ptm_data === 'object';
+                        const proteinPtms = hasProtboxPtmData ? pb.ptm_data : (proteinData[selectedUniprot].PTMs || {{}});
                         const overrideMapForProt = overrideMap || {{}};
+                        const requestedPtmKeys = pb.explicit_ptm_selection === true
+                            ? new Set((Array.isArray(pb.requested_ptm_keys) ? pb.requested_ptm_keys : []).map(String))
+                            : null;
                         for (const [ptm_key, ptm] of Object.entries(proteinPtms)) {{
                             if (!ptm_key || !ptm) continue;
                             const override = overrideMapForProt[ptm_key] || null;
-                            if (!isPrimaryForProtein && !override) {{
+                            // A site-specific Add Objects request has the full inventory
+                            // for its menu, but initially draws only the requested sites.
+                            // A later manual spawn records an override and remains visible.
+                            if (requestedPtmKeys && !requestedPtmKeys.has(String(ptm_key)) && !override) continue;
+                            if (!isPrimaryForProtein && !override && !hasProtboxPtmData) {{
                                 continue;
                             }}
                             if (override?.hidden) {{
                                 continue;
                             }}
                             const ptmMeta = {{ uniprot: selectedUniprot, ptmKey: ptm_key }};
-                            const rawPosKey = override?.ptm_position || ptm.ptm_position || '';
-                            const blockedPosKey = isBlockedPtmPosition(rawPosKey) ? rawPosKey : null;
+                            const rawPosKey = override && Object.prototype.hasOwnProperty.call(override,'ptm_position') ? (override.ptm_position || '') : (ptm.ptm_position || '');
+                            const blockedPosKey = (isBlockedPtmPosition(rawPosKey) ||
+                                (override?.placement_automatic !== false && isAutomaticPtmPositionBlocked(id, rawPosKey))) ? rawPosKey : null;
                             const normalizedRawPosKey = String(rawPosKey || '').toUpperCase();
-                            let effectiveShapeX = resolveCoordinate(override?.shape_x, ptm.shape_x);
-                            let effectiveShapeY = resolveCoordinate(override?.shape_y, ptm.shape_y);
+                            let effectiveShapeX = resolvePtmShapeCoordinate(override, ptm, 'shape_x');
+                            let effectiveShapeY = resolvePtmShapeCoordinate(override, ptm, 'shape_y');
+                            const storedShapeX = effectiveShapeX;
+                            const storedShapeY = effectiveShapeY;
                             let effectivePosKey = blockedPosKey ? '' : rawPosKey;
                             if (blockedPosKey) {{
                                 const replacementSnap = pickFreeSnap(id, ptmSnapRadius, getBlockedPtmReplacementOrder(blockedPosKey), claimedSnapKeys);
@@ -9006,7 +9893,7 @@ function rebuildGroupIndexes() {{
                                     effectiveShapeX = replacementSnap.x;
                                     effectiveShapeY = replacementSnap.y;
                                     effectivePosKey = replacementSnap.key || '';
-                                }}
+                                }} else continue;
                             }} else if (normalizedRawPosKey && claimedSnapKeys.has(normalizedRawPosKey)) {{
                                 const replacementSnap = pickFreeSnap(id, ptmSnapRadius, [normalizedRawPosKey], claimedSnapKeys);
                                 if (replacementSnap) {{
@@ -9023,8 +9910,34 @@ function rebuildGroupIndexes() {{
                             }}
                             const ptmX = effectiveShapeX;
                             const ptmY = effectiveShapeY;
+                            // Use the new slot's label layout when an automatic placement moves.
+                            const shiftX = storedShapeX === null ? 0 : ptmX - storedShapeX;
+                            const shiftY = storedShapeY === null ? 0 : ptmY - storedShapeY;
+                            const automaticLabel = !override?.label_manual && (!override || override.placement_automatic === true);
+                            const useNewLabelLayout = automaticLabel && effectivePosKey && effectivePosKey !== normalizedRawPosKey;
+                            const isDiamond = String(ptm.shape || '').toLowerCase() === 'diamond';
+                            const [labelDx, labelDy, defaultCentering] = labelDefaults[effectivePosKey] || [0, 0, 'center'];
+                            const storedLabelX = useNewLabelLayout ? null : resolveCoordinate(override?.label_x, ptm.label_x);
+                            const storedLabelY = useNewLabelLayout ? null : resolveCoordinate(override?.label_y, ptm.label_y);
+                            let labelX = storedLabelX === null ? ptmX + labelDx : storedLabelX + shiftX;
+                            let labelY = storedLabelY === null ? ptmY + labelDy : storedLabelY + shiftY;
+                            const labelCenteringValue = useNewLabelLayout ? defaultCentering
+                                : (override?.label_centering || ptm.label_centering || defaultCentering);
+                            const storedSymbolX = resolveCoordinate(override?.symbol_x, ptm.symbol_x);
+                            const storedSymbolY = resolveCoordinate(override?.symbol_y, ptm.symbol_y);
+                            const symbolX = storedSymbolX !== null ? storedSymbolX + shiftX : ptmX;
+                            const symbolY = storedSymbolY !== null ? storedSymbolY + shiftY : ptmY;
+                            if (useNewLabelLayout || shiftX !== 0 || shiftY !== 0) {{
+                                // Keep export/rebuild and later component edits in one coordinate frame.
+                                recordPtmOverride(id, selectedUniprot, ptm_key, {{
+                                    placement_automatic: override ? !!override.placement_automatic : true,
+                                    shape_x: ptmX, shape_y: ptmY, ptm_position: effectivePosKey || null,
+                                    label_x: labelX, label_y: labelY, label_centering: labelCenteringValue,
+                                    symbol_x: symbolX, symbol_y: symbolY
+                                }});
+                            }}
                             // Apply same Y-stretch transformation to PTM positions so they align with their protbox
-                            const adjPtmY = Math.round(ptmY * boxYStretch);
+                            const adjPtmY = override?.coordinate_space === 'viewer' ? ptmY : Math.round(ptmY * boxYStretch);
                             const ptmOutline = entityOutlineColor(ptm);
                             const {{ shapeObj }} = createPtmShapeObject(ptm, ptmX, adjPtmY, ptmOutline);
                             const ptmShapeId = ptmElementId(id, selectedUniprot, ptm_key, 'shape');
@@ -9038,18 +9951,7 @@ function rebuildGroupIndexes() {{
                             if (effectivePosKey) {{
                                 shapeObj.attr({{ 'data-pos-key': effectivePosKey }});
                             }}
-                            // Tooltip handlers for PTM shape
-                            shapeObj.node.addEventListener('mouseenter', e => {{
-                                const htmlTip = shapeObj.attr('data-tooltip-html') || '';
-                                const tip = htmlTip || shapeObj.attr('data-tooltip') || '';
-                                if (hoverTooltipsAllowed() && tip) {{
-                                    scheduleTooltipShow(tip, Boolean(htmlTip), e);
-                                }}
-                            }});
-                            shapeObj.node.addEventListener('mousemove', e => {{
-                                if (hoverTooltipsAllowed()) moveTooltipFromEvent(e);
-                            }});
-                            shapeObj.node.addEventListener('mouseleave', () => {{ hideTooltipNow(); }});
+                            bindPtmTooltipHover(shapeObj, ptm);
                             elementGroups[id].push({{ element: shapeObj, offsetX: ptmX - x, offsetY: ptmY - y, jsonX: ptmX, jsonY: ptmY }});
                             syncPtmShapeSegments(id, ptmShapeId, ptm, shapeObj);
                             makeDraggable(shapeObj, 'ptm-shape', ptmShapeId, id);
@@ -9064,30 +9966,41 @@ function rebuildGroupIndexes() {{
                             if (ptm_pos.startsWith('E')) eastHas = true;
                             if (!shouldUseInternalTemporalPtmText(ptm) && ptm.label) {{
                                 const labelColor = Array.isArray(ptm.label_color) && ptm.label_color.length === 3 && ptm.label_color.every(c => typeof c === 'number' && c >= 0 && c <= 255) ? `rgb(${{ptm.label_color.join(',')}})` : 'black';
-                                const ld = labelDefaults[ptm_pos] || [];
-                                const fallbackLabelX = toFiniteNumber(ptm.label_x);
-                                const fallbackLabelY = toFiniteNumber(ptm.label_y);
-                                const baseLabelX = fallbackLabelX !== null ? fallbackLabelX : ptmX + (typeof ld[0] === 'number' ? ld[0] : 0);
-                                const baseLabelY = fallbackLabelY !== null ? fallbackLabelY : ptmY + (typeof ld[1] === 'number' ? ld[1] : 0);
-                                const labelX = resolveCoordinate(override?.label_x, baseLabelX) ?? baseLabelX;
-                                const labelY = resolveCoordinate(override?.label_y, baseLabelY) ?? baseLabelY;
-                                const adjLabelY = Math.round(labelY * boxYStretch);
-                                const labelCenteringValue = override?.label_centering || ptm.label_centering || (ld[2] || 'center');
+                                let adjLabelY = override?.coordinate_space === 'viewer' ? labelY : Math.round(labelY * boxYStretch);
                                 const labelCenter = labelCenteringValue.toLowerCase();
                                 const textAnchor = anchorMap[labelCenter] || 'middle';
-                                const labelText = protboxGroup.text(ptm.label).move(labelX, adjLabelY + textOffsetY).font({{ size: settings.ptm_label_size || 10, family: settings.ptm_label_font || 'Arial', anchor: textAnchor, leading: '1.2em' }}).fill(labelColor).attr({{ 'data-id': ptmElementId(id, selectedUniprot, ptm_key, 'label'), 'data-type': 'ptm-label', 'data-protbox-id': id }});
-                                elementGroups[id].push({{ element: labelText, offsetX: labelX - x, offsetY: (labelY + textOffsetY) - y, jsonX: labelX, jsonY: labelY }});
+                                const labelText = protboxGroup.text(ptm.label).font({{ size: settings.ptm_label_size || 10, family: settings.ptm_label_font || 'Arial', anchor: textAnchor, leading: '1.2em' }}).fill(labelColor).attr({{x:labelX,y:adjLabelY,'dominant-baseline':'central','data-id': ptmElementId(id, selectedUniprot, ptm_key, 'label'), 'data-type': 'ptm-label','data-ptm-shape':shapeObj.attr('data-ptm-shape'), 'data-pos-key':effectivePosKey || '', 'data-protbox-id': id }});
+                                if (isDiamond && ptm_pos === 'N3' && !override?.label_manual && override?.placement_automatic !== false) {{
+                                    labelText.attr({{'text-anchor':'start'}});
+                                    const bounds = labelText.bbox();
+                                    const moveRight = Math.max(0, ptmX + 4 - bounds.x);
+                                    if (moveRight) {{
+                                        labelX += moveRight;
+                                        labelText.attr({{x:labelX}});
+                                    }}
+                                }}
+                                if (isDiamond && ptm_pos === 'S1' && !override?.label_manual && override?.placement_automatic !== false) {{
+                                    const labelBounds = labelText.bbox();
+                                    const boxBounds = rect.bbox();
+                                    const overlapsBox = labelBounds.x < boxBounds.x + boxBounds.width &&
+                                        labelBounds.x + labelBounds.width > boxBounds.x &&
+                                        labelBounds.y < boxBounds.y + boxBounds.height &&
+                                        labelBounds.y + labelBounds.height > boxBounds.y;
+                                    if (overlapsBox) {{
+                                        const moveDown = boxBounds.y + boxBounds.height + 3 - labelBounds.y;
+                                        adjLabelY += moveDown;
+                                        labelY += override?.coordinate_space === 'viewer' ? moveDown : moveDown / boxYStretch;
+                                        labelText.attr({{x:labelX,y:adjLabelY}});
+                                    }}
+                                }}
+                                applyPtmLabelDistance(labelText.node);
+                                elementGroups[id].push({{ element: labelText, offsetX: labelX - x, offsetY: labelY - y, jsonX: labelX, jsonY: labelY }});
+                                bindPtmTooltipHover(labelText, ptm);
                                 makeDraggable(labelText, 'ptm-label', ptmElementId(id, selectedUniprot, ptm_key, 'label'), id);
                                 bindPtmContextMenu(labelText, id, ptmMeta);
                             }}
                             if (!shouldUseInternalTemporalPtmText(ptm) && (ptm.symbol || ptm.symbol_icon)) {{
-                                const fallbackSymbolX = toFiniteNumber(ptm.symbol_x);
-                                const fallbackSymbolY = toFiniteNumber(ptm.symbol_y);
-                                const baseSymbolX = fallbackSymbolX !== null ? fallbackSymbolX : ptmX;
-                                const baseSymbolY = fallbackSymbolY !== null ? fallbackSymbolY : ptmY;
-                                const symbolX = resolveCoordinate(override?.symbol_x, baseSymbolX) ?? baseSymbolX;
-                                const symbolY = resolveCoordinate(override?.symbol_y, baseSymbolY) ?? baseSymbolY;
-                                const adjSymbolY = Math.round(symbolY * boxYStretch);
+                                const adjSymbolY = override?.coordinate_space === 'viewer' ? symbolY : Math.round(symbolY * boxYStretch);
                                 const symbolId = ptmElementId(id, selectedUniprot, ptm_key, 'symbol');
                                 const symbolSizeRaw = Number(ptm.symbol_size || settings.ptm_label_size || 10);
                                 const symbolSize = Number.isFinite(symbolSizeRaw) && symbolSizeRaw > 0 ? symbolSizeRaw : 10;
@@ -9105,8 +10018,8 @@ function rebuildGroupIndexes() {{
                                     }});
                                 }} else {{
                                     const symbolColor = Array.isArray(ptm.symbol_color) && ptm.symbol_color.length === 3 && ptm.symbol_color.every(c => typeof c === 'number' && c >= 0 && c <= 255) ? `rgb(${{ptm.symbol_color.join(',')}})` : 'black';
-                                    const symbolText = protboxGroup.text(ptm.symbol).move(symbolX, adjSymbolY + textOffsetY).font({{ size: symbolSize, family: ptm.symbol_font || settings.ptm_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(symbolColor).attr({{ 'data-id': symbolId, 'data-type': 'ptm-symbol', 'pointer-events': 'none', 'data-protbox-id': id }});
-                                    elementGroups[id].push({{ element: symbolText, offsetX: symbolX - x, offsetY: (symbolY + textOffsetY) - y, jsonX: symbolX, jsonY: symbolY }});
+                                    const symbolText = protboxGroup.text(ptm.symbol).font({{ size: symbolSize, family: ptm.symbol_font || settings.ptm_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(symbolColor).attr({{x:symbolX,y:adjSymbolY,'dominant-baseline':'central','data-id': symbolId, 'data-type': 'ptm-symbol', 'pointer-events': 'none', 'data-protbox-id': id }});
+                                    elementGroups[id].push({{ element: symbolText, offsetX: symbolX - x, offsetY: symbolY - y, jsonX: symbolX, jsonY: symbolY }});
                                 }}
                             }}
                         }}
@@ -9196,8 +10109,42 @@ function rebuildGroupIndexes() {{
                             submenu.appendChild(subLi);
                         }});
                         liProtein.appendChild(submenu);
-                        liProtein.addEventListener('mouseenter', () => {{ submenu.style.display = 'block'; }});
-                        liProtein.addEventListener('mouseleave', () => {{ submenu.style.display = 'none'; }});
+                        const bindProteinSubmenu = (item, panel, prepare = () => {{}}) => {{
+                            panel.classList.add('protein-context-panel');
+                            Object.assign(panel.style, {{width: 'max-content', whiteSpace: 'nowrap', maxHeight: '70vh', overflowY: 'auto'}});
+                            const closeRow = document.createElement('li');
+                            closeRow.style.display = 'none';
+                            closeRow.style.textAlign = 'right';
+                            closeRow.style.position = 'sticky';
+                            closeRow.style.top = '0';
+                            closeRow.style.background = 'white';
+                            const close = document.createElement('button');
+                            close.type = 'button';
+                            close.textContent = '×';
+                            close.setAttribute('aria-label', 'Close ' + item.firstChild.textContent + ' menu');
+                            Object.assign(close.style, {{border: 'none', borderRadius: '50%', background: '#dc2626', color: 'white', width: '22px', height: '22px', padding: '0', lineHeight: '20px', fontSize: '19px', cursor: 'pointer'}});
+                            close.addEventListener('click', evt => {{ evt.stopPropagation(); menu.remove(); }});
+                            closeRow.appendChild(close);
+                            panel.prepend(closeRow);
+                            item.addEventListener('mouseenter', () => {{ panel.style.display = 'block'; prepare(); }});
+                            item.addEventListener('mouseleave', () => {{ if (panel.dataset.pinned !== '1') panel.style.display = 'none'; }});
+                            item.addEventListener('click', evt => {{
+                                if (panel.contains(evt.target)) return;
+                                evt.stopPropagation();
+                                menu.querySelectorAll('.protein-context-panel').forEach(other => {{
+                                    other.dataset.pinned = '0';
+                                    other.style.display = 'none';
+                                    other.firstChild.style.display = 'none';
+                                }});
+                                panel.dataset.pinned = '1';
+                                menu.dataset.pinned = '1';
+                                closeRow.style.display = 'block';
+                                panel.style.display = 'block';
+                                prepare();
+                            }});
+                            return closeRow;
+                        }};
+                        bindProteinSubmenu(liProtein, submenu);
                         ul.appendChild(liProtein);
                         const liPTMs = document.createElement('li');
                         liPTMs.textContent = 'PTMs';
@@ -9215,7 +10162,10 @@ function rebuildGroupIndexes() {{
                         ptmSubmenu.style.display = 'none';
                         ptmSubmenu.style.listStyle = 'none';
                         const uniprot = currentSelected[id];
-                        const ptms = proteinData[uniprot]?.PTMs || {{}};
+                        const ptmDataOwner = String(pb?.selected_uniprot || pb?.proteins?.[0] || '');
+                        const hasProtboxPtmData = Object.prototype.hasOwnProperty.call(pb || {{}}, 'ptm_data') &&
+                            ptmDataOwner === String(uniprot) && pb.ptm_data && typeof pb.ptm_data === 'object';
+                        const ptms = hasProtboxPtmData ? pb.ptm_data : (proteinData[uniprot]?.PTMs || {{}});
                         const overrideMapForMenu = pb?.ptm_overrides?.[uniprot] || {{}};
                         const ptmEntries = Object.entries(ptms);
                         const ptmLoading = document.createElement('li');
@@ -9240,39 +10190,59 @@ function rebuildGroupIndexes() {{
                                 ptmPreview.style.justifyContent = 'center';
                                 ptmPreview.style.width = '18px';
                                 ptmPreview.style.height = '18px';
+                                ptmPreview.style.position = 'relative';
                                 const ptmShape = ptm && typeof ptm.shape === 'string' ? ptm.shape.toLowerCase() : 'circle';
-                                ptmPreview.style.borderRadius = ptmShape === 'circle' ? '50%' : '3px';
-                                ptmPreview.style.border = '1px solid #222';
                                 ptmPreview.style.fontSize = '10px';
                                 ptmPreview.style.fontWeight = 'bold';
                                 ptmPreview.style.color = '#000';
                                 ptmPreview.style.lineHeight = '1';
                                 ptmPreview.style.flexShrink = '0';
+                                const ptmPreviewShape = document.createElement('span');
+                                ptmPreviewShape.style.position = 'absolute';
+                                ptmPreviewShape.style.width = ptmShape === 'diamond' ? '12px' : '16px';
+                                ptmPreviewShape.style.height = ptmShape === 'diamond' ? '12px' : '16px';
+                                ptmPreviewShape.style.border = '1px solid #222';
+                                ptmPreviewShape.style.borderRadius = ptmShape === 'circle' ? '50%' : '0';
+                                if (ptmShape === 'diamond') ptmPreviewShape.style.transform = 'rotate(45deg)';
                                 try {{
-                                    ptmPreview.style.backgroundColor = entityColor(ptm) || '#ccc';
+                                    ptmPreviewShape.style.backgroundColor = entityColor(ptm) || '#ccc';
                                 }} catch (err) {{
-                                    ptmPreview.style.backgroundColor = '#ccc';
+                                    ptmPreviewShape.style.backgroundColor = '#ccc';
                                 }}
-                                ptmPreview.textContent = ptm.symbol || '';
+                                const ptmPreviewSymbol = document.createElement('span');
+                                ptmPreviewSymbol.style.position = 'relative';
+                                ptmPreviewSymbol.textContent = ptm.symbol || '';
+                                ptmPreview.appendChild(ptmPreviewShape);
+                                ptmPreview.appendChild(ptmPreviewSymbol);
                                 const ptmLabel = document.createElement('span');
                                 ptmLabel.textContent = ptm.label || ptm_key;
+                                subLi.dataset.observationId = ptm.observation_id || ptm_key;
+                                subLi.dataset.datasetId = ptm.dataset_id || '';
                                 subLi.appendChild(ptmPreview);
                                 subLi.appendChild(ptmLabel);
                                 const override = overrideMapForMenu[ptm_key] || null;
                                 const isHidden = override?.hidden === true;
                                 const hasCoords = toFiniteNumber(ptm.shape_x) !== null && toFiniteNumber(ptm.shape_y) !== null;
-                                const isSpawned = hasCoords && !isHidden;
+                                const isSpawned = !!draw.findOne(`[data-id="${{ptmElementId(id, uniprot, ptm_key, 'shape')}}"]`) && !isHidden;
                                 if (isSpawned) {{
                                     subLi.style.backgroundColor = 'grey';
                                     subLi.style.cursor = 'not-allowed';
                                 }} else {{
                                     subLi.style.backgroundColor = 'white';
-                                    subLi.addEventListener('click', () => {{
+                                    subLi.addEventListener('click', (event) => {{
+                                        event.stopPropagation();
+                                        if (subLi.dataset.spawned === '1') return;
                                         if (spawnPtmForProtbox(id, uniprot, ptm_key, {{
-                                            spawnInCenter: true,
+                                            spawnInCenter: false,
                                             resetLabelPosition: true
                                         }})) {{
-                                            menu.remove();
+                                            if (ptmSubmenu.dataset.pinned === '1') {{
+                                                subLi.style.backgroundColor = 'grey';
+                                                subLi.style.cursor = 'not-allowed';
+                                                subLi.dataset.spawned = '1';
+                                            }} else menu.remove();
+                                        }} else {{
+                                            ptmLabel.textContent = (ptm.label || ptm_key) + ' · No free PTM slot';
                                         }}
                                     }});
                                 }}
@@ -9280,7 +10250,7 @@ function rebuildGroupIndexes() {{
                             }};
                             const pump = (startIdx) => {{
                                 if (startIdx === 0) {{
-                                    ptmSubmenu.innerHTML = '';
+                                    Array.from(ptmSubmenu.children).forEach(child => {{ if (child !== ptmCloseRow) child.remove(); }});
                                 }}
                                 const frag = document.createDocumentFragment();
                                 const endIdx = Math.min(startIdx + batchSize, ptmEntries.length);
@@ -9299,11 +10269,7 @@ function rebuildGroupIndexes() {{
                             window.requestAnimationFrame(() => pump(0));
                         }};
                         liPTMs.appendChild(ptmSubmenu);
-                        liPTMs.addEventListener('mouseenter', () => {{
-                            ptmSubmenu.style.display = 'block';
-                            ensurePtmSubmenu();
-                        }});
-                        liPTMs.addEventListener('mouseleave', () => {{ ptmSubmenu.style.display = 'none'; }});
+                        const ptmCloseRow = bindProteinSubmenu(liPTMs, ptmSubmenu, ensurePtmSubmenu);
                         ul.appendChild(liPTMs);
                         const liLinks = document.createElement('li');
                         liLinks.textContent = 'Links';
@@ -9338,12 +10304,12 @@ function rebuildGroupIndexes() {{
                         linksSubmenu.appendChild(createLinkMenuItem('UniProt', safeId => `https://www.uniprot.org/uniprotkb/${{safeId}}/entry`));
                         linksSubmenu.appendChild(createLinkMenuItem('PSP', safeId => `https://www.phosphosite.org/uniprotAccAction?id=${{safeId}}`));
                         liLinks.appendChild(linksSubmenu);
-                        liLinks.addEventListener('mouseenter', () => {{ linksSubmenu.style.display = 'block'; }});
-                        liLinks.addEventListener('mouseleave', () => {{ linksSubmenu.style.display = 'none'; }});
+                        bindProteinSubmenu(liLinks, linksSubmenu);
                         ul.appendChild(liLinks);
                         menu.appendChild(ul);
                         container.appendChild(menu);
-                        const removeMenu = () => {{
+                        const removeMenu = (event) => {{
+                            if (menu.isConnected && (menu.contains(event.target) || menu.dataset.pinned === '1')) return;
                             if (menu.parentNode) menu.remove();
                             document.removeEventListener('click', removeMenu);
                         }};
@@ -9392,6 +10358,21 @@ function rebuildGroupIndexes() {{
                 renderProtbox(pb, index);
                 registerProtboxBaseGeometry(pb);
             }});
+            const refreshPtmOverflowIndicators = () => {{
+                for (const entry of ptmOverflowEntries) {{
+                    const shown = entry.keys.filter((key) => {{
+                        const shape = draw.findOne(`[data-id="${{ptmElementId(entry.protboxId, entry.uniprot, key, 'shape')}}"]`);
+                        return shape && shape.node && shape.node.getAttribute('display') !== 'none' && shape.node.style.display !== 'none';
+                    }}).length;
+                    entry.marker.node.style.display = entry.keys.length > shown && overlayState.protboxes !== false ? '' : 'none';
+                }}
+            }};
+            container.__mkRefreshPtmOverflowIndicators = refreshPtmOverflowIndicators;
+            container.__mkPtmOverflowObserver = new MutationObserver((records) => {{
+                if (records.some((record) => record.addedNodes.length || record.removedNodes.length)) refreshPtmOverflowIndicators();
+            }});
+            container.__mkPtmOverflowObserver.observe(protboxGroup.node, {{ childList: true, subtree: true }});
+            refreshPtmOverflowIndicators();
             const autoSpawnPtmsForProtbox = (pb) => {{
                 if (!pb || !pb.protbox_id) return;
                 const proteins = Array.isArray(pb.proteins) ? pb.proteins : [];
@@ -9401,14 +10382,31 @@ function rebuildGroupIndexes() {{
                 const maxPtm = Number(settings.ptm_max_display || 0);
                 const snapOrder = ptmPositionPriority;
                 const prot = proteinData && proteinData[selectedUni];
-                const ptms = prot && prot.PTMs;
+                // Kinase-substrate views can show the same accession in two
+                // roles, with different PTM sets on each protbox. Keep auto
+                // spawning on the per-protbox list used by renderProtbox;
+                // the accession-wide catalog may also contain kinase PTMs
+                // that are not substrate sites for this relationship.
+                const ptmDataOwner = String(pb.selected_uniprot || proteins[0] || '');
+                const hasProtboxPtmData = Object.prototype.hasOwnProperty.call(pb, 'ptm_data') &&
+                    ptmDataOwner === String(selectedUni) && pb.ptm_data && typeof pb.ptm_data === 'object';
+                const ptms = hasProtboxPtmData ? pb.ptm_data : (prot && prot.PTMs);
                 if (!ptms || typeof ptms !== 'object') return;
                 const entries = Object.entries(ptms);
                 if (!entries.length) return;
-                const limit = maxPtm > 0 ? Math.min(maxPtm, entries.length) : entries.length;
+                const explicitSelection = pb.explicit_ptm_selection === true;
+                const requestedKeys = Array.isArray(pb.requested_ptm_keys)
+                    ? new Set(pb.requested_ptm_keys.map((key) => String(key)))
+                    : new Set();
+                const spawnEntries = explicitSelection
+                    ? entries.filter(([ptmKey]) => requestedKeys.has(String(ptmKey)))
+                    : entries.slice(0, maxPtm > 0 ? Math.min(maxPtm, entries.length) : entries.length);
                 let idx = 0;
-                for (let i = 0; i < limit; i++) {{
-                    const [ptmKey] = entries[i];
+                for (const [ptmKey] of spawnEntries) {{
+                    const override = getPtmOverride(pb.protbox_id, selectedUni, ptmKey);
+                    // An explicit empty placement came from the layout pass.
+                    // Only user-requested sites may override that decision.
+                    if (override?.hidden === true || (!explicitSelection && override?.shape_x === null && override?.shape_y === null)) continue;
                     const shapeId = ptmElementId(pb.protbox_id, selectedUni, ptmKey, 'shape');
                     if (draw.find(`[data-id="${{shapeId}}"]`).length) {{
                         continue;
@@ -9446,15 +10444,19 @@ function rebuildGroupIndexes() {{
                 const w = compound.width || 14;
                 const h = compound.height || 14;
                 const r = Math.max(w, h) / 2;
-                const label = compound.label || (compound.kegg_compound || '').replace(/^cpd:/, '') || 'C?';
-                const stroke = compound.border_color || 'black';
+                const wikiShape = wikiCompoundShapes.has(compound.original_wiki_shape) ? compound.original_wiki_shape : '';
+                const label = wikiShape ? (compound.label || '') : (compound.label || (compound.kegg_compound || '').replace(/^cpd:/, '') || 'C?');
+                const compoundComparisonIndices = measuredTemporalIndices(compound, 'compound');
+                const compoundColorIndex = temporalModeEnabled() && compoundComparisonIndices.length === 1 ? compoundComparisonIndices[0] : activeFcIndex;
+                const stroke = wikiShape === 'none' ? 'none' : compound[`outline_color_${{compoundColorIndex}}`] !== undefined
+                    ? entityOutlineColor(compound, compoundColorIndex) : (compound.border_color || 'black');
                 const metaboliteDatasetLoaded = !!pickSettingValue('metabolite_file_path', '');
-                const hasCompoundFc = parseFoldChange(compound) !== null
-                    || compound[`fc_color_${{activeFcIndex}}`] !== undefined
-                    || compound[`fold_change_${{activeFcIndex}}`] !== undefined;
+                const hasCompoundFc = parseFoldChange(compound, compoundColorIndex) !== null
+                    || compound[`fc_color_${{compoundColorIndex}}`] !== undefined
+                    || compound[`fold_change_${{compoundColorIndex}}`] !== undefined;
                 const fill = hasCompoundFc
-                    ? entityColor(compound)
-                    : (metaboliteDatasetLoaded ? '#808080' : (compound.bgcolor || '#FFFFFF'));
+                    ? entityColor(compound, compoundColorIndex)
+                    : (wikiShape === 'none' ? 'transparent' : (metaboliteDatasetLoaded ? '#808080' : (compound.bgcolor || '#FFFFFF')));
                 const textColor = compound.fgcolor || '#000000';
                 const tooltipText = compound.tooltip || '';
                 const tooltipHtml = compound.tooltip_html || '';
@@ -9464,8 +10466,39 @@ function rebuildGroupIndexes() {{
                     'data-tooltip': tooltipText,
                     'data-tooltip-html': tooltipHtml
                 }});
-                const circle = g.circle(r * 2).cx(x).cy(y).fill(fill).stroke({{ color: stroke, width: 1 }});
-                circle.attr({{
+                const makeBody = () => {{
+                    if (!wikiShape) return g.circle(r * 2).cx(x).cy(y);
+                    const tag = wikiShape === 'oval' ? 'ellipse' : (wikiCompoundPolygons[wikiShape] ? 'polygon' : 'rect');
+                    const body = SVG.adopt(document.createElementNS(compoundSvgNs, tag)).addTo(g);
+                    body.attr({{'data-base-width':w, 'data-base-height':h}});
+                    setWikiCompoundGeometry(body.node, wikiShape, x, y, w, h);
+                    return body;
+                }};
+                const body = makeBody().fill(fill).stroke({{ color: stroke, width: 1 }});
+                if (wikiShape) body.attr('data-wiki-compound-shape', wikiShape);
+                const compoundSegments = temporalModeEnabled() ? compoundComparisonIndices.length : 1;
+                if (hasCompoundFc && compoundSegments > 1) {{
+                    body.fill('transparent').stroke({{ color: 'none', width: 0 }});
+                    const defs = document.createElementNS(compoundSvgNs, 'defs');
+                    g.node.appendChild(defs);
+                    for (let segmentIndex = 1; segmentIndex <= compoundSegments; segmentIndex += 1) {{
+                        const originalIdx = compoundComparisonIndices[segmentIndex - 1];
+                        const clipId = `mk-compound-${{String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}}-${{segmentIndex}}-${{Math.random().toString(36).slice(2)}}`;
+                        const clip = document.createElementNS(compoundSvgNs, 'clipPath');
+                        clip.setAttribute('id', clipId);
+                        const slice = document.createElementNS(compoundSvgNs, 'rect');
+                        slice.setAttribute('data-role', 'compound-comparison-clip');
+                        setCompoundComparisonClip(slice, x, y, wikiShape ? w : 2 * r, wikiShape ? h : 2 * r, segmentIndex - 1, compoundSegments);
+                        clip.appendChild(slice);
+                        defs.appendChild(clip);
+                        makeBody().fill(entityColor(compound, originalIdx))
+                            .stroke({{ color: wikiShape === 'none' ? 'none' : entityOutlineColor(compound, originalIdx), width: 1 }})
+                            .attr({{ 'clip-path': `url(#${{clipId}})`, 'pointer-events': 'none',
+                                     'data-role': 'compound-segment', 'data-comparison-index': originalIdx }});
+                    }}
+                    body.attr('data-comparison-segments', compoundSegments).front();
+                }}
+                body.attr({{
                     'data-role': 'compound-shape',
                     'data-original-stroke': stroke,
                     'data-original-stroke-width': 1,
@@ -9484,21 +10517,29 @@ function rebuildGroupIndexes() {{
                 }});
                 g.node.addEventListener('mouseleave', () => {{ hideTooltipNow(); }});
                 const labelOffset = settings.compound_label_offset || 6;
-                const t = g.text(label)
+                const t = g.text(wikiShape ? '' : label)
                     .font({{
-                        size: settings.compound_label_size || 10,
-                        family: settings.compound_label_font || 'Arial',
+                        size: (wikiShape && compound.label_size) || settings.compound_label_size || 10,
+                        family: (wikiShape && compound.label_font) || settings.compound_label_font || 'Arial',
                         anchor: 'middle',
                         leading: '1.2em'
                     }})
                     .fill(textColor);
-                t.center(x, y + r + labelOffset);
+                if (wikiShape) {{
+                    const lines = label.split(/\\r?\\n/);
+                    t.attr({{x, y, 'dominant-baseline':'central'}});
+                    if (lines.length === 1) t.plain(label);
+                    else lines.forEach((line, index) => t.tspan(line).attr({{x, dy:`${{index ? 1.2 : -0.6 * (lines.length - 1)}}em`}}));
+                }} else {{
+                    t.center(x, y + r + labelOffset);
+                }}
                 t.attr({{
                     'data-id': `${{id}}_label`,
                     'data-type': 'compound-label',
                     'pointer-events': 'none',
                     'data-original-fill': textColor
                 }});
+                if (overlayState.compounds === false || overlayState.compoundLabels === false) t.hide();
                 makeDraggable(g, 'compound', id);
                 if (mkHistory && options.recordHistory) {{
                     const snapshot = cloneData(compound);
@@ -9812,14 +10853,30 @@ function rebuildGroupIndexes() {{
                 const minStopValue = Number(stops[0].value);
                 const maxStopValue = Number(stops[stops.length - 1].value);
                 const stopSpan = (maxStopValue - minStopValue) || 1;
-                const grad = draw.gradient('linear', add => {{
-                    stops.forEach((stop) => {{
-                        const value = Number(stop.value);
-                        const offsetRaw = (value - minStopValue) / stopSpan;
-                        const offset = Math.max(0, Math.min(1, isHorizontal ? offsetRaw : (1 - offsetRaw)));
-                        add.stop(offset, toRgbString(stop.color));
-                    }});
-                    add.from(0, 0).to(isHorizontal ? 1 : 0, isHorizontal ? 0 : 1);
+                const grad = draw.gradient('linear');
+                // Add native SVG stops explicitly: SVG.js' callback form can
+                // serialize a vertical key with only the first stop's color.
+                const stopNodes = stops.map((stop) => {{
+                    const value = Number(stop.value);
+                    const offsetRaw = (value - minStopValue) / stopSpan;
+                    const offset = Math.max(0, Math.min(1, isHorizontal ? offsetRaw : (1 - offsetRaw)));
+                    return {{offset, color: toRgbString(stop.color)}};
+                }}).sort((a, b) => a.offset - b.offset);
+                while (grad.node.firstChild) grad.node.removeChild(grad.node.firstChild);
+                stopNodes.forEach((stop) => {{
+                    const node = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
+                    node.setAttribute('offset', `${{(stop.offset * 100).toFixed(4)}}%`);
+                    node.setAttribute('stop-color', stop.color);
+                    node.setAttribute('stop-opacity', '1');
+                    grad.node.appendChild(node);
+                }});
+                // Explicitly set the vector; vertical keys run top to bottom.
+                grad.attr({{
+                    gradientUnits: 'objectBoundingBox',
+                    x1: '0%',
+                    y1: '0%',
+                    x2: isHorizontal ? '100%' : '0%',
+                    y2: isHorizontal ? '0%' : '100%',
                 }});
                 const g = figureKeyGroup.group().attr({{ 'data-id': id, 'data-type': 'figure-key' }});
                 const rect = g.rect(width, height).move(svgX, svgY).fill(grad).stroke({{ color: 'black', width: 1 }});
@@ -9996,11 +11053,12 @@ function rebuildGroupIndexes() {{
                         continue;
                     }}
                     const ptmMeta = {{ uniprot: newUniprot, ptmKey: ptm_key }};
-                    const rawPtmPos = override?.ptm_position || ptm.ptm_position || '';
-                    const blockedPtmPos = isBlockedPtmPosition(rawPtmPos) ? rawPtmPos : null;
+                    const rawPtmPos = override && Object.prototype.hasOwnProperty.call(override,'ptm_position') ? (override.ptm_position || '') : (ptm.ptm_position || '');
+                    const blockedPtmPos = (isBlockedPtmPosition(rawPtmPos) ||
+                        (override?.placement_automatic !== false && isAutomaticPtmPositionBlocked(protboxId, rawPtmPos))) ? rawPtmPos : null;
                     const normalizedRawPtmPos = String(rawPtmPos || '').toUpperCase();
-                    let resolvedShapeX = resolveCoordinate(override?.shape_x, ptm.shape_x);
-                    let resolvedShapeY = resolveCoordinate(override?.shape_y, ptm.shape_y);
+                    let resolvedShapeX = resolvePtmShapeCoordinate(override, ptm, 'shape_x');
+                    let resolvedShapeY = resolvePtmShapeCoordinate(override, ptm, 'shape_y');
                     let ptm_pos = blockedPtmPos ? '' : rawPtmPos;
                     if (blockedPtmPos) {{
                         const replacementSnap = pickFreeSnap(protboxId, ptmSnapRadius, getBlockedPtmReplacementOrder(blockedPtmPos), claimedSnapKeys);
@@ -10008,7 +11066,7 @@ function rebuildGroupIndexes() {{
                             resolvedShapeX = replacementSnap.x - deltaX;
                             resolvedShapeY = replacementSnap.y - deltaY;
                             ptm_pos = replacementSnap.key || '';
-                        }}
+                        }} else continue;
                     }} else if (normalizedRawPtmPos && claimedSnapKeys.has(normalizedRawPtmPos)) {{
                         const replacementSnap = pickFreeSnap(protboxId, ptmSnapRadius, [normalizedRawPtmPos], claimedSnapKeys);
                         if (replacementSnap) {{
@@ -10036,6 +11094,7 @@ function rebuildGroupIndexes() {{
                         'data-protbox-id': protboxId
                     }});
                     elementGroups[protboxId].push({{ element: shapeObj, offsetX: adjusted_ptmX - currentX, offsetY: adjusted_ptmY - currentY, jsonX: adjusted_ptmX, jsonY: adjusted_ptmY }});
+                    bindPtmTooltipHover(shapeObj, ptm);
                     syncPtmShapeSegments(protboxId, shapeId, ptm, shapeObj);
                     makeDraggable(shapeObj, 'ptm-shape', shapeId, protboxId);
                     bindPtmContextMenu(shapeObj, protboxId, ptmMeta);
@@ -10064,8 +11123,10 @@ function rebuildGroupIndexes() {{
                         const labelCenter = (override?.label_centering || ptm.label_centering || (ld[2] || 'center')).toLowerCase();
                         const textAnchor = anchorMap[labelCenter] || 'middle';
                         const labelId = ptmElementId(protboxId, newUniprot, ptm_key, 'label');
-                        const labelText = protboxGroup.text(ptm.label).move(adjusted_labelX, adjusted_labelY + textOffsetY).font({{ size: settings.ptm_label_size || 10, family: settings.ptm_label_font || 'Arial', anchor: textAnchor, leading: '1.2em' }}).fill(labelColor).attr({{ 'data-id': labelId, 'data-type': 'ptm-label', 'data-protbox-id': protboxId }});
-                        elementGroups[protboxId].push({{ element: labelText, offsetX: adjusted_labelX - currentX, offsetY: (adjusted_labelY + textOffsetY) - currentY, jsonX: adjusted_labelX, jsonY: adjusted_labelY }});
+                        const labelText = protboxGroup.text(ptm.label).font({{ size: settings.ptm_label_size || 10, family: settings.ptm_label_font || 'Arial', anchor: textAnchor, leading: '1.2em' }}).fill(labelColor).attr({{x:adjusted_labelX,y:adjusted_labelY,'dominant-baseline':'central','data-id': labelId, 'data-type': 'ptm-label','data-ptm-shape':shapeObj.attr('data-ptm-shape'), 'data-pos-key':ptm_pos || '', 'data-protbox-id': protboxId }});
+                        applyPtmLabelDistance(labelText.node);
+                        elementGroups[protboxId].push({{ element: labelText, offsetX: adjusted_labelX - currentX, offsetY: adjusted_labelY - currentY, jsonX: adjusted_labelX, jsonY: adjusted_labelY }});
+                        bindPtmTooltipHover(labelText, ptm);
                         makeDraggable(labelText, 'ptm-label', labelId, protboxId);
                         bindPtmContextMenu(labelText, protboxId, ptmMeta);
                         Shiny?.setInputValue('element_moved', {{ type: 'ptm-label', id: labelId, x: adjusted_labelX, y: adjusted_labelY, protbox_id: protboxId }}, {{ priority: 'event' }});
@@ -10096,12 +11157,13 @@ function rebuildGroupIndexes() {{
                             }});
                         }} else {{
                             const symbolColor = Array.isArray(ptm.symbol_color) && ptm.symbol_color.length === 3 ? `rgb(${{ptm.symbol_color.join(',')}})` : 'black';
-                            const symbolText = protboxGroup.text(ptm.symbol).move(adjusted_symbolX, adjusted_symbolY + textOffsetY).font({{ size: symbolSize, family: ptm.symbol_font || settings.ptm_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(symbolColor).attr({{ 'data-id': symbolId, 'data-type': 'ptm-symbol', 'pointer-events': 'none', 'data-protbox-id': protboxId }});
-                            elementGroups[protboxId].push({{ element: symbolText, offsetX: adjusted_symbolX - currentX, offsetY: (adjusted_symbolY + textOffsetY) - currentY, jsonX: adjusted_symbolX, jsonY: adjusted_symbolY }});
+                            const symbolText = protboxGroup.text(ptm.symbol).font({{ size: symbolSize, family: ptm.symbol_font || settings.ptm_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(symbolColor).attr({{x:adjusted_symbolX,y:adjusted_symbolY,'dominant-baseline':'central','data-id': symbolId, 'data-type': 'ptm-symbol', 'pointer-events': 'none', 'data-protbox-id': protboxId }});
+                            elementGroups[protboxId].push({{ element: symbolText, offsetX: adjusted_symbolX - currentX, offsetY: adjusted_symbolY - currentY, jsonX: adjusted_symbolX, jsonY: adjusted_symbolY }});
                         }}
                         Shiny?.setInputValue('element_moved', {{ type: 'ptm-symbol', id: symbolId, x: adjusted_symbolX, y: adjusted_symbolY, protbox_id: protboxId }}, {{ priority: 'event' }});
                     }}
                     recordPtmOverride(protboxId, newUniprot, ptm_key, {{
+                        placement_automatic: override ? !!override.placement_automatic : true,
                         shape_x: adjusted_ptmX,
                         shape_y: adjusted_ptmY,
                         ptm_position: ptm_pos || null,
@@ -10855,6 +11917,15 @@ function rebuildGroupIndexes() {{
                     syncSvgCanvasSize();
                     return true;
                 }},
+                refreshLayout: () => {{
+                    if (!rootContainer || !rootContainer.isConnected || rootContainer.getClientRects().length === 0) {{
+                        return false;
+                    }}
+                    syncSvgCanvasSize();
+                    applyBackgroundPreview();
+                    applyViewerOverlayState();
+                    return true;
+                }},
                 getViewportCenter: () => Object.assign({{}}, getViewportCenter()),
                 undo: () => {{
                     mkHistory?.undo();
@@ -10943,18 +12014,31 @@ function rebuildGroupIndexes() {{
             console.log('m3: could not expose initializeSvg', e);
         }}
         console.log('m3: scheduling initializeSvg');
-        window.__mkSafeInit = window.__mkSafeInit || function() {{
-            try {{
-                initializeSvg();
-            }} catch (err) {{
-                console.error('m3: initializeSvg failed', err);
-                const dbg = document.getElementById('debug_json');
-                if (dbg) dbg.textContent = 'Client init error: ' + (err?.message || err);
-                Shiny?.setInputValue('client_error', {{ label: 'initializeSvg', message: err?.message || String(err), stack: err?.stack || null, time: Date.now() }}, {{ priority: 'event' }});
-            }}
-        }};
-        // Increase delay slightly to allow assets to load
-        setTimeout(window.__mkSafeInit, 1500);
+        {{
+            // Other pathway tabs can replace the page-wide function and root
+            // before this delayed initialization runs. Keep this render tied
+            // to the canvas that scheduled it.
+            const scheduledRoot = rootContainer;
+            const scheduledSelector = '[data-mk-viewer-instance="{viewer_instance_id}"]';
+            const scheduledInit = initializeSvg;
+            const safeInit = function() {{
+                const targetRoot = document.querySelector(scheduledSelector) || scheduledRoot;
+                if (!targetRoot || !targetRoot.isConnected) return;
+                rootContainer = targetRoot;
+                try {{
+                    scheduledInit();
+                }} catch (err) {{
+                    console.error('m3: initializeSvg failed', err);
+                    const dbg = targetRoot.querySelector('#debug_json');
+                    if (dbg) dbg.textContent = 'Client init error: ' + (err?.message || err);
+                    Shiny?.setInputValue('client_error', {{ label: 'initializeSvg', message: err?.message || String(err), stack: err?.stack || null, time: Date.now() }}, {{ priority: 'event' }});
+                }}
+            }};
+            window.__mkSafeInit = safeInit;
+            // Increase delay slightly to allow assets to load
+            setTimeout(safeInit, 1500);
+        }}
+    }})();
         </script>
     """
     return ui.div(
@@ -10962,6 +12046,12 @@ function rebuildGroupIndexes() {{
             "",
             style="color: #666; fontSize: 12px; margin-bottom: 10px; padding: 5px; background-color: #f0f0f0; border-radius: 3px;"
         ),
+        ui.div(
+            ui.span("Comparisons: ", style="font-weight: 600; margin-right: 8px;"),
+            *[ui.span(f"{idx}. {name}", style="margin-right: 14px; white-space: nowrap;", **{"data-comparison-name": name}) for idx, name in enumerate(comparison_names, 1)],
+            style="display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 7px 10px; background: #f8fafc; border-bottom: 1px solid #dbe3ef; color: #334155; font-size: 12px;",
+            **{"data-comparison-legend": "1"},
+        ) if settings.get('temporal_mode', False) and comparison_names else ui.div(),
         ui.HTML(f'''
             <div id="svgCanvas" style="width: {canvas_width_style}; height: {canvas_height_style}; background-color: white; position: relative; max-width: 100%;" tabindex="0">
                 <div class="canvas-controls" style="display: none;">
@@ -10973,6 +12063,7 @@ function rebuildGroupIndexes() {{
         '''),
         ui.HTML(data_script + catalog_script + metabolite_catalog_script + svg_js),
         class_="svg-container",
+        **{"data-mk-viewer-instance": viewer_instance_id},
         **{"style": f"position: relative; width: {container_width_style}; height: {container_height_style}; overflow: auto; background-color: #f9f9f9; border: 1px solid #ccc; max-width: 100%;"}
     )
 
@@ -11416,6 +12507,12 @@ def server(input, output, session):
                 'shape_y': float(y) if y is not None else None,
                 'ptm_position': moved.get('ptm_position')
             })
+            if moved.get('placement_pinned') is True:
+                _update_ptm_override(json_data, protbox_id, uniprot_id, ptm_key, {
+                    'placement_pinned': True,
+                    'placement_automatic': False,
+                    'coordinate_space': 'viewer',
+                })
         elif element_type == 'ptm-label':
             uniprot_id, ptm_key = _parse_ptm_meta(element_id)
             is_primary = _is_primary_protbox(json_data, protbox_id, uniprot_id)
@@ -11429,7 +12526,8 @@ def server(input, output, session):
             _update_ptm_override(json_data, protbox_id, uniprot_id, ptm_key, {
                 'label_x': float(x) if x is not None else None,
                 'label_y': float(y) if y is not None else None,
-                'label_centering': moved.get('label_centering')
+                'label_centering': moved.get('label_centering'),
+                **({'label_manual': True} if moved.get('label_manual') is True else {}),
             })
         elif element_type == 'ptm-symbol':
             uniprot_id, ptm_key = _parse_ptm_meta(element_id)

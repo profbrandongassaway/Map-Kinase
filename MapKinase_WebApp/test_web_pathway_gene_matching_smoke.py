@@ -38,6 +38,7 @@ def _processor(match_mode: str, pathway_source: str = "kegg") -> PathwayProcesso
     )
     settings = {
         "protein_match_mode": match_mode,
+        "use_original_protbox_size": False,
         "pathway_source": pathway_source,
         "hsa_id_column": "KEGG_Gene_ID",
         "prot_uniprot_column": "Uniprot_ID",
@@ -73,56 +74,30 @@ def main() -> None:
         [match["uniprot_id"] for match in default_matches] == ["P28482", "P27361"],
     )
 
-    gene_processor = _processor("gene_symbol")
-    gene_tokens, gene_matches = gene_processor._build_entry_protein_matches(
-        _entry("unmatched:pathway-id", "mapk1, MapK3")
+    legacy_processor = _processor("gene_symbol")
+    _assert_case("legacy gene setting is forced to UniProt mode", legacy_processor.protein_match_mode == "uniprot_id")
+    _assert_case("original protbox size is always enabled", legacy_processor.settings["use_original_protbox_size"] is True)
+    tokens, matches = legacy_processor._build_entry_protein_matches(
+        _entry("hsa:5594", "MAPK3")
     )
-    _assert_case("gene mode reads every node label", gene_tokens[:2] == ["mapk1", "MapK3"])
-    _assert_case(
-        "gene mode matches labels case-insensitively",
-        [match["uniprot_id"] for match in gene_matches] == ["P28482", "P27361"],
-    )
-    _assert_case(
-        "KEGG label ellipses do not alter gene symbols",
-        gene_processor._split_pathway_gene_labels("MAPK1, MAPK3...") == ["MAPK1", "MAPK3"],
-    )
-    wiki_processor = _processor("gene_symbol", pathway_source="wikipathways")
-    _, wiki_matches = wiki_processor._build_entry_protein_matches(
-        _entry("P99999", "mApK1")
-    )
-    _assert_case(
-        "WikiPathways gene mode matches its display label",
-        [match["uniprot_id"] for match in wiki_matches] == ["P28482"],
-    )
-    pathway_payload = gene_processor.process_pathway(
-        [_entry("unmatched:pathway-id", "mapk1, MapK3")],
+    _assert_case("pathway identifier is used instead of displayed gene label", tokens == ["hsa:5594"] and
+                 [match["uniprot_id"] for match in matches] == ["P28482"])
+    pathway_payload = legacy_processor.process_pathway(
+        [_entry("hsa:5594", "MAPK3")],
         [],
         [],
-        gene_processor.proteomic_data,
+        legacy_processor.proteomic_data,
         [],
         skip_disk_write=True,
     )
     _assert_case(
-        "generated viewer payload uses all gene-symbol matches",
-        pathway_payload["protbox_data"][0]["proteins"] == ["P27361", "P28482"],
+        "generated viewer payload records UniProt mode",
+        pathway_payload["general_data"]["settings"]["protein_match_mode"] == "uniprot_id",
     )
-    _assert_case(
-        "generated viewer payload records the selected match mode",
-        pathway_payload["general_data"]["settings"]["protein_match_mode"] == "gene_symbol",
-    )
-
-    fallback_tokens, fallback_matches = gene_processor._build_entry_protein_matches(
-        _entry("hsa:5594", "no_gene_match")
-    )
-    _assert_case("gene mode falls back to pathway identifiers when labels do not match", fallback_tokens == ["hsa:5594"])
-    _assert_case(
-        "gene mode fallback resolves the matching UniProt row",
-        [match["uniprot_id"] for match in fallback_matches] == ["P28482"],
-    )
-    _, unmatched_matches = gene_processor._build_entry_protein_matches(
+    _, unmatched_matches = legacy_processor._build_entry_protein_matches(
         _entry("hsa:9999", "no_gene_match")
     )
-    _assert_case("unmatched labels and identifiers leave the protbox unmatched", unmatched_matches == [])
+    _assert_case("unmatched identifiers leave the protbox unmatched", unmatched_matches == [])
 
     kgml = """<?xml version="1.0"?>
 <pathway name="path:hsa00000">

@@ -1,0 +1,61 @@
+{
+  "status": "passed",
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "packages": {
+    "numpy": "2.4.6",
+    "scipy": "1.16.3",
+    "pandas": "2.3.3",
+    "shiny": "1.5.1"
+  },
+  "unit_tests": 103,
+  "existing_viewer_browser_tests": 5,
+  "new_application_browser_checks": [
+    "Input submits all three comparisons once to the real backend",
+    "PTM-only comparison is retained; protein missing comparison stays unavailable",
+    "Named comparison switches display exact cached scores without recomputation",
+    "Real table multi summary keeps signed independent NES winners and provenance",
+    "KEGG/WikiPathways navigation preserves pathway choices and does not compute enrichment",
+    "Removing/replacing input clears old scores and PTM-only submission computes once",
+    "Cancellation clears scores and prevents a stale worker from publishing",
+    "Clearing inputs invalidates scores without starting a job"
+  ],
+  "input_workflow_browser_checks": [
+    "Optional datasets upload before protein",
+    "Category selectors prefill identifiers and comparisons and allow searchable outline selection",
+    "Unresolved partial coverage blocks Run",
+    "Mapping validates original column order, outlines and explicit omissions",
+    "Editing a mapping invalidates committed data",
+    "Mapped datasets complete the production Run pipeline",
+    "Removing an optional file invalidates stale results",
+    "File replacement reports original source coordinates for invalid values",
+    "No-outline mappings validate and enable Run without reading absent inputs",
+    "Significance layout switches p/q and + columns while retaining tooltips",
+    "A p/q column aligns and validates through the Input workflow",
+    "Narrow layout keeps tables inside scrolling containers",
+    "Demo loading and return to a clean user workspace"
+  ],
+  "backend_calls": 3,
+  "backend_numerical_sources_unchanged": {
+    "MapKinase_WebApp\\enrichment\\kernel.py": true,
+    "MapKinase_WebApp\\enrichment\\LICENSE.ssGSEA3": true,
+    "MapKinase_WebApp\\enrichment\\mapping.py": true,
+    "MapKinase_WebApp\\enrichment\\pathways.py": true,
+    "MapKinase_WebApp\\enrichment\\README.md": true,
+    "MapKinase_WebApp\\enrichment\\service.py": true,
+    "MapKinase_WebApp\\enrichment\\_human_mapping.py": true,
+    "MapKinase_WebApp\\enrichment\\__init__.py": true
+  },
+  "production_sources": {
+    "MapKinase_WebApp/m5_main_ui.py": "02832d513b8cccbf766da0505ecc74689d5b40f420fad47b0cd875e4b546d7c4",
+    "MapKinase_WebApp/mk_input_mapping.py": "9994f7a018b624d5a087a8ea1c6daa7613345893c0d7e447a875ea471abf02a4",
+    "MapKinase_WebApp/mk_input_mapping_server.py": "648b65a0d91e3bf09105eab138a1639b74fc955c32ddf38c4a91bd0c8e6b5ae8",
+    "MapKinase_WebApp/mk_input_mapping_ui.py": "5e62fc4ed8e6c03d789e78756515145299c324944172b393740767804162c313",
+    "MapKinase_WebApp/enrichment/session.py": "adf889f7b78a2cdc0cfcb5bc0b464b22f15d1ad347c1062589613eacbff26476"
+  },
+  "limitations": [
+    "CST navigation retained but scores unavailable: validated backend supports KEGG/WikiPathways.",
+    "One native worker per process; large requests queue cooperatively.",
+    "Native NES remains exploratory; no pathway inference or activation labels."
+  ],
+  "integration_report_sha256": "20df5d258f6382d3d4c1e3bcc811e1b6c198d7fb59c3a6f14f9b08423cd2b620"
+}

@@ -1,0 +1,37 @@
+{
+  "case": {
+    "kind": "awasthi",
+    "case_id": "awasthi/no_protein_normalization/heart/EGF_MEKi_vs_EGF",
+    "dataset": "no_protein_normalization",
+    "tissue": "heart",
+    "comparison": "EGF_MEKi_vs_EGF"
+  },
+  "correl": "z.score",
+  "weight": 0.75,
+  "sample_norm": "rank",
+  "draws": 1000,
+  "minimum_unique_genes": 10,
+  "native_bootstrap_minimum_rows": 10,
+  "native": {
+    "seconds": 1.5290606000926346,
+    "rejected_first_attempts": 947,
+    "exhausted_replicates": 0,
+    "nonfinite_replicates": 0,
+    "draws": 1000,
+    "seed": 2891203925
+  },
+  "gene_size": {
+    "seconds": 0.5507734999991953,
+    "draws": 1000,
+    "seed": 2891203926,
+    "failed": 0
+  },
+  "input_sha256": "f9791b94685d27a47c10f8af0c2587944607573842dbf28a222883e68be82a63",
+  "source": {
+    "site_effects_sha256": "a93332647674539549aaf0507bdea52d452810d4a9828783026b7caaafb8dd3e",
+    "identifier_audit_sha256": "3de5df5ffc0e2e22df5ec86cf6cd38fad7b69c3791d6cdc921362d13b4cbab38",
+    "expected_pathways_sha256": "3aa4a561983b37ecb361eebf11657333439546a378f0afa0525b28dbf0ca0f2c"
+  },
+  "seconds": 2.3432490999111906,
+  "targets": {}
+}

@@ -1,9 +1,10 @@
-﻿import atexit
+import atexit
 import ast
 import base64
 import copy
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -14,6 +15,7 @@ import csv
 import asyncio
 import html
 import hashlib
+import functools
 import math
 import xml.etree.ElementTree as ET
 from argparse import Namespace
@@ -30,10 +32,13 @@ if PARENT_DIR not in sys.path:
 
 from shiny import App, reactive, render, ui
 
-from MapKinase_WebApp.m4_json import DEFAULT_DATA, DEFAULT_SETTINGS, get_default_json
+from MapKinase_WebApp.m4_json import (
+    DEFAULT_DATA, DEFAULT_SETTINGS, classify_phosphosite_function,
+    get_default_json, _resolve_symbol_icon,
+)
 from MapKinase_WebApp.a1_factory import get_pathway_api
 from MapKinase_WebApp.m2_protein_catalog import build_global_protein_catalog, ensure_global_protein_catalog
-from MapKinase_WebApp.m1_file_processor import validate_protein_file, validate_ptm_file, validate_uploaded_file
+from MapKinase_WebApp.m1_file_processor import is_finite_measurement_value, validate_session_upload
 from MapKinase_WebApp.mk_security_limits import (
     MAX_RUNS_PER_MINUTE,
     MAX_TOTAL_UPLOAD_SIZE_MB,
@@ -47,13 +52,26 @@ from MapKinase_WebApp.mk_session_workspace import (
     SESSION_TMP_TTL_HOURS,
     cleanup_old_session_workspaces,
     cleanup_session_workspace,
+    delete_session_upload,
     get_session_workspace,
     safe_session_path,
-    safely_delete_temp_file,
 )
+from MapKinase_WebApp.mk_input_mapping_server import INPUT_EXAMPLES, register_input_mapping
+from MapKinase_WebApp.mk_help_page import build_help_page
+from MapKinase_WebApp.mk_comparison_dividers import comparison_divider_settings
+from MapKinase_WebApp.enrichment.session import EnrichmentSession, cache_payload, cached_view
+from MapKinase_WebApp.mk_species_filter import filter_dataset_rows, load_species_accessions
 from MapKinase_WebApp.mk_runtime_env import env_truthy, is_production_mode, runtime_environment
-from MapKinase_WebApp.d2_psp_regulatorysites import load_regulatory_sites, annotate_ptm_dataset
-from MapKinase_WebApp.d2_psp_kinasesubstrates import load_kinase_substrate_map, annotate_ptm_dataset_with_kinases
+from MapKinase_WebApp.d2_psp_regulatorysites import load_regulatory_sites
+from MapKinase_WebApp.d2_psp_kinasesubstrates import load_kinase_substrate_map
+from MapKinase_WebApp.mk_ptm_annotations import annotate_selected_ptm_dataset
+from MapKinase_WebApp.mk_ptm_datasets import PTM_INPUT_SLOTS, combined_ptm_table, ptm_engine_configs, ptm_only_protein_table, unmeasured_protein_table
+from MapKinase_WebApp.mk_custom_ptm_layout import sanitize_ptm_layout, layout_from_snapshot, apply_ranked_ptm_layout
+from MapKinase_WebApp.mk_input_layouts import SIGNIFICANCE_HEADER, apply_layout_colors, significance_state
+from MapKinase_WebApp.mk_appearance_settings import sanitize_appearance_settings as _sanitize_appearance_settings
+from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_FILE_MAX_BYTES
+from MapKinase_WebApp.mk_appearance_settings import validate_appearance_settings_document as _validate_appearance_settings_document
+from MapKinase_WebApp.mk_ptm_types import PTM_TYPES, normalize_ptm_type
 from MapKinase_WebApp.d1_transfer_kegg_annotations import load_kegg_map, annotate_protein_with_kegg
 from MapKinase_WebApp.m6_rank_pathways import (
     build_gene_to_uniprot_map,
@@ -68,12 +86,29 @@ from MapKinase_WebApp.m6_rank_pathways import (
 )
 
 from MapKinase_WebApp.m3_svg_viewer import create_pathway_svg, _build_blank_canvas
+from MapKinase_WebApp.mk_selection_rules import PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, aligned_columns, comparison_headers, is_regulatory, maximum_change, parse_site_positions, site_priority, representative_columns
+from MapKinase_WebApp.version import __version__ as MAPKINASE_VERSION
 from MapKinase_WebApp.m7_cst_viewer import (
+    CST_DEFAULT_PTM_ICON_SIZE,
     create_cst_pathway_viewer,
     get_cst_pathway_catalog,
     load_cst_pathway_payload,
+    load_cst_species_accessions,
     save_cst_overlay_state,
 )
+
+
+
+def _count_site_observations(site_rows: pd.DataFrame, key: str, mask: Optional[pd.Series] = None) -> int:
+    """Count PTM rows as independent site observations, preserving legacy policy."""
+    if site_rows is None or site_rows.empty or key not in site_rows.columns:
+        return 0
+    valid = site_rows[key].astype(str).str.strip() != ""
+    if mask is not None:
+        valid = valid & mask
+    return int(valid.sum())
+
+
 from MapKinase_WebApp.m11_cst_pathway_index import iter_effective_cst_modules
 from MapKinase_WebApp.pathway_banlist import (
     filter_kegg_options_for_species,
@@ -106,126 +141,6 @@ DISPLAY_TYPE_CHOICES = sorted({
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILES_DIR = os.path.join(BASE_DIR, "index_files")
 ANNOTATION_FILES_DIR = os.path.join(BASE_DIR, "annotation_files")
-HUMAN_ORTHOLOG_UNIPROT_COLUMN = "Human_Ortholog_UniProt"
-HUMAN_ORTHOLOG_GENE_COLUMN = "Human_Ortholog_Gene"
-_HUMAN_ORTHOLOG_LOOKUP_CACHE: Optional[Dict[str, Dict[str, Dict[str, str]]]] = None
-
-
-def _resolve_human_ortholog_map_file() -> Optional[Path]:
-    candidates = [
-        Path(ANNOTATION_FILES_DIR) / "hsa_uniprot_map_ortholog_map_long.tsv",
-    ]
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        candidates.extend([
-            Path(sys._MEIPASS) / "MapKinase_WebApp" / "annotation_files" / "hsa_uniprot_map_ortholog_map_long.tsv",
-            Path(sys._MEIPASS) / "annotation_files" / "hsa_uniprot_map_ortholog_map_long.tsv",
-        ])
-    for path in candidates:
-        if path.exists():
-            return path
-    return None
-
-
-def _ortholog_priority(entry: Dict[str, str]) -> Tuple[int, float]:
-    orthology_type = str(entry.get("orthology_type") or "").strip().lower()
-    try:
-        identity = float(entry.get("identity") or 0.0)
-    except (TypeError, ValueError):
-        identity = 0.0
-    if orthology_type == "ortholog_one2one":
-        return (3, identity)
-    if orthology_type == "ortholog_one2many":
-        return (2, identity)
-    if orthology_type == "ortholog_many2many":
-        return (1, identity)
-    return (0, identity)
-
-
-def _load_human_ortholog_lookup() -> Dict[str, Dict[str, Dict[str, str]]]:
-    global _HUMAN_ORTHOLOG_LOOKUP_CACHE
-    if _HUMAN_ORTHOLOG_LOOKUP_CACHE is not None:
-        return _HUMAN_ORTHOLOG_LOOKUP_CACHE
-    lookup: Dict[str, Dict[str, Dict[str, str]]] = {"mmu": {}, "rno": {}}
-    ortholog_path = _resolve_human_ortholog_map_file()
-    if ortholog_path is None:
-        print("Warning: human ortholog mapping file not found.")
-        _HUMAN_ORTHOLOG_LOOKUP_CACHE = lookup
-        return lookup
-    try:
-        with ortholog_path.open("r", encoding="utf-8", newline="") as fh:
-            reader = csv.DictReader(fh, delimiter="\t")
-            for raw_row in reader:
-                row = {str(k or "").strip(): str(v or "").strip() for k, v in dict(raw_row or {}).items()}
-                human_uniprot = normalize_uniprot(
-                    row.get("Human UniProt (resolved)") or row.get("Human UniProt (input)") or ""
-                )
-                human_gene = str(row.get("Human gene") or "").strip()
-                if not human_uniprot:
-                    continue
-                for species_code, prefix in (("mmu", "Mouse"), ("rno", "Rat")):
-                    source_uniprot = normalize_uniprot(row.get(f"{prefix} UniProt") or "")
-                    if not source_uniprot:
-                        continue
-                    candidate = {
-                        "human_uniprot": human_uniprot,
-                        "human_gene": human_gene,
-                        "source_gene": str(row.get(f"{prefix} gene") or "").strip(),
-                        "orthology_type": str(row.get(f"{prefix} orthology type") or "").strip(),
-                        "identity": str(row.get(f"{prefix} % identity") or "").strip(),
-                    }
-                    current = lookup[species_code].get(source_uniprot)
-                    if current is None or _ortholog_priority(candidate) > _ortholog_priority(current):
-                        lookup[species_code][source_uniprot] = candidate
-    except Exception as exc:
-        print(f"Warning: failed to load human ortholog mappings: {exc}")
-    _HUMAN_ORTHOLOG_LOOKUP_CACHE = lookup
-    return lookup
-
-
-def _annotate_dataset_with_human_orthologs(dataset: Dict[str, Any], species_code: str) -> Dict[str, Any]:
-    code = str(species_code or "").strip().lower()
-    if code not in {"mmu", "rno"}:
-        return dataset
-    headers = list(dataset.get("headers") or [])
-    rows = list(dataset.get("rows") or [])
-    if not headers:
-        return dataset
-    ortholog_lookup = _load_human_ortholog_lookup().get(code, {})
-    out_headers = list(headers)
-    if HUMAN_ORTHOLOG_UNIPROT_COLUMN in out_headers:
-        human_uniprot_idx = out_headers.index(HUMAN_ORTHOLOG_UNIPROT_COLUMN)
-    else:
-        human_uniprot_idx = len(out_headers)
-        out_headers.append(HUMAN_ORTHOLOG_UNIPROT_COLUMN)
-    if HUMAN_ORTHOLOG_GENE_COLUMN in out_headers:
-        human_gene_idx = out_headers.index(HUMAN_ORTHOLOG_GENE_COLUMN)
-    else:
-        human_gene_idx = len(out_headers)
-        out_headers.append(HUMAN_ORTHOLOG_GENE_COLUMN)
-    out_rows: List[List[str]] = []
-    for row in rows:
-        values = list(row or [])
-        if len(values) < len(headers):
-            values.extend([""] * (len(headers) - len(values)))
-        if len(values) < len(out_headers):
-            values.extend([""] * (len(out_headers) - len(values)))
-        source_uniprot = normalize_uniprot(values[0] if values else "")
-        ortholog_entry = ortholog_lookup.get(source_uniprot, {})
-        values[human_uniprot_idx] = str(ortholog_entry.get("human_uniprot") or "")
-        values[human_gene_idx] = str(ortholog_entry.get("human_gene") or "")
-        out_rows.append(values)
-    output = dict(dataset)
-    output["headers"] = out_headers
-    output["rows"] = out_rows
-    return output
-
-
-def _resolve_cst_ortholog_columns(columns: Sequence[Any]) -> Tuple[str, str]:
-    normalized = {str(col or "").strip(): str(col or "").strip() for col in list(columns or []) if str(col or "").strip()}
-    return (
-        normalized.get(HUMAN_ORTHOLOG_UNIPROT_COLUMN, ""),
-        normalized.get(HUMAN_ORTHOLOG_GENE_COLUMN, ""),
-    )
 
 
 def _resolve_icons_dir() -> str:
@@ -396,11 +311,11 @@ def _resolve_sample_data_dir() -> str:
 
 
 SAMPLE_DATA_DIR = _resolve_sample_data_dir()
-SAMPLE_PROTEIN_FILE = os.path.join(SAMPLE_DATA_DIR, "TCA_protein_for_mapk.txt")
-SAMPLE_PTM_FILE = os.path.join(SAMPLE_DATA_DIR, "TCA_phospho_for_mapk_singlesite.csv")
+SAMPLE_PROTEIN_FILE = os.path.join(SAMPLE_DATA_DIR, INPUT_EXAMPLES["aldehoff"][2]["protein"])
+SAMPLE_PTM_FILE = os.path.join(SAMPLE_DATA_DIR, INPUT_EXAMPLES["aldehoff"][2]["ptm"])
+SAMPLE_METABOLITE_FILE = os.path.join(SAMPLE_DATA_DIR, INPUT_EXAMPLES["aldehoff"][2]["metabolite"])
 
 
-SAMPLE_METABOLITE_FILE = os.path.join(SAMPLE_DATA_DIR, "example_metabolite_file.txt")
 SPECIES_REF_PATH = _resolve_species_ref_file()
 UPLOAD_ACCEPT_TYPES = [
     ".csv",
@@ -449,15 +364,6 @@ SPECIES_CHOICES: Dict[str, Dict[str, str]] = _load_species_choices()
 DEFAULT_SPECIES = "human" if "human" in SPECIES_CHOICES else next(iter(SPECIES_CHOICES.keys()))
 SPECIES_OPTIONS = {key: cfg["label"] for key, cfg in SPECIES_CHOICES.items() if cfg.get("label")}
 
-
-def _resolve_demo_species_key() -> str:
-    for key, cfg in SPECIES_CHOICES.items():
-        if str(cfg.get("label") or "").strip().lower() == "mouse":
-            return key
-    return "mouse" if "mouse" in SPECIES_CHOICES else DEFAULT_SPECIES
-
-
-DEMO_SPECIES = _resolve_demo_species_key()
 
 MODE_PRESET_DEFAULTS: Dict[str, Dict[str, bool]] = {
     "analysis": {
@@ -785,7 +691,7 @@ def _load_wikipathways_catalog(organism: str, fallback: Optional[str] = None) ->
 TERMINAL_LOG_ENABLED = _env_var_truthy("M5_TERMINAL_LOG", TERMINAL_LOG_DEFAULT)
 DEBUG_FILE_OUTPUT_ENABLED = _env_var_truthy("MAPKINASE_DEBUG_FILE_OUTPUT", False)
 PERSISTENT_CST_SAVE_ENABLED = _env_var_truthy("MAPKINASE_ENABLE_PERSISTENT_CST_SAVE", False)
-CUSTOM_LAYOUT_SCHEMA_VERSION = 1
+CUSTOM_LAYOUT_SCHEMA_VERSION = 2
 
 try:
     _removed_workspace_count = cleanup_old_session_workspaces(SESSION_TMP_TTL_HOURS)
@@ -799,7 +705,7 @@ except Exception as _workspace_cleanup_exc:
 
 
 def _coerce_float(value: Any) -> Optional[float]:
-    if value in (None, "", False):
+    if value is None or value is False or value == "":
         return None
     try:
         numeric = float(value)
@@ -870,7 +776,7 @@ def _sanitize_layout_metadata(value: Any, *, max_chars: int = 800, depth: int = 
         return _sanitize_layout_text_plain(value, max_chars=max_chars)
     if depth >= 3:
         return _sanitize_layout_text_plain(value, max_chars=max_chars)
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_sanitize_layout_metadata(item, max_chars=max_chars, depth=depth + 1) for item in value[:200]]
     if isinstance(value, dict):
         cleaned: Dict[str, Any] = {}
@@ -889,6 +795,7 @@ def _custom_layout_protbox_uniprots(protbox: Dict[str, Any]) -> List[str]:
         return []
     raw_values = [
         protbox.get("selected_uniprot"),
+        protbox.get("matched_uniprot"),
         protbox.get("proteins"),
         protbox.get("uniprot_ids"),
         protbox.get("uniprot"),
@@ -965,6 +872,13 @@ def _build_custom_layout_export(payload: Dict[str, Any]) -> Dict[str, Any]:
         "text_data": [],
         "arrows": [],
         "groups": [],
+        "appearance_schema_version": 1,
+        "appearance_settings": _sanitize_appearance_settings(
+            (settings.get("appearance_overrides") or {}).get(
+                str(payload.get("_bookmark_key") or ""),
+                (settings.get("appearance_overrides") or {}).get("cst", {}),
+            )
+        ),
     }
 
     def _append_shape_section(items: Sequence[Dict[str, Any]], target: List[Dict[str, Any]], id_key: str, extra_keys: Optional[Sequence[str]] = None) -> None:
@@ -992,16 +906,23 @@ def _build_custom_layout_export(payload: Dict[str, Any]) -> Dict[str, Any]:
                     elif extra in {"text_style", "bgcolor", "fgcolor", "border_color"}:
                         entry[extra] = _sanitize_layout_scalar(item[extra], max_chars=400)
                     else:
-                        entry[extra] = _sanitize_layout_scalar(item[extra], max_chars=800)
+                        entry[extra] = _sanitize_layout_metadata(item[extra], max_chars=800)
             # Preserve simple metadata for export
             for key, val in item.items():
                 if key in entry or (extra_keys and key in extra_keys):
+                    continue
+                if id_key == 'protbox_id' and key in {'ptm_overrides', 'ptm_layout'}:
                     continue
                 if isinstance(val, (str, int, float, bool, list, dict)):
                     if isinstance(val, str):
                         entry[key] = _sanitize_layout_text_plain(val, max_chars=1200)
                     else:
                         entry[key] = _sanitize_layout_metadata(val, max_chars=1200)
+            if id_key == 'protbox_id':
+                uid = item.get('selected_uniprot') or next(iter(_custom_layout_protbox_uniprots(item)), '')
+                protein = (payload.get('protein_data') or {}).get(uid, {})
+                stretch = (payload.get('_box_preview') or {}).get('y_stretch', 1)
+                entry['ptm_layout'] = sanitize_ptm_layout(item.get('ptm_layout')) or layout_from_snapshot(item, protein, stretch)
             target.append(entry)
 
     _append_shape_section(
@@ -1065,6 +986,8 @@ def _sanitize_custom_layout(raw_data: Dict[str, Any]) -> Dict[str, Any]:
         "text_data": [],
         "arrows": [],
         "groups": [],
+        "appearance_schema_version": 1,
+        "appearance_settings": _sanitize_appearance_settings(raw_data.get("appearance_settings") or {}),
     }
 
     def _ingest_shape_section(section_name: str, id_key: str, extra_keys: Optional[Sequence[str]] = None) -> None:
@@ -1102,7 +1025,11 @@ def _sanitize_custom_layout(raw_data: Dict[str, Any]) -> Dict[str, Any]:
                     continue
                 if not isinstance(val, (str, int, float, bool, list, dict)):
                     continue
-                if section_name == "text_data" and key == "html":
+                if section_name == 'protbox_data' and key == 'ptm_layout':
+                    entry[key] = sanitize_ptm_layout(val)
+                elif section_name == 'protbox_data' and key == 'ptm_overrides':
+                    continue
+                elif section_name == "text_data" and key == "html":
                     entry[key] = _sanitize_layout_text_html(val, max_chars=12000)
                 elif key == "label":
                     entry[key] = _sanitize_layout_text_plain(val, max_chars=800)
@@ -1155,6 +1082,12 @@ def _sanitize_custom_layout(raw_data: Dict[str, Any]) -> Dict[str, Any]:
 def _apply_custom_layout(payload: Dict[str, Any], layout: Optional[Dict[str, Any]], *, include_missing: bool = False) -> None:
     if not payload or not layout:
         return
+    appearance = _sanitize_appearance_settings(layout.get("appearance_settings"))
+    if appearance:
+        general_settings = payload.setdefault("general_data", {}).setdefault("settings", {})
+        overrides = general_settings.setdefault("appearance_overrides", {})
+        bookmark_key = str(payload.get("_bookmark_key") or "figure")
+        overrides[bookmark_key] = appearance
 
     def _apply_section(section_name: str, id_key: str, extra_keys: Optional[Sequence[str]] = None) -> None:
         layout_entries = [entry for entry in layout.get(section_name, []) if isinstance(entry, dict) and entry.get(id_key)]
@@ -1173,7 +1106,9 @@ def _apply_custom_layout(payload: Dict[str, Any], layout: Optional[Dict[str, Any
                     item[key] = override[key]
             for extra in extra_keys or []:
                 if extra in override:
-                    if section_name == "text_data" and extra == "html":
+                    if section_name == 'protbox_data' and extra == 'ptm_layout':
+                        item[extra] = sanitize_ptm_layout(override[extra])
+                    elif section_name == "text_data" and extra == "html":
                         item[extra] = _sanitize_layout_text_html(override[extra], max_chars=12000)
                     elif extra == "label":
                         item[extra] = _sanitize_layout_text_plain(override[extra], max_chars=800)
@@ -1189,7 +1124,7 @@ def _apply_custom_layout(payload: Dict[str, Any], layout: Optional[Dict[str, Any
                     target.append(dict(entry))
                     existing_ids.add(entry_id)
 
-    _apply_section("protbox_data", "protbox_id", extra_keys=("proteins", "uniprot_ids", "uniprot", "protein_ids", "label"))
+    _apply_section("protbox_data", "protbox_id", extra_keys=("proteins", "uniprot_ids", "uniprot", "protein_ids", "selected_uniprot", "matched_uniprot", "label", "ptm_layout"))
     _apply_section("compound_data", "compound_id")
     _apply_section("text_data", "text_id", extra_keys=("html", "text_style", "bgcolor", "fgcolor", "border_color", "label"))
 
@@ -1265,6 +1200,66 @@ if TERMINAL_LOG_ENABLED:
     _enable_terminal_logging(TERMINAL_LOG_FILE)
 
 
+def _wiki_svg_background(svg_path: Path, gpml_path: str, metabolite_ids: Sequence[str] = ()) -> Optional[Tuple[bytes, float, float]]:
+    """Accept a static cached SVG only when its coordinates match the GPML board."""
+    try:
+        if svg_path.stat().st_size > 12_000_000:
+            return None
+        svg_bytes = svg_path.read_bytes()
+        if b"<!DOCTYPE" in svg_bytes.upper() or b"<!ENTITY" in svg_bytes.upper():
+            return None
+        root = ET.fromstring(svg_bytes)
+        if root.tag.rsplit("}", 1)[-1].lower() != "svg":
+            return None
+        view_box = [float(value) for value in re.split(r"[\s,]+", root.get("viewBox", "").strip())]
+        if len(view_box) != 4 or not all(math.isfinite(value) for value in view_box):
+            return None
+        min_x, min_y, width, height = view_box
+        if abs(min_x) > 0.01 or abs(min_y) > 0.01 or width <= 0 or height <= 0:
+            return None
+        gpml_root = ET.parse(gpml_path).getroot()
+        board = next((child for child in gpml_root if child.tag.rsplit("}", 1)[-1] == "Graphics"), None)
+        if board is None:
+            return None
+        board_width = float(board.get("BoardWidth", "0"))
+        board_height = float(board.get("BoardHeight", "0"))
+        if abs(board_width - width) > 0.5 or abs(board_height - height) > 0.5:
+            return None
+        forbidden_tags = {"script", "foreignobject", "iframe", "object", "embed", "animate", "animatetransform", "animatemotion", "set"}
+        for element in root.iter():
+            tag = element.tag.rsplit("}", 1)[-1].lower()
+            if tag in forbidden_tags:
+                return None
+            for attr_name, attr_value in element.attrib.items():
+                name = attr_name.rsplit("}", 1)[-1].lower()
+                value = str(attr_value).strip().lower()
+                if name.startswith("on") or value.startswith(("javascript:", "vbscript:")):
+                    return None
+                if name == "href" and tag in {"image", "use", "feimage"} and not value.startswith("#"):
+                    return None
+                if name == "style" and ("@import" in value or re.search(r"url\(\s*['\"]?\s*(?:https?:|//|data:|javascript:)", value)):
+                    return None
+            if tag == "style" and element.text and ("@import" in element.text.lower() or re.search(r"url\(\s*['\"]?\s*(?:https?:|//|data:|javascript:)", element.text.lower())):
+                return None
+        if metabolite_ids:
+            replaced = {f"{node_id}-{part}" for node_id in metabolite_ids for part in ("icon", "text")}
+            for parent in root.iter():
+                for element in list(parent):
+                    if element.get("id") in replaced:
+                        parent.remove(element)
+        # WikiPathways assets can declare an 800x600 thumbnail viewport while
+        # their viewBox uses GPML board coordinates. Normalize the viewport so
+        # the embedded image cannot letterbox away from the interactive nodes.
+        root.set("width", str(width))
+        root.set("height", str(height))
+        root.set("preserveAspectRatio", "none")
+        ET.register_namespace("", "http://www.w3.org/2000/svg")
+        ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True), width, height
+    except (OSError, ET.ParseError, ValueError, TypeError):
+        return None
+
+
 def _attach_pathway_background_image(data: Any, force: bool = False) -> Tuple[Any, bool]:
     if not isinstance(data, dict):
         return data, False
@@ -1280,6 +1275,24 @@ def _attach_pathway_background_image(data: Any, force: bool = False) -> Tuple[An
 
     try:
         api = get_pathway_api(pathway_source)
+        use_wiki_svg = str(os.environ.get("MAPKINASE_WIKIPATHWAYS_SVG_BACKGROUND", "1")).strip().lower() not in {"0", "false", "off", "no"}
+        if pathway_source == "wikipathways" and use_wiki_svg:
+            try:
+                svg_path = api.find_cached_pathway_svg(pathway_id)
+                if svg_path is not None:
+                    gpml_path = api.download_pathway_data(pathway_id, species_hint=settings.get("species"))
+                    if gpml_path:
+                        metabolite_ids = [str(node['compound_id']) for node in data.get('compound_data', [])
+                                          if node.get('original_wiki_shape') and node.get('compound_id')]
+                        svg_background = _wiki_svg_background(Path(svg_path), gpml_path, metabolite_ids)
+                        if svg_background is not None:
+                            svg_bytes, width, height = svg_background
+                            updated = dict(data)
+                            updated["kegg_bg_image"] = "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
+                            updated["kegg_bg_size"] = {"width": width, "height": height}
+                            return updated, True
+            except Exception:
+                logging.getLogger(__name__).exception("WikiPathways SVG background unavailable for %s; using PNG", pathway_id)
         img = api.download_pathway_image(pathway_id)
         if img is None:
             return data, False
@@ -1346,7 +1359,7 @@ def _rgb_tuple_to_list(value: Sequence[int]) -> List[int]:
 
 
 def _coerce_float(value: Any) -> Optional[float]:
-    if value in (None, "", False):
+    if value is None or value is False or value == "":
         return None
     try:
         numeric = float(value)
@@ -1398,9 +1411,9 @@ def _default_gradient_stops() -> List[Dict[str, Any]]:
         return from_defaults
     return _normalize_gradient_stop_entries(
         [
-            {"value": float(DEFAULT_SETTINGS.get("max_negative", -2)), "color": list(DEFAULT_SETTINGS.get("negative_color", (179, 21, 41)))},
+            {"value": float(DEFAULT_SETTINGS.get("max_negative", -2)), "color": list(DEFAULT_SETTINGS.get("negative_color", (2, 81, 150)))},
             {"value": 0.0, "color": [255, 255, 255]},
-            {"value": float(DEFAULT_SETTINGS.get("max_positive", 2)), "color": list(DEFAULT_SETTINGS.get("positive_color", (16, 101, 171)))},
+            {"value": float(DEFAULT_SETTINGS.get("max_positive", 2)), "color": list(DEFAULT_SETTINGS.get("positive_color", (253, 179, 56)))},
         ]
     )
 
@@ -1410,6 +1423,14 @@ def _normalize_gradient_stops_with_fallback(gradient_stops: Any) -> List[Dict[st
     if len(normalized) >= 2:
         return normalized
     return _default_gradient_stops()
+
+
+def _outline_stops_from_settings(settings):
+    node_stops = _normalize_gradient_stops_with_fallback(settings.get("gradient_stops"))
+    if settings.get("outline_use_node_gradient", True):
+        return node_stops
+    outline_stops = _normalize_gradient_stop_entries(settings.get("outline_gradient_stops"))
+    return outline_stops if len(outline_stops) >= 2 else node_stops
 
 
 def _gradient_color_from_stops(value: float, gradient_stops: List[Dict[str, Any]]) -> List[int]:
@@ -1446,8 +1467,14 @@ def _compute_gradient_color(
     max_pos: float,
     gradient_stops: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[List[int]]:
-    if value is None or not math.isfinite(value):
-        return None
+    if value is None:
+        return [128, 128, 128]
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return [128, 128, 128]
+    if math.isnan(value):
+        return [128, 128, 128]
     stops = _normalize_gradient_stop_entries(gradient_stops or [])
     if len(stops) >= 2:
         return _gradient_color_from_stops(float(value), stops)
@@ -1473,18 +1500,77 @@ def _compute_gradient_color(
 
 def _apply_color_overrides(payload: Dict[str, Any], color_override: Dict[str, Any]) -> None:
     protein_data = payload.get("protein_data") or {}
-    if not protein_data:
-        return
     neg = color_override.get("negative_color")
     pos = color_override.get("positive_color")
     max_neg = _coerce_float(color_override.get("max_negative")) or DEFAULT_SETTINGS["max_negative"]
     max_pos = _coerce_float(color_override.get("max_positive")) or DEFAULT_SETTINGS["max_positive"]
     gradient_stops = _normalize_gradient_stop_entries(color_override.get("gradient_stops"))
+    outline_stops = _outline_stops_from_settings(color_override)
+    black_protein_outlines = bool(color_override.get("use_black_protein_outlines", False))
+    layout = color_override.get("input_layout", "basic")
+    sig_source = color_override.get("significance_source", "p_q")
+    sig_threshold = float(color_override.get("significance_threshold", 0.05))
+    sig_fold_cutoff = (float(color_override.get("significance_fold_cutoff", 1.0))
+                       if color_override.get("significance_fold_cutoff_enabled") and sig_source == "p_q" else None)
+    significance_outline_color = color_override.get("significance_outline_color", (179, 40, 48))
     for protein in protein_data.values():
-        _recolor_entry(protein, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops)
+        _recolor_entry(protein, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops,
+                       outline_gradient_stops=outline_stops, black_outlines=black_protein_outlines,
+                       layout=layout, sig_source=sig_source, sig_threshold=sig_threshold,
+                       significance_outline_color=significance_outline_color, sig_fold_cutoff=sig_fold_cutoff)
         ptms = protein.get("PTMs") or {}
         for ptm in ptms.values():
-            _recolor_entry(ptm, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops)
+            _recolor_entry(ptm, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops,
+                           outline_gradient_stops=outline_stops,
+                           layout=layout, sig_source=sig_source, sig_threshold=sig_threshold,
+                           significance_outline_color=significance_outline_color, sig_fold_cutoff=sig_fold_cutoff)
+    # Kinase-substrate nodes can render role-specific PTM subsets. These are
+    # separate entry objects from protein_data's accession-wide catalog, so
+    # recolor them explicitly (including significance outlines).
+    for protbox in payload.get("protbox_data") or []:
+        if not isinstance(protbox, dict):
+            continue
+        for ptm in (protbox.get("ptm_data") or {}).values():
+            _recolor_entry(ptm, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops,
+                           outline_gradient_stops=outline_stops,
+                           layout=layout, sig_source=sig_source, sig_threshold=sig_threshold,
+                           significance_outline_color=significance_outline_color, sig_fold_cutoff=sig_fold_cutoff)
+    for compound in payload.get("compound_data") or []:
+        _recolor_entry(compound, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops,
+                       outline_gradient_stops=outline_stops,
+                       layout=layout, sig_source=sig_source, sig_threshold=sig_threshold,
+                       significance_outline_color=significance_outline_color, sig_fold_cutoff=sig_fold_cutoff)
+    for compound in (payload.get("_global_metabolite_catalog") or {}).values():
+        _recolor_entry(compound, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops,
+                       outline_gradient_stops=outline_stops,
+                       layout=layout, sig_source=sig_source, sig_threshold=sig_threshold,
+                       significance_outline_color=significance_outline_color, sig_fold_cutoff=sig_fold_cutoff)
+
+    def recolor_cst(value, black_outlines=False):
+        if isinstance(value, list):
+            for item in value:
+                recolor_cst(item, black_outlines)
+        elif isinstance(value, dict):
+            _recolor_entry(value, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops,
+                           outline_gradient_stops=outline_stops, black_outlines=black_outlines,
+                           layout=layout, sig_source=sig_source, sig_threshold=sig_threshold,
+                           significance_outline_color=significance_outline_color, sig_fold_cutoff=sig_fold_cutoff)
+            for key, child in list(value.items()):
+                recolor_cst(child, False if key in {"auto_ptm_payload", "PTMs"} else black_outlines)
+            if "fc_color_1" in value:
+                rgb = value["fc_color_1"]
+                for key in ("fill", "fillColor"):
+                    if key in value:
+                        value[key] = f"rgb({rgb[0]}, {rgb[1]}, {rgb[2]})"
+            if "outline_color_1" in value and "stroke" in value:
+                rgb = value["outline_color_1"]
+                value["stroke"] = f"rgb({rgb[0]}, {rgb[1]}, {rgb[2]})"
+
+    cst = payload.get("_cst_payload")
+    if isinstance(cst, dict):
+        recolor_cst(cst, black_protein_outlines)
+        cst["use_black_protein_outlines"] = black_protein_outlines
+        cst.setdefault("legend_config", {})["stops"] = gradient_stops
 
 
 def _recolor_entry(
@@ -1494,8 +1580,15 @@ def _recolor_entry(
     max_neg: float,
     max_pos: float,
     gradient_stops: Optional[List[Dict[str, Any]]] = None,
+    outline_gradient_stops: Optional[List[Dict[str, Any]]] = None,
+    black_outlines: bool = False,
+    layout: str = "basic",
+    sig_source: str = "p_q",
+    sig_threshold: float = 0.05,
+    sig_fold_cutoff: Optional[float] = None,
+    significance_outline_color: Sequence[int] = (179, 40, 48),
 ) -> None:
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or entry.get("ptm_only_protein"):
         return
     for key, value in list(entry.items()):
         if not key.startswith("fold_change_"):
@@ -1508,6 +1601,21 @@ def _recolor_entry(
         new_color = _compute_gradient_color(fc_value, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops)
         if new_color is not None:
             entry[f"fc_color_{idx}"] = new_color
+    for key, value in list(entry.items()):
+        if not key.startswith("outline_fold_change_"):
+            continue
+        idx = key.rsplit("_", 1)[-1]
+        outline_value = _coerce_float(value)
+        entry[f"outline_color_{idx}"] = (
+            _compute_gradient_color(outline_value, neg, pos, max_neg, max_pos,
+                                    gradient_stops=outline_gradient_stops if outline_gradient_stops is not None else gradient_stops)
+            if not black_outlines and outline_value is not None and math.isfinite(outline_value)
+            else [0, 0, 0]
+        )
+    zero_color = _compute_gradient_color(0.0, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops) or [255, 255, 255]
+    apply_layout_colors(entry, layout, sig_source, sig_threshold, zero_color,
+                        _rgb_tuple_to_list(neg), _rgb_tuple_to_list(pos),
+                        _rgb_tuple_to_list(significance_outline_color), fold_change_cutoff=sig_fold_cutoff)
 
 
 def _hex_to_rgb(value: str, fallback: Tuple[int, int, int]) -> Tuple[int, int, int]:
@@ -1525,7 +1633,7 @@ def _hex_to_rgb(value: str, fallback: Tuple[int, int, int]) -> Tuple[int, int, i
     return fallback
 
 
-def _color_picker_input(input_id: str, label: str, default_hex: str):
+def _color_picker_input(input_id: str, label: str, default_hex: str, picker_width: str = "100%"):
     picker_id = f"{input_id}_picker"
     hidden_input = ui.input_text(input_id, label, value=default_hex, width="100%")
     hidden_wrapper = ui.div({"style": "display:none;"}, hidden_input)
@@ -1535,7 +1643,7 @@ def _color_picker_input(input_id: str, label: str, default_hex: str):
             "type": "color",
             "value": default_hex,
             "class": "form-control gradient-color-input",
-            "style": "width:100%;height:42px;padding:0;",
+            "style": f"width:{picker_width};height:32px;padding:0;",
         }
     )
     script = ui.tags.script(
@@ -1658,7 +1766,7 @@ def _normalize_pathway_id(raw_value: str, species_code: str) -> str:
             return species_id
     return cleaned
 
-def collect_settings(input, cfg: Dict[str, Any]) -> Dict[str, Any]:  # type: ignore[override]
+def collect_settings(input, cfg: Dict[str, Any], *, example_settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     prefix = cfg["key"]
 
     def _get(name: str, fallback: Any) -> Any:
@@ -1667,7 +1775,9 @@ def collect_settings(input, cfg: Dict[str, Any]) -> Dict[str, Any]:  # type: ign
             return fallback
         return value
 
-    species_key, species_info = _resolve_species(_get_input_value(input, "input_species"))
+    example_settings = example_settings or {}
+    example_layout = example_settings.get("layout_options", {})
+    species_key, species_info = _resolve_species(example_settings.get("species", _get_input_value(input, "input_species")))
     species_code = species_info["code"]
     species_label = species_info.get("label") or species_key
     species_full = species_info.get("species") or species_label
@@ -1694,29 +1804,38 @@ def collect_settings(input, cfg: Dict[str, Any]) -> Dict[str, Any]:  # type: ign
     overrides: Dict[str, Any] = {}
     overrides["pathway_id"] = pathway_id
     overrides["pathway_source"] = pathway_source
-    protein_match_mode = str(
-        _get_input_value(input, "settings_protein_match_mode") or "uniprot_id"
-    ).strip().lower()
-    overrides["protein_match_mode"] = (
-        protein_match_mode
-        if (
-            prefix == "web"
-            and pathway_source in {"kegg", "wikipathways"}
-            and protein_match_mode in {"uniprot_id", "gene_symbol"}
-        )
-        else "uniprot_id"
-    )
+    overrides["protein_match_mode"] = "uniprot_id"
     overrides["protein_selection_option"] = DEFAULT_SETTINGS["protein_selection_option"]
     overrides["ptm_selection_option"] = DEFAULT_SETTINGS["ptm_selection_option"]
     global_ptm_max = _to_int(_get_input_value(input, "settings_ptm_max_display"), DEFAULT_SETTINGS["ptm_max_display"])
     overrides["ptm_max_display"] = global_ptm_max
-    overrides["use_original_protbox_size"] = _to_bool(
-        _get_input_value(input, "settings_use_original_protbox_size"),
-        DEFAULT_SETTINGS.get("use_original_protbox_size", True),
+    overrides["use_original_protbox_size"] = True
+    overrides["use_original_wiki_metabolite_shapes"] = _to_bool(
+        _get_input_value(input, "settings_original_wiki_metabolite_shapes"),
+        DEFAULT_SETTINGS["use_original_wiki_metabolite_shapes"],
     )
-    overrides["temporal_mode"] = _to_bool(
-        _get_input_value(input, "settings_temporal_mode"),
-        DEFAULT_SETTINGS.get("temporal_mode", False),
+    # The example locks the input layout, but viewers still use the session's mode.
+    multi_comparison = _get_input_value(input, "settings_temporal_mode" if example_settings else "input_multi_comparison")
+    if multi_comparison is None and not example_settings:
+        multi_comparison = _get_input_value(input, "settings_temporal_mode")
+    default_multi_comparison = example_layout.get("multi_comparison", DEFAULT_SETTINGS.get("temporal_mode", False))
+    overrides["temporal_mode"] = _to_bool(multi_comparison, default_multi_comparison)
+    layout = str(example_layout.get("layout", _get_input_value(input, "input_layout")) or "basic")
+    overrides["input_layout"] = layout if layout in {"basic", "two_dimensions", "outline_significance", "static_significance"} else "basic"
+    overrides["significance_source"] = str(example_layout.get("significance_source", _get_input_value(input, "input_significance_source")) or "p_q")
+    overrides["significance_threshold"] = _coerce_float(example_layout.get("threshold", _get_input_value(input, "input_significance_threshold")))
+    if overrides["significance_threshold"] is None:
+        overrides["significance_threshold"] = 0.05
+    overrides["significance_fold_cutoff_enabled"] = _to_bool(
+        example_layout.get("fold_cutoff_enabled", _get_input_value(input, "input_significance_fold_cutoff_enabled")), False)
+    overrides["significance_fold_cutoff"] = _coerce_float(
+        example_layout.get("fold_cutoff", _get_input_value(input, "input_significance_fold_cutoff")))
+    if overrides["significance_fold_cutoff"] is None or overrides["significance_fold_cutoff"] < 0:
+        overrides["significance_fold_cutoff"] = 1.0
+    overrides["significance_outline_color"] = _hex_to_rgb(
+        _get_input_value(input, "settings_significance_outline_color")
+        or _rgb_tuple_to_hex(DEFAULT_SETTINGS.get("significance_outline_color", (179, 40, 48))),
+        DEFAULT_SETTINGS.get("significance_outline_color", (179, 40, 48)),
     )
     overrides["show_background_image"] = _to_bool(_get("show_background_image", _bool_default(cfg, "show_background_image")), _bool_default(cfg, "show_background_image"))
     overrides["display_types"] = list(DEFAULT_SETTINGS.get("display_types", []))
@@ -1782,33 +1901,36 @@ def collect_settings(input, cfg: Dict[str, Any]) -> Dict[str, Any]:  # type: ign
     min_stop = parsed_stops[0]
     max_stop = parsed_stops[-1]
     overrides["gradient_stops"] = parsed_stops
+    overrides["outline_use_node_gradient"] = _to_bool(_get_input_value(input, "settings_outline_use_node_gradient_saved"), True)
+    outline_payload = _get_input_value(input, "settings_outline_gradient_stops_json")
+    try:
+        outline_payload = json.loads(outline_payload) if isinstance(outline_payload, str) and outline_payload.strip() else outline_payload
+    except (TypeError, ValueError):
+        outline_payload = None
+    overrides["outline_gradient_stops"] = _normalize_gradient_stop_entries(
+        outline_payload.get("rows") if isinstance(outline_payload, dict) else outline_payload
+    )
+    overrides["outline_gradient_stops"] = _outline_stops_from_settings(overrides)
+
     overrides["negative_color"] = tuple(int(v) for v in list(min_stop.get("color", legacy_neg))[:3])
     overrides["positive_color"] = tuple(int(v) for v in list(max_stop.get("color", legacy_pos))[:3])
     overrides["max_negative"] = float(min_stop.get("value", legacy_max_neg))
     overrides["max_positive"] = float(max_stop.get("value", legacy_max_pos))
     overrides["prot_label_font"] = DEFAULT_SETTINGS["prot_label_font"]
-    global_prot_label = _to_int(_get_input_value(input, "settings_prot_label_size"), DEFAULT_SETTINGS["prot_label_size"])
-    overrides["prot_label_size"] = global_prot_label
+    overrides["prot_label_size"] = DEFAULT_SETTINGS["prot_label_size"]
     overrides["ptm_label_font"] = DEFAULT_SETTINGS["ptm_label_font"]
     overrides["ptm_label_color"] = DEFAULT_SETTINGS["ptm_label_color"]
     overrides["ptm_label_size"] = DEFAULT_SETTINGS["ptm_label_size"]
     overrides["ptm_circle_radius"] = DEFAULT_SETTINGS["ptm_circle_radius"]
     overrides["ptm_circle_spacing"] = DEFAULT_SETTINGS["ptm_circle_spacing"]
-    overrides["prot_outline_width"] = _to_float(
-        _get_input_value(input, "settings_prot_outline_width"), DEFAULT_SETTINGS.get("prot_outline_width", 1)
+    overrides["prot_outline_width"] = DEFAULT_SETTINGS.get("prot_outline_width", 1)
+    overrides["ptm_outline_width"] = DEFAULT_SETTINGS.get("ptm_outline_width", 1)
+    overrides["use_black_protein_outlines"] = _to_bool(
+        _get_input_value(input, "settings_use_black_protein_outlines"),
+        DEFAULT_SETTINGS.get("use_black_protein_outlines", False),
     )
-    overrides["ptm_outline_width"] = _to_float(
-        _get_input_value(input, "settings_ptm_outline_width"), DEFAULT_SETTINGS.get("ptm_outline_width", 1)
-    )
-    current_mode = str(_get_input_value(input, "input_mode") or "user").strip().lower()
-    overrides["use_black_protein_outlines"] = (
-        True
-        if current_mode == "demo"
-        else _to_bool(
-            _get_input_value(input, "settings_use_black_protein_outlines"),
-            DEFAULT_SETTINGS.get("use_black_protein_outlines", False),
-        )
-    )
+    if not overrides["outline_use_node_gradient"]:
+        overrides["use_black_protein_outlines"] = False
     overrides["protein_tooltip_columns"] = list(DEFAULT_SETTINGS["protein_tooltip_columns"])
     overrides["include_psp_tooltips"] = bool(_get_input_value(input, "settings_include_psp_tooltips"))
     overrides["species"] = species_label
@@ -1925,10 +2047,6 @@ def _resolve_outline_columns(main_columns: Sequence[str], headers: Sequence[str]
     return [outline_map.get(_normalize_fc_suffix(col)) for col in main_columns or []]
 
 
-def _has_outline_columns(headers: Sequence[str]) -> bool:
-    return any(str(header or "").strip().lower().startswith("o:") for header in list(headers or []))
-
-
 CUSTOM_STYLES = ui.tags.style(
     """
     .pathway-search-wrapper { position: relative; margin-bottom: 0.25rem; }
@@ -1957,9 +2075,12 @@ CUSTOM_STYLES = ui.tags.style(
     .gradient-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
     .gradient-table thead th { background: #f8fafc; color: #334155; font-size: 12px; font-weight: 700; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; }
     .gradient-table tbody td { padding: 8px 10px; border-bottom: 1px solid #eef2f7; vertical-align: middle; }
+    .gradient-table thead th:last-child, .gradient-table tbody td:last-child { width: 42px; padding-left: 4px; padding-right: 4px; text-align: center; }
     .gradient-table tbody tr:last-child td { border-bottom: none; }
     .gradient-table .mk-grad-value { width: 100%; height: 34px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0 8px; font-size: 13px; }
     .gradient-table .mk-grad-color { width: 100%; height: 34px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0; background: transparent; }
+    .mk-grad-remove { width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: #64748b; font-size: 19px; line-height: 1; cursor: pointer; }
+    .mk-grad-remove:hover { background: #fee2e2; color: #b91c1c; }
     .mk-export-spinner { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #1f2937; }
     .mk-export-spinner::before { content: ""; width: 14px; height: 14px; border: 2px solid #cbd5e1;
         border-top-color: #1f2937; border-radius: 50%; animation: mk-spin 0.8s linear infinite; }
@@ -2010,15 +2131,30 @@ CUSTOM_STYLES = ui.tags.style(
     .ks-filter-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
     .ks-filter-row > * { flex: 1; min-width: 140px; }
     .ks-filter-disabled { opacity: 0.45; pointer-events: none; }
-    .pathway-table { width: 100%; table-layout: fixed; }
+    .pathway-catalogue-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
+    .pathway-catalogue-title { font-weight: 750; }
+    .pathway-catalogue-context { color: #52647a; font-size: 0.9em; font-weight: 400; }
+    .pathway-catalogue-context .shiny-html-output { display: inline; }
+    .pathway-table-scroll { max-width: 100%; overflow-x: auto; }
+    .pathway-table {
+        --pathway-source-width: 110px;
+        --pathway-name-width: 280px;
+        --pathway-nes-width: 120px;
+        width: calc(var(--pathway-source-width) + var(--pathway-name-width) + var(--pathway-nes-width) * var(--pathway-nes-columns));
+        table-layout: fixed;
+        margin-bottom: 0;
+    }
+    .pathway-table th, .pathway-table td { padding: 6px 8px; line-height: 1.25; vertical-align: middle; }
+    .pathway-table tbody tr.table-active > td {
+        --bs-table-bg-state: #dbeafe; --bs-table-active-bg: #dbeafe; background-color: #dbeafe;
+    }
+    .pathway-table th { white-space: nowrap; }
     .pathway-table th:nth-child(1),
-    .pathway-table td:nth-child(1) { width: 110px; }
+    .pathway-table td:nth-child(1) { width: var(--pathway-source-width); }
     .pathway-table th:nth-child(2),
-    .pathway-table td:nth-child(2) { width: 280px; }
-    .pathway-table th:nth-child(3),
-    .pathway-table td:nth-child(3),
-    .pathway-table th:nth-child(4),
-    .pathway-table td:nth-child(4) { width: 120px; }
+    .pathway-table td:nth-child(2) { width: var(--pathway-name-width); }
+    .pathway-table th:nth-child(n+3),
+    .pathway-table td:nth-child(n+3) { width: var(--pathway-nes-width); white-space: nowrap; }
     .pathway-table td:nth-child(2) > div {
         display: block;
         white-space: nowrap;
@@ -2038,9 +2174,9 @@ CUSTOM_STYLES = ui.tags.style(
     .input-page-stack { display: flex; flex-direction: column; row-gap: 16px; width: 100%; }
     .input-page-row { width: 100%; }
     .mk-input-busy-overlay { position: fixed; inset: 0; z-index: 2200; display: none; align-items: center; justify-content: center;
-        background: rgba(11, 31, 51, 0.28); backdrop-filter: blur(2px); }
+        background: transparent; opacity: 1; pointer-events: auto; }
     .mk-input-busy-overlay.is-visible { display: flex; }
-    .mk-input-busy-card { min-width: 280px; max-width: 360px; padding: 22px 24px; border-radius: 18px; background: rgba(255,255,255,0.98);
+    .mk-input-busy-card { min-width: 280px; max-width: 360px; padding: 22px 24px; border-radius: 18px; background: #ffffff; opacity: 1;
         border: 1px solid #dbe2ea; box-shadow: 0 28px 60px rgba(15, 23, 42, 0.20); display: flex; align-items: center; gap: 14px; }
     .mk-input-busy-spinner { width: 28px; height: 28px; border: 3px solid #dbe5f0; border-top-color: #2563eb; border-radius: 50%;
         animation: mk-spin 0.8s linear infinite; flex: 0 0 auto; }
@@ -2138,6 +2274,8 @@ CUSTOM_STYLES = ui.tags.style(
     .mk-floating-help-tooltip { display: none; position: fixed; left: 0; top: 0;
         min-width: 310px; max-width: 360px; padding: 10px 12px; border-radius: 12px; background: rgba(15, 23, 42, 0.96);
         color: #ffffff; font-size: 12px; line-height: 1.45; box-shadow: 0 18px 38px rgba(15, 23, 42, 0.28); z-index: 1200; }
+    .mk-floating-help-tooltip, .mk-floating-help-tooltip * { color: #ffffff !important; }
+    .mk-floating-help-tooltip code { background: rgba(255, 255, 255, 0.12); border-radius: 3px; padding: 1px 3px; }
     .mk-floating-help-tooltip::before { content: ""; position: absolute; left: -6px; top: 50%; width: 12px; height: 12px;
         background: rgba(15, 23, 42, 0.96); transform: translateY(-50%) rotate(45deg); }
     .web-load-ready { background-color: #16a34a !important; border-color: #16a34a !important; color: #ffffff !important; }
@@ -2149,7 +2287,7 @@ CUSTOM_STYLES = ui.tags.style(
     .viewer-fullscreen-btn { position: absolute; top: 10px; right: 10px; z-index: 45; }
     .viewer-fullscreen-btn:hover, .viewer-fullscreen-btn:focus, .viewer-overlay-btn:hover, .viewer-overlay-btn:focus {
         background: rgba(75, 85, 99, 0.82); border-color: rgba(75, 85, 99, 0.95); color: #ffffff; }
-    .viewer-overlay-panel { position: absolute; top: 52px; right: 10px; z-index: 15; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+    .viewer-overlay-panel { position: absolute; top: 52px; right: 10px; z-index: 50; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
     .viewer-overlay-settings { min-width: 92px; padding: 6px 12px; font-size: 12px !important; line-height: 1.2; letter-spacing: 0; }
     .viewer-overlay-panel.is-open .viewer-overlay-settings { background: rgba(75, 85, 99, 0.82); border-color: rgba(75, 85, 99, 0.95); color: #ffffff; }
     .viewer-overlay-controls { display: none; flex-direction: column; gap: 8px; align-items: flex-end; }
@@ -2173,6 +2311,63 @@ CUSTOM_STYLES = ui.tags.style(
         border-left: 1px solid #e2e8f0; }
     .viewer-create-section.is-disabled { opacity: 0.5; }
     .viewer-create-section-label { display: block; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; margin-bottom: 2px; }
+    .viewer-create-more-section { min-width: 54px; }
+    .viewer-create-more-button { font-size: 23px; font-weight: 800; line-height: 1; }
+    .viewer-more-popup { display: none; position: fixed; top: 80px; bottom: 12px; left: 12px;
+        width: 33.333vw; min-width: 0; box-sizing: border-box; z-index: 1100; pointer-events: auto;
+        background: rgba(255,255,255,0.97); border: 1px solid #cbd5e1; border-radius: 16px;
+        box-shadow: 0 18px 48px rgba(15,23,42,0.22); }
+    .viewer-more-popup.is-open { display: block; }
+    .viewer-more-popup { padding: 14px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; scrollbar-width: auto; scrollbar-color: #94a3b8 transparent; }
+    .viewer-more-popup::-webkit-scrollbar { width: 12px; }
+    .viewer-more-popup::-webkit-scrollbar-track { background: transparent; }
+    .viewer-more-popup::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background: #94a3b8; background-clip: content-box; }
+    .viewer-more-popup::-webkit-scrollbar-thumb:hover { background: #64748b; background-clip: content-box; }
+    .mk-appearance-preview-card { margin: 0 30px 14px 0; padding: 10px; border: 1px solid #dce5f0; border-radius: 14px; background: linear-gradient(145deg,#fbfdff,#f2f7fc); box-shadow: 0 3px 10px rgba(15,23,42,.05); }
+    .mk-appearance-preview-card > strong { display: block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 7px; color: #64748b; }
+    .mk-appearance-preview-frame { display: block; width: 100%; height: 128px; border: 0; background: #f8fafc; pointer-events: none; }
+    .mk-appearance-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; margin: 0 0 12px; padding: 4px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f1f5f9; }
+    .mk-appearance-tab { min-height: 34px; border: 1px solid transparent; border-radius: 9px; padding: 6px 5px; background: transparent; color: #64748b; font-size: 10px; line-height: 1.15; font-weight: 700; cursor: pointer; transition: background .15s,border-color .15s,color .15s,box-shadow .15s; }
+    .mk-appearance-tab:hover { color: #1e293b; background: rgba(255,255,255,.7); }
+    .mk-appearance-tab.is-active { background: #fff; border-color: #dbeafe; color: #1d4ed8; box-shadow: 0 1px 4px rgba(15,23,42,.1); }
+    .mk-appearance-panel { display: none; grid-template-columns: minmax(0,1fr); gap: 7px; }
+    .mk-appearance-panel.is-active { display: grid; }
+    .mk-appearance-control { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px 10px; padding: 9px 10px; border: 1px solid #e2e8f0; border-radius: 11px; background: #fff; transition: border-color .15s,box-shadow .15s; }
+    .mk-appearance-control:focus-within { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(59,130,246,.1); }
+    .mk-appearance-control label { font-size: 11px; font-weight: 700; color: #334155; }
+    .mk-appearance-field-label { grid-column: 1; }
+    .mk-appearance-control input[type="range"] { width: 100%; grid-column: 1 / -1; accent-color: #2563eb; }
+    .mk-appearance-control input[type="color"] { width: 36px; height: 28px; padding: 2px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+    .mk-appearance-font-select { grid-column: 1 / -1; width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 8px; color: #334155; background: #fff; font-size: 11px; }
+    .mk-appearance-value { grid-column: 2; grid-row: 1; justify-self: end; min-width: 34px; text-align: right; padding: 2px 6px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 10px; font-variant-numeric: tabular-nums; }
+    .mk-appearance-help { grid-column: 1 / -1; margin: -2px 0 0; color: #64748b; font-size: 10px; line-height: 1.35; }
+    .mk-handle-distance-details { border: 1px solid #dbe4ef; border-radius: 11px; background: #f8fafc; overflow: visible; }
+    .mk-handle-distance-details > summary { display: flex; align-items: center; gap: 7px; padding: 10px 11px; color: #334155; font-size: 11px; font-weight: 700; cursor: pointer; list-style: none; }
+    .mk-handle-distance-details > summary::-webkit-details-marker { display: none; }
+    .mk-handle-distance-details > summary::before { content: '›'; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 5px; background: #e2e8f0; color: #475569; font-size: 17px; line-height: 1; transition: transform .15s; }
+    .mk-handle-distance-details[open] > summary::before { transform: rotate(90deg); }
+    .mk-handle-info { position: relative; display: inline-flex; align-items: center; margin-left: auto; }
+    .mk-handle-info-trigger { display: inline-grid; place-items: center; width: 19px; height: 19px; padding: 0; border: 1px solid #7c93aa; border-radius: 50%; background: #fff; color: #315779; font: 700 12px/1 Arial,sans-serif; cursor: help; }
+    .mk-handle-info-trigger:focus-visible { outline: 2px solid #1d6bac; outline-offset: 2px; }
+    .mk-handle-info-popover { display: none; position: absolute; top: calc(100% + 7px); right: -4px; z-index: 1200; width: min(350px, calc(100vw - 56px)); padding: 10px; border: 1px solid #cbd5e1; border-radius: 11px; background: #fff; box-shadow: 0 10px 28px rgba(15,23,42,.22); color: #334155; white-space: normal; cursor: default; }
+    .mk-handle-info:hover .mk-handle-info-popover, .mk-handle-info:focus-within .mk-handle-info-popover { display: block; }
+    .mk-handle-info-popover p { margin: 0 0 8px; font-size: 11px; line-height: 1.4; }
+    .mk-handle-info-popover img { display: block; width: 100%; height: auto; border-radius: 6px; }
+    .mk-handle-distance-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; padding: 0 8px 8px; }
+    .mk-handle-distance-grid .mk-appearance-control { padding: 7px; gap: 4px 6px; }
+    .mk-handle-distance-grid .mk-appearance-control label { font-size: 10px; }
+    .mk-appearance-reset-tab, .mk-appearance-reset-all { border: 1px solid #d5dee9; border-radius: 9px; padding: 7px 10px; background: #fff; color: #475569; font-size: 11px; font-weight: 650; cursor: pointer; transition: border-color .15s,background .15s; }
+    .mk-appearance-reset-tab:hover, .mk-appearance-reset-all:hover { border-color: #93c5fd; background: #f8fbff; }
+    .mk-appearance-reset-tab { justify-self: start; }
+    .mk-appearance-file-actions { display: flex; gap: 8px; margin-top: 12px; }
+    .mk-appearance-file-actions .mk-appearance-reset-all { flex: 1; }
+    .mk-appearance-actions { position: sticky; bottom: -14px; display: flex; align-items: center; gap: 8px; margin: 12px -14px -14px; padding: 10px 14px; border-top: 1px solid #e2e8f0; background: rgba(255,255,255,.97); }
+    .mk-appearance-status { flex: 1; color: #64748b; font-size: 11px; }
+    .mk-appearance-apply { border: 1px solid #1d4ed8; border-radius: 9px; padding: 8px 12px; background: linear-gradient(135deg,#2563eb,#1d4ed8); color: #fff; font-size: 12px; font-weight: 750; cursor: pointer; box-shadow: 0 2px 5px rgba(37,99,235,.2); }
+    .mk-appearance-apply:hover, .mk-appearance-apply:focus { background: #1e40af; }
+    .viewer-more-close { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; pointer-events: auto;
+        border: 0; border-radius: 9px; background: #dc2626; color: #fff; font-size: 23px; font-weight: 700; line-height: 1; cursor: pointer; }
+    .viewer-more-close:hover, .viewer-more-close:focus { background: #b91c1c; }
     .viewer-create-inline { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .viewer-create-select-wrap { position: relative; display: inline-flex; align-items: center; }
     .viewer-create-select-wrap .viewer-create-select-icon { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; color: #0f172a; }
@@ -2234,6 +2429,8 @@ CUSTOM_STYLES = ui.tags.style(
     .pathway-viewer-card:fullscreen .svg-container { width: 100% !important; min-width: 100% !important; max-width: none !important; flex: 1 1 auto; min-height: 0; overflow: auto; }
     .pathway-viewer-card:fullscreen #svgCanvas { width: 100% !important; max-width: none !important; }
     .pathway-viewer-card:fullscreen .viewer-fullscreen-btn { top: 16px; right: 16px; z-index: 60; }
+    .pathway-viewer-card:fullscreen .viewer-create-more-section,
+    .pathway-viewer-card:fullscreen .viewer-more-popup { display: none !important; }
     .pathway-viewer-card:fullscreen .viewer-overlay-panel { top: 58px; right: 16px; }
     .pathway-viewer-card:fullscreen .cst-viewer-shell { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
     .pathway-viewer-card:fullscreen .cst-viewer-stage { flex: 1 1 auto; min-height: 0; height: 100% !important; }
@@ -2241,6 +2438,9 @@ CUSTOM_STYLES = ui.tags.style(
     .svg-download-row { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .svg-download-row .svg-download-label { font-weight: 700; color: #1f2937; margin-right: 4px; }
     .svg-download-row .btn { font-weight: 600; padding: 6px 12px; }
+    .mk-tooltip-pin-indicator { display: none; align-items: center; margin-left: auto; padding: 5px 9px;
+        border: 1px solid #1d4ed8; border-radius: 7px; background: #dbeafe; color: #1e3a8a;
+        font-size: 12px; font-weight: 700; }
     """
 )
 
@@ -2255,7 +2455,7 @@ NAV_LOCK_SCRIPT = ui.tags.script(
             var links = nav.querySelectorAll("a.nav-link");
             links.forEach(function(link){
                 var val = link.getAttribute("data-value");
-                if (val === "home" || val === "input") return;
+                if (val === "home" || val === "input" || val === "help") return;
                 if (locked){
                     if (!link.dataset.prevHref){
                         link.dataset.prevHref = link.getAttribute("href") || "";
@@ -2357,7 +2557,7 @@ INPUT_BUSY_SCRIPT = ui.tags.script(
         document.addEventListener("change", function(ev){
             const target = ev && ev.target;
             if (!target) return;
-            if (target.id !== "input_protein_upload" && target.id !== "input_ptm_upload" && target.id !== "input_metabolite_upload") return;
+            if (!["input_protein_upload", "input_ptm_upload", "input_ptm2_upload", "input_ptm3_upload", "input_metabolite_upload"].includes(target.id)) return;
             datasetLoadPending = !!(target.files && target.files.length);
             if (datasetLoadPending && inputTabActive()){
                 showOverlay();
@@ -2697,8 +2897,8 @@ GRADIENT_TABLE_SCRIPT = ui.tags.script(
             }
             return false;
         }
-        function collectGradientRows() {
-            const table = document.getElementById('settings_gradient_table_editor');
+        function collectGradientRows(tableId) {
+            const table = document.getElementById(tableId);
             if (!table) return [];
             const rows = [];
             const trs = table.querySelectorAll('tbody tr.mk-gradient-row');
@@ -2716,39 +2916,170 @@ GRADIENT_TABLE_SCRIPT = ui.tags.script(
             });
             return rows;
         }
-        function syncLegacyFromRows(rows) {
-            if (!Array.isArray(rows) || rows.length < 2) return;
-            const sorted = [...rows].sort((a, b) => Number(a.value) - Number(b.value));
-            const minRow = sorted[0];
-            const maxRow = sorted[sorted.length - 1];
-            setShinyInputValue('settings_max_negative', Number(minRow.value), { priority: 'event' });
-            setShinyInputValue('settings_max_positive', Number(maxRow.value), { priority: 'event' });
-            setShinyInputValue('settings_negative_color', String(minRow.color || '#000000'), { priority: 'event' });
-            setShinyInputValue('settings_positive_color', String(maxRow.color || '#000000'), { priority: 'event' });
+        function updatePreview(tableId, previewId) {
+            const preview = document.querySelector('#' + previewId + ' .gradient-preview');
+            if (!preview) return;
+            const rows = collectGradientRows(tableId).sort((a, b) => Number(a.value) - Number(b.value));
+            if (rows.length < 2) return;
+            const min = Number(rows[0].value);
+            const span = Number(rows[rows.length - 1].value) - min || 1;
+            const stops = rows.map((row) => `${row.color} ${(((Number(row.value) - min) / span) * 100).toFixed(3)}%`);
+            preview.style.background = 'linear-gradient(90deg, ' + stops.join(', ') + ')';
+            preview.replaceChildren(...rows.map((row) => {
+                const label = document.createElement('span');
+                label.textContent = String(Number(row.value));
+                return label;
+            }));
         }
-        function pushGradientRows() {
-            const rows = collectGradientRows();
-            syncLegacyFromRows(rows);
-            setShinyInputValue(
-                'settings_gradient_stops_json',
-                { rows, ts: Date.now() },
-                { priority: 'event' }
-            );
+        function pushGradientRows(tableId, previewId) {
+            updatePreview(tableId, previewId);
         }
-        window.mkGradientTableUpdate = pushGradientRows;
+        function makeGradientRow(value, color, removable) {
+            const row = document.createElement('tr');
+            row.className = 'mk-gradient-row';
+            const valueCell = document.createElement('td');
+            const valueInput = document.createElement('input');
+            valueInput.type = 'number';
+            valueInput.step = 'any';
+            valueInput.className = 'mk-grad-value';
+            valueInput.value = value == null ? '' : String(value);
+            valueInput.placeholder = 'Enter value';
+            valueCell.appendChild(valueInput);
+            const colorCell = document.createElement('td');
+            const colorInput = document.createElement('input');
+            colorInput.type = 'color';
+            colorInput.className = 'mk-grad-color';
+            colorInput.value = color || '#ffffff';
+            colorCell.appendChild(colorInput);
+            const removeCell = document.createElement('td');
+            if (removable) {
+                const removeButton = document.createElement('button');
+                removeButton.type = 'button';
+                removeButton.className = 'mk-grad-remove';
+                removeButton.setAttribute('aria-label', 'Remove gradient stop');
+                removeButton.title = 'Remove gradient stop';
+                removeButton.textContent = '×';
+                removeCell.appendChild(removeButton);
+            }
+            row.append(valueCell, colorCell, removeCell);
+            return row;
+        }
+        function applyPreset(tableId, previewId, presetName) {
+            const colors = {
+                main_default: ['#025196', '#fdb338'],
+                tan_turquoise: ['#40b0a6', '#ffbe6a'],
+                orange_purple: ['#512888', '#eb6123'],
+                green_purple: ['#58094f', '#295e11'],
+                red_blue: ['#2f67b1', '#bf2c23'],
+                pink_blue: ['#10559a', '#db4c77'],
+                yellow_pink: ['#db1048', '#f4b301'],
+                brown_blue: ['#0f65a1', '#6a4a3c'],
+            }[presetName];
+            const table = document.getElementById(tableId);
+            if (!colors || !table) return;
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return;
+            const presetRows = [[-2, colors[0]], [0, '#ffffff'], [2, colors[1]]]
+                .map(([value, color]) => makeGradientRow(value, color, true));
+            tbody.replaceChildren(...presetRows);
+            pushGradientRows(tableId, previewId);
+        }
+        window.mkGradientTableUpdate = () => pushGradientRows('settings_gradient_table_editor', 'settings_gradient_preview');
+        document.addEventListener('change', function (evt) {
+            const target = evt && evt.target;
+            if (!target || target.id !== 'settings_gradient_preset') return;
+            applyPreset('settings_gradient_table_editor', 'settings_gradient_preview', target.value);
+        });
+        document.addEventListener('click', function (evt) {
+            const addButton = evt.target && evt.target.closest && evt.target.closest('button.mk-gradient-add[data-table-id="settings_gradient_table_editor"]');
+            if (addButton) {
+                const tableId = addButton.getAttribute('data-table-id');
+                const previewId = addButton.getAttribute('data-preview-id');
+                const tbody = document.querySelector('#' + tableId + ' tbody');
+                if (!tbody) return;
+                const row = makeGradientRow(null, '#ffffff', true);
+                tbody.appendChild(row);
+                pushGradientRows(tableId, previewId);
+                row.querySelector('input.mk-grad-value')?.focus();
+                return;
+            }
+            const removeButton = evt.target && evt.target.closest && evt.target.closest('#settings_gradient_table_editor button.mk-grad-remove');
+            if (removeButton) {
+                const row = removeButton.closest('tr');
+                if (row) row.remove();
+                pushGradientRows('settings_gradient_table_editor', 'settings_gradient_preview');
+                return;
+            }
+            const button = evt.target && evt.target.closest && evt.target.closest('#settings_apply_gradient');
+            if (!button) return;
+            const rows = collectGradientRows('settings_gradient_table_editor');
+            if (rows.length < 2) return;
+            const savedRows = document.getElementById('settings_gradient_stops_json');
+            if (savedRows) {
+                savedRows.value = JSON.stringify({ rows });
+                savedRows.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            setShinyInputValue('settings_apply_gradient', { rows, ts: Date.now() }, { priority: 'event' });
+        });
         document.addEventListener('change', function (evt) {
             const target = evt && evt.target;
             if (!target || !target.closest) return;
             if (target.closest('#settings_gradient_table_editor')) {
-                pushGradientRows();
+                pushGradientRows('settings_gradient_table_editor', 'settings_gradient_preview');
             }
         });
         document.addEventListener('DOMContentLoaded', function () {
-            pushGradientRows();
+            pushGradientRows('settings_gradient_table_editor', 'settings_gradient_preview');
         });
-        setTimeout(pushGradientRows, 300);
+        setTimeout(() => pushGradientRows('settings_gradient_table_editor', 'settings_gradient_preview'), 300);
     })();
     """
+)
+
+OUTLINE_GRADIENT_TABLE_SCRIPT = ui.tags.script(
+    str(GRADIENT_TABLE_SCRIPT.children[0])
+    .replace("settings_gradient", "settings_outline_gradient")
+        .replace("settings_gradient_stops_json", "settings_outline_gradient_stops_json")
+        .replace("settings_apply_gradient", "settings_apply_outline_gradient")
+    .replace("mkGradientTableUpdate", "mkOutlineGradientTableUpdate")
+)
+
+GRADIENT_APPLY_FEEDBACK = ui.TagList(
+    ui.tags.style("""
+        .gradient-apply-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+        .gradient-apply-actions .btn { height: 38px; min-width: 0; padding: 0 12px; white-space: nowrap; }
+        .gradient-apply-success { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center;
+            margin-inline-start: auto;
+            color: #15803d; font-size: 22px; font-weight: 800; line-height: 1; opacity: 0; visibility: hidden;
+            transition: opacity 350ms ease; }
+    """),
+    ui.tags.script("""
+        (function () {
+            function registerHandler() {
+                if (!(window.Shiny && Shiny.addCustomMessageHandler)) {
+                    window.setTimeout(registerHandler, 50);
+                    return;
+                }
+                Shiny.addCustomMessageHandler('mk_gradient_apply_success', function (message) {
+                    const mark = document.getElementById(message && message.id);
+                    if (!mark) return;
+                    window.clearTimeout(mark._hideTimer);
+                    window.clearTimeout(mark._removeTimer);
+                    mark.style.visibility = 'visible';
+                    mark.setAttribute('aria-hidden', 'false');
+                    window.requestAnimationFrame(() => { mark.style.opacity = '1'; });
+                    mark._hideTimer = window.setTimeout(() => {
+                        mark.style.opacity = '0';
+                        mark._removeTimer = window.setTimeout(() => {
+                            mark.style.visibility = 'hidden';
+                            mark.setAttribute('aria-hidden', 'true');
+                        }, 400);
+                    }, 3000);
+                });
+            }
+            registerHandler();
+        })();
+    """),
 )
 
 SVG_OUTLINE_FONT_BOOTSTRAP_SCRIPT = ui.tags.script(
@@ -2760,6 +3091,45 @@ SVG_OUTLINE_FONT_BOOTSTRAP_SCRIPT = ui.tags.script(
     }};
     """
 )
+
+def _download_citation_metadata(data: Dict[str, Any]) -> ui.Tag:
+    """Keep export attribution next to the rendered pathway, scoped to its viewer."""
+    settings = data.get("general_data", {}).get("settings", {})
+    cst = data.get("_cst_payload") or {}
+    source = "cst" if data.get("_viewer_kind") == "cst_pdf" else str(settings.get("pathway_source") or "").lower()
+    pathway_id = str(cst.get("id") or settings.get("pathway_id") or "").strip()
+    title = str(cst.get("name") or settings.get("pathway_title") or "").strip()
+    url = ""
+    if source == "cst":
+        # Use the scraped source URL rather than guessing a slug from the AI filename.
+        key = re.sub(r"[^a-z0-9]", "", title.lower().removesuffix(" pathway"))
+        for path in sorted((Path(BASE_DIR) / "cache" / "CST_Pathways").glob("*.json")):
+            try:
+                entry = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            entry_key = re.sub(r"[^a-z0-9]", "", str(entry.get("pathway_name") or "").lower().removesuffix(" pathway"))
+            if key and key == entry_key:
+                url = str(entry.get("pathway_url") or "")
+                break
+        if not url:
+            url = "https://www.cellsignal.com/pathways"
+    elif source == "wikipathways" and pathway_id:
+        pathway_id = pathway_id.upper()
+        url = f"https://www.wikipathways.org/pathways/{pathway_id}.html"
+        if not title:
+            options = _load_wikipathways_catalog_from_local_index(settings.get("species"), settings.get("species_code"))
+            title = next((row["name"] for row in options if row["id"].upper() == pathway_id), "")
+    elif source == "kegg" and pathway_id:
+        url = f"https://www.kegg.jp/pathway/{pathway_id}"
+        if not title:
+            options = _get_kegg_pathway_options_for_species(str(settings.get("species_code") or pathway_id[:-5]))
+            title = next((row["name"] for row in options if pathway_id.endswith(str(row.get("digits") or "-----"))), "")
+    return ui.tags.span({
+        "hidden": True,
+        "data-mk-citation": json.dumps({"source": source, "id": pathway_id, "title": title, "url": url}),
+    })
+
 
 SVG_DOWNLOAD_SCRIPT = ui.tags.script(
     """
@@ -2783,7 +3153,10 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             var panel = document.createElement("div");
             panel.style.cssText = [
                 "position:relative",
-                "width:min(680px,calc(100vw - 24px))",
+                "width:min(760px,calc(100vw - 32px))",
+                "max-height:calc(100dvh - 32px)",
+                "overflow-y:auto",
+                "box-sizing:border-box",
                 "background:linear-gradient(180deg,#ffffff 0%,#f8fbff 100%)",
                 "border:1px solid #cbd5e1",
                 "border-radius:16px",
@@ -2792,6 +3165,9 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 "font-family:Segoe UI,Tahoma,sans-serif",
                 "color:#0f172a"
             ].join(";");
+            panel.setAttribute("role", "dialog");
+            panel.setAttribute("aria-modal", "true");
+            panel.setAttribute("aria-labelledby", "mk-citation-popup-title");
             var closeBtn = document.createElement("button");
             closeBtn.type = "button";
             closeBtn.setAttribute("aria-label", "Close citation popup");
@@ -2815,12 +3191,14 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 overlay.setAttribute("aria-hidden", "true");
             });
             var heading = document.createElement("div");
-            heading.textContent = "Please Cite MapKinase";
+            heading.id = "mk-citation-popup-title";
+            heading.textContent = "Citations & pathway permissions";
             heading.style.cssText = "font-size:22px;font-weight:800;margin:0 34px 8px 0;color:#0b1f33;";
             var sub = document.createElement("div");
-            sub.textContent = "Your file download is in progress. Please include this citation in manuscripts and presentations.";
+            sub.textContent = "Please cite the pathway source and Map-Kinase when using this export in a manuscript or presentation.";
             sub.style.cssText = "font-size:14px;line-height:1.45;margin:0 0 12px 0;color:#334155;";
             var citationWrap = document.createElement("div");
+            citationWrap.id = "mk-citation-popup-content";
             citationWrap.style.cssText = [
                 "background:#f1f5f9",
                 "border:1px solid #dbeafe",
@@ -2828,14 +3206,6 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 "border-radius:12px",
                 "padding:12px 13px"
             ].join(";");
-            var citationTitle = document.createElement("div");
-            citationTitle.textContent = "bioRxiv";
-            citationTitle.style.cssText = "font-size:12px;font-weight:700;letter-spacing:0.02em;text-transform:uppercase;color:#1d4ed8;margin:0 0 6px 0;";
-            var citationText = document.createElement("div");
-            citationText.textContent = "(placeholder)";
-            citationText.style.cssText = "font-size:14px;line-height:1.5;color:#0f172a;word-break:break-word;";
-            citationWrap.appendChild(citationTitle);
-            citationWrap.appendChild(citationText);
             panel.appendChild(closeBtn);
             panel.appendChild(heading);
             panel.appendChild(sub);
@@ -2856,10 +3226,71 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             document.body.appendChild(overlay);
             return overlay;
         }
-        function showCitationPopup(){
+        function showCitationPopup(btn){
             var overlay = ensureCitationPopup();
+            var card = btn.closest(".pathway-viewer-card");
+            var metadata = card && card.querySelector("[data-mk-citation]");
+            var info = {};
+            try { info = JSON.parse(metadata.getAttribute("data-mk-citation")); } catch (_err) {}
+            var content = overlay.querySelector("#mk-citation-popup-content");
+            content.replaceChildren();
+            content.style.cssText = "display:grid;gap:16px;font-size:14px;line-height:1.6;overflow-wrap:anywhere;";
+            function section(title){
+                var el = document.createElement("section");
+                el.style.cssText = "background:#f8fafc;border:1px solid #dbeafe;border-left:4px solid #2563eb;border-radius:12px;padding:14px 16px;";
+                var heading = document.createElement("h3");
+                heading.textContent = title;
+                heading.style.cssText = "font-size:17px;font-weight:700;color:#1d4ed8;margin:0 0 10px;";
+                el.appendChild(heading);
+                content.appendChild(el);
+                return el;
+            }
+            function line(parent, label, text){
+                var p = document.createElement("p");
+                p.style.cssText = "margin:8px 0;";
+                if (label){
+                    var strong = document.createElement("strong");
+                    strong.textContent = label;
+                    p.appendChild(strong);
+                    p.appendChild(document.createElement("br"));
+                }
+                if (text) p.appendChild(document.createTextNode(text));
+                parent.appendChild(p);
+                return p;
+            }
+            function link(parent, text, url){
+                if (!String(url || "").startsWith("https://")) return;
+                var a = document.createElement("a");
+                a.textContent = text;
+                a.href = url;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                a.style.color = "#1d4ed8";
+                parent.appendChild(a);
+            }
+            var source;
+            if (info.source === "wikipathways"){
+                source = section("WikiPathways");
+                var db = line(source, "Database citation", "Agrawal, A.; Balcı, H.; Hanspers, K.; Coort, S. L.; Martens, M.; Slenter, D. N.; Ehrhart, F.; Digles, D.; Waagmeester, A.; Wassink, I.; Abbassi-Daloii, T.; Lopes, E. N.; Iyer, A.; Millán Acosta, J.; Willighagen, L. G.; Nishida, K.; Riutta, A.; Basaric, H.; Evelo, C. T.; Willighagen, E. L.; Kutmon, M.; Pico, A. R. WikiPathways 2024: Next Generation Pathway Database. Nucleic Acids Res. 2024, 52 (D1), D679–D689. ");
+                link(db, "https://doi.org/10.1093/nar/gkad960", "https://doi.org/10.1093/nar/gkad960");
+                var pathway = line(source, "Pathway-specific citation", (info.title || info.id) + " · " + info.id + " · ");
+                link(pathway, info.url, info.url);
+                var recommendation = line(source, "", "WikiPathways recommends citing the individual pathway permalink as well as its database paper. ");
+                link(recommendation, "sandbox.wikipathways.org", "https://sandbox.wikipathways.org");
+            } else if (info.source === "kegg"){
+                source = section("KEGG");
+                link(line(source, "Permission information", ""), "https://www.kegg.jp/feedback/copyright.html", "https://www.kegg.jp/feedback/copyright.html");
+            } else if (info.source === "cst"){
+                source = section("CST");
+                var pathway = line(source, "Pathway source", "Cell Signaling Technology, " + info.title + " · ");
+                link(pathway, info.url, info.url);
+                link(line(source, "Permission Information", ""), "https://www.cellsignal.com/pathways/science-pathways-permission", "https://www.cellsignal.com/pathways/science-pathways-permission");
+            }
+            line(section("Map-Kinase"), "Citation", "[Map-Kinase citation]");
+            (document.fullscreenElement || document.body).appendChild(overlay);
             overlay.style.display = "flex";
             overlay.setAttribute("aria-hidden", "false");
+            overlay.querySelector("button").focus();
         }
         function downloadHref(href, filename){
             var link = document.createElement("a");
@@ -3010,10 +3441,92 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             var height = (vb && vb.height) ? vb.height : (rect.height || 900);
             clone.setAttribute("width", width);
             clone.setAttribute("height", height);
+            appendPinnedTooltipToSvg(svg, clone, width, height);
             var serializer = new XMLSerializer();
             var text = serializer.serializeToString(clone);
             return { text: text, width: width, height: height };
         }
+        function appendPinnedTooltipToSvg(sourceSvg, exportSvg, width, height, overlayContainer){
+            var container = overlayContainer || sourceSvg.closest(".svg-container");
+            if (!container) return;
+            Array.prototype.slice.call(container.querySelectorAll(".mk-pinned-tooltip")).forEach(function(pinned){
+            var rawText = String(pinned.innerText || pinned.textContent || "").replace(/\\r/g, "").trim();
+            if (!rawText) return;
+            var svgRect = sourceSvg.getBoundingClientRect();
+            var tipRect = pinned.getBoundingClientRect();
+            var viewBox = sourceSvg.viewBox && sourceSvg.viewBox.baseVal;
+            var viewX = viewBox ? viewBox.x : 0;
+            var viewY = viewBox ? viewBox.y : 0;
+            var viewW = viewBox && viewBox.width ? viewBox.width : width;
+            var viewH = viewBox && viewBox.height ? viewBox.height : height;
+            var scaleX = viewW / Math.max(svgRect.width, 1);
+            var scaleY = viewH / Math.max(svgRect.height, 1);
+            var fontSize = Math.max(8, 12 * scaleX);
+            var pad = Math.max(6, 10 * scaleX);
+            var cardWidth = Math.min(Math.max(120 * scaleX, tipRect.width * scaleX), viewW - (16 * scaleX));
+            var charsPerLine = Math.max(12, Math.floor((cardWidth - 2 * pad) / (fontSize * 0.55)));
+            var lines = [];
+            rawText.split(/\\n+/).forEach(function(paragraph){
+                var words = paragraph.trim().split(/\\s+/).filter(Boolean);
+                var line = "";
+                words.forEach(function(word){
+                    while (word.length > charsPerLine){
+                        if (line) { lines.push(line); line = ""; }
+                        lines.push(word.slice(0, charsPerLine));
+                        word = word.slice(charsPerLine);
+                    }
+                    if (line && (line.length + 1 + word.length) > charsPerLine){
+                        lines.push(line);
+                        line = word;
+                    } else {
+                        line = line ? line + " " + word : word;
+                    }
+                });
+                if (line) lines.push(line);
+            });
+            if (!lines.length) return;
+            var lineHeight = fontSize * 1.32;
+            var cardHeight = lines.length * lineHeight + 2 * pad;
+            var marginX = 8 * scaleX;
+            var marginY = 8 * scaleY;
+            var availableHeight = Math.max(1, viewH - 2 * marginY);
+            if (cardHeight > availableHeight){
+                var fit = availableHeight / cardHeight;
+                fontSize *= fit;
+                pad *= fit;
+                lineHeight *= fit;
+                cardHeight = lines.length * lineHeight + 2 * pad;
+            }
+            var x = viewX + (tipRect.left - svgRect.left) * scaleX;
+            var y = viewY + (tipRect.top - svgRect.top) * scaleY;
+            x = Math.max(viewX + marginX, Math.min(x, viewX + viewW - cardWidth - marginX));
+            y = Math.max(viewY + marginY, Math.min(y, viewY + viewH - cardHeight - marginY));
+            var ns = "http://www.w3.org/2000/svg";
+            var group = document.createElementNS(ns, "g");
+            group.setAttribute("data-mk-pinned-tooltip-export", "1");
+            var background = document.createElementNS(ns, "rect");
+            background.setAttribute("x", String(x));
+            background.setAttribute("y", String(y));
+            background.setAttribute("width", String(cardWidth));
+            background.setAttribute("height", String(cardHeight));
+            background.setAttribute("rx", String(5 * scaleX));
+            background.setAttribute("fill", "#0f172a");
+            background.setAttribute("fill-opacity", "0.96");
+            group.appendChild(background);
+            lines.forEach(function(line, index){
+                var textNode = document.createElementNS(ns, "text");
+                textNode.setAttribute("x", String(x + pad));
+                textNode.setAttribute("y", String(y + pad + (index + 0.82) * lineHeight));
+                textNode.setAttribute("fill", "#ffffff");
+                textNode.setAttribute("font-family", "Arial, sans-serif");
+                textNode.setAttribute("font-size", String(fontSize));
+                textNode.textContent = line;
+                group.appendChild(textNode);
+            });
+            exportSvg.appendChild(group);
+            });
+        }
+        window.__mkAppendPinnedTooltipsToSvg = appendPinnedTooltipToSvg;
         function inlineSvgImageResources(text){
             return new Promise(function(resolve){
                 try {
@@ -3645,35 +4158,69 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 canvas.width = scaledWidth;
                 canvas.height = scaledHeight;
                 var ctx = canvas.getContext("2d");
-                ensureCanvg().then(function(canvgLib){
-                    if (!ctx || !canvgLib || !canvgLib.Canvg){
-                        throw new Error("canvg unavailable");
-                    }
-                    ctx.save();
-                    ctx.setTransform(1, 0, 0, 1, 0, 0);
-                    ctx.fillStyle = "white";
-                    ctx.fillRect(0, 0, canvas.width, canvas.height);
-                    ctx.scale(exportScale, exportScale);
-                    return canvgLib.Canvg.fromString(ctx, inlinedText, {
-                        ignoreDimensions: true,
-                        ignoreClear: true,
-                    }).render().then(function(){
-                        ctx.restore();
-                        if (format === "pdf"){
-                            ensureJsPdf().then(function(jsPDF){
-                                if (!jsPDF){ console.error("jsPDF unavailable"); return; }
-                                var orientation = width >= height ? "l" : "p";
-                                var pdf = new jsPDF({ orientation: orientation, unit: "pt", format: [width, height] });
-                                pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, width, height);
-                                pdf.save(name + ".pdf");
-                            }).catch(function(err){ console.error("PDF export failed", err); });
-                        } else {
-                            var mime = format === "jpeg" ? "image/jpeg" : "image/png";
-                            var ext = format === "jpeg" ? ".jpeg" : ".png";
-                            var data = canvas.toDataURL(mime, 1.0);
-                            downloadHref(data, name + ext);
+                if (!ctx){ console.error("SVG raster export failed: canvas unavailable"); return; }
+                var hasVectorPathwayBackground = false;
+                try {
+                    var exportDoc = new DOMParser().parseFromString(inlinedText, "image/svg+xml");
+                    var backgroundNode = exportDoc.querySelector('image[data-kegg-bg="1"]');
+                    var backgroundHref = backgroundNode && (backgroundNode.getAttribute("href") || backgroundNode.getAttribute("xlink:href") || "");
+                    hasVectorPathwayBackground = String(backgroundHref || "").toLowerCase().indexOf("data:image/svg+xml") === 0;
+                } catch (_backgroundCheckErr) {}
+                var renderWithBrowser = function(){
+                    return new Promise(function(resolve, reject){
+                        var blobUrl = URL.createObjectURL(new Blob([inlinedText], { type: "image/svg+xml" }));
+                        var image = new Image();
+                        var finished = false;
+                        var timer = window.setTimeout(function(){ finish(new Error("Browser SVG rasterization timed out")); }, 30000);
+                        function finish(err){
+                            if (finished) return;
+                            finished = true;
+                            window.clearTimeout(timer);
+                            URL.revokeObjectURL(blobUrl);
+                            if (err) reject(err); else resolve();
                         }
+                        image.onload = function(){
+                            try {
+                                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                                ctx.fillStyle = "white";
+                                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                                ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+                                finish();
+                            } catch (err){ finish(err); }
+                        };
+                        image.onerror = function(){ finish(new Error("Browser could not render exported SVG")); };
+                        image.src = blobUrl;
                     });
+                };
+                var renderWithCanvg = function(){
+                    return ensureCanvg().then(function(canvgLib){
+                        if (!canvgLib || !canvgLib.Canvg) throw new Error("canvg unavailable");
+                        ctx.save();
+                        ctx.setTransform(1, 0, 0, 1, 0, 0);
+                        ctx.fillStyle = "white";
+                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        ctx.scale(exportScale, exportScale);
+                        return canvgLib.Canvg.fromString(ctx, inlinedText, {
+                            ignoreDimensions: true,
+                            ignoreClear: true,
+                        }).render().finally(function(){ ctx.restore(); });
+                    });
+                };
+                (hasVectorPathwayBackground ? renderWithBrowser() : renderWithCanvg()).then(function(){
+                    if (format === "pdf"){
+                        ensureJsPdf().then(function(jsPDF){
+                            if (!jsPDF){ console.error("jsPDF unavailable"); return; }
+                            var orientation = width >= height ? "l" : "p";
+                            var pdf = new jsPDF({ orientation: orientation, unit: "pt", format: [width, height] });
+                            pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, width, height);
+                            pdf.save(name + ".pdf");
+                        }).catch(function(err){ console.error("PDF export failed", err); });
+                    } else {
+                        var mime = format === "jpeg" ? "image/jpeg" : "image/png";
+                        var ext = format === "jpeg" ? ".jpeg" : ".png";
+                        var data = canvas.toDataURL(mime, 1.0);
+                        downloadHref(data, name + ext);
+                    }
                 }).catch(function(err){
                     console.error("SVG raster export failed", err);
                 });
@@ -3712,7 +4259,7 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             var btn = ev.target.closest("[data-mk-download]");
             if (!btn) return;
             ev.preventDefault();
-            showCitationPopup();
+            showCitationPopup(btn);
             var format = btn.getAttribute("data-mk-download");
             var target = findExportPayload(btn);
             if (!target){
@@ -3736,9 +4283,6 @@ def _pathway_search_ui(prefix: str) -> ui.div:
     default_value = "" if prefix == "web" else DEFAULT_SETTINGS["pathway_id"]
     filter_btn_id = _prefixed_id(prefix, "pathway_filter_btn")
     filter_popup_id = _prefixed_id(prefix, "pathway_filter_popup")
-    fisher_btn_id = _prefixed_id(prefix, "run_fisher_test")
-    fisher_settings_btn_id = _prefixed_id(prefix, "fisher_settings_btn")
-    fisher_settings_popup_id = _prefixed_id(prefix, "fisher_settings_popup")
     filter_choices = {opt: opt for opt in WEB_PATHWAY_SOURCES}
     children = []
     search_input = ui.input_text(
@@ -3766,27 +4310,34 @@ def _pathway_search_ui(prefix: str) -> ui.div:
                             _icon_markup("download", "mk-inline-icon pathway-action-icon"),
                             class_="btn btn-outline-secondary btn-sm pathway-action-btn pathway-icon-btn",
                         ),
-                        ui.input_action_button(
-                            fisher_btn_id,
-                            ui.span({"class": "pathway-run-label"}, "Fisher's Exact Test"),
-                            class_="btn btn-primary btn-sm pathway-action-btn pathway-run-btn",
-                        ),
-                        ui.tags.button(
-                            _icon_markup("settings", "mk-inline-icon pathway-action-icon"),
-                            {
-                                "id": fisher_settings_btn_id,
-                                "type": "button",
-                                "class": "btn btn-outline-secondary btn-sm pathway-action-btn pathway-icon-btn fisher-settings-trigger",
-                                "title": "Fisher exact test settings",
-                                "aria-label": "Fisher exact test settings",
-                            },
+                        ui.tags.span("ssGSEA3.0", class_="pathway-method-label"),
+                        ui.tags.span(
+                            {"class": "mk-inline-help-wrap pathway-info-wrap"},
+                            ui.tags.span(
+                                {
+                                    "class": "mk-inline-help pathway-info-bubble",
+                                    "aria-label": "ssGSEA3.0 scoring information",
+                                    "tabindex": "0",
+                                    "data-help-tooltip-html": (
+                                        "For each comparison, ssGSEA3.0 checks whether a pathway's measurements "
+                                        "cluster near the high or low end of the ranked fold changes.<br><br>"
+                                        "<strong>Protein</strong> scoring uses the largest absolute fold change per gene. "
+                                        "<strong>PTM</strong> scoring analyzes each PTM dataset separately and keeps distinct "
+                                        "site measurements that map to the same gene.<br><br>"
+                                        "Use the absolute normalized enrichment score (NES) only to rank pathways "
+                                        "for follow-up within each dataset and comparison. Statistical significance "
+                                        "and pathway activity require separate evidence."
+                                    ),
+                                },
+                                "i",
+                            ),
                         ),
                     ),
                 ),
                 ui.div(
                     {"id": _prefixed_id(prefix, "fisher_run_progress"), "class": "fisher-run-progress"},
                     ui.div({"class": "fisher-run-progress-bar"}),
-                    ui.div({"class": "fisher-run-progress-text"}, "Running Fisher's Exact Test..."),
+                    ui.div({"class": "fisher-run-progress-text"}, "Calculating ssGSEA3.0 enrichment"),
                 ),
                 ui.output_ui(_prefixed_id(prefix, "fisher_run_state")),
                 ui.div(
@@ -3798,45 +4349,6 @@ def _pathway_search_ui(prefix: str) -> ui.div:
                             choices=filter_choices,
                             selected=list(filter_choices.keys()),
                             inline=False,
-                        ),
-                    ),
-                ),
-                ui.div(
-                    {"id": fisher_settings_popup_id, "class": "ks-filter-popup fisher-settings-popup"},
-                    ui.div({"class": "fisher-settings-title"}, "Fisher's Exact Test Settings"),
-                    ui.div(
-                        {"class": "fisher-settings-copy"},
-                        "Choose which direction of significance to test and set the fold-change cutoffs used for proteins and PTMs.",
-                    ),
-                    ui.div(
-                        {"class": "ks-filter-row"},
-                        ui.input_radio_buttons(
-                            _prefixed_id(prefix, "fisher_sig_mode"),
-                            "Significance Mode",
-                            choices={
-                                "both": "Positive + Negative",
-                                "positive": "Positive only",
-                                "negative": "Negative only",
-                            },
-                            selected="both",
-                            inline=False,
-                        ),
-                    ),
-                    ui.div(
-                        {"class": "fisher-settings-thresholds"},
-                        ui.input_numeric(
-                            _prefixed_id(prefix, "fisher_sig_pos"),
-                            "Positive cutoff",
-                            value=1.5,
-                            step=0.1,
-                            width="140px",
-                        ),
-                        ui.input_numeric(
-                            _prefixed_id(prefix, "fisher_sig_neg"),
-                            "Negative cutoff",
-                            value=-1.5,
-                            step=0.1,
-                            width="140px",
                         ),
                     ),
                 ),
@@ -3859,12 +4371,9 @@ def _pathway_search_ui(prefix: str) -> ui.div:
                         font-weight: 600;
                     }
                     .pathway-icon-btn { width: 38px; min-width: 38px; padding: 0; }
-                    .pathway-run-btn { min-width: 92px; padding: 0 12px; white-space: nowrap; }
-                    .pathway-run-btn .btn { white-space: nowrap; }
-                    .pathway-run-btn .shiny-bound-input,
-                    .pathway-run-btn span,
-                    .pathway-run-btn svg { vertical-align: middle; }
-                    .pathway-run-label { white-space: nowrap; line-height: 1; display:inline-block; }
+                    .pathway-method-label { color:#334155; font-size:0.9rem; font-weight:500; white-space:nowrap; }
+                    .pathway-info-wrap { margin-left:0; }
+                    .pathway-info-bubble { width:18px; height:18px; font-size:12px; }
                     .pathway-action-icon { width: 17px; height: 17px; display:block; }
                     .fisher-run-progress {
                         display: none;
@@ -3901,27 +4410,6 @@ def _pathway_search_ui(prefix: str) -> ui.div:
                         0% { transform: translateX(-120%); }
                         100% { transform: translateX(260%); }
                     }
-                    .fisher-settings-popup {
-                        min-width: 320px;
-                        max-width: 420px;
-                        padding: 14px 16px 12px;
-                        border-radius: 14px;
-                        box-shadow: 0 16px 34px rgba(15, 23, 42, 0.16);
-                    }
-                    .fisher-settings-title { font-size: 0.96rem; font-weight: 700; color: #111827; margin-bottom: 4px; }
-                    .fisher-settings-copy { font-size: 0.84rem; color: #4b5563; line-height: 1.4; margin-bottom: 12px; }
-                    .fisher-settings-popup .shiny-input-radiogroup > label { font-weight: 700; color: #1f2937; margin-bottom: 8px; }
-                    .fisher-settings-popup .radio { margin-bottom: 6px; }
-                    .fisher-settings-popup .radio label { color: #374151; font-size: 0.9rem; }
-                    .fisher-settings-thresholds {
-                        display:flex;
-                        gap: 12px;
-                        align-items:flex-end;
-                        flex-wrap:wrap;
-                        margin-top: 10px;
-                        padding-top: 10px;
-                        border-top: 1px solid #e5e7eb;
-                    }
                     """
                 ),
                 ui.tags.script(
@@ -3929,34 +4417,14 @@ def _pathway_search_ui(prefix: str) -> ui.div:
                     (function(){{
                         const btn = document.getElementById('{filter_btn_id}');
                         const popup = document.getElementById('{filter_popup_id}');
-                        const runBtn = document.getElementById('{fisher_btn_id}');
                         const runProgress = document.getElementById('{_prefixed_id(prefix, "fisher_run_progress")}');
-                        const fisherBtn = document.getElementById('{fisher_settings_btn_id}');
-                        const fisherPopup = document.getElementById('{fisher_settings_popup_id}');
                         if (!btn || !popup) return;
-                        if (runBtn && runProgress && !runBtn.dataset.bound) {{
-                            runBtn.addEventListener('click', () => {{
-                                runBtn.disabled = true;
-                                runProgress.classList.add('active');
-                            }});
-                            runBtn.dataset.bound = '1';
-                        }}
                         btn.addEventListener('click', () => {{
                             popup.classList.toggle('active');
-                            if (fisherPopup) fisherPopup.classList.remove('active');
                         }});
-                        if (fisherBtn && fisherPopup) {{
-                            fisherBtn.addEventListener('click', () => {{
-                                fisherPopup.classList.toggle('active');
-                                popup.classList.remove('active');
-                            }});
-                        }}
                         document.addEventListener('click', (ev) => {{
                             if (!popup.contains(ev.target) && ev.target !== btn && !btn.contains(ev.target)) {{
                                 popup.classList.remove('active');
-                            }}
-                            if (fisherPopup && !fisherPopup.contains(ev.target) && ev.target !== fisherBtn && !(fisherBtn && fisherBtn.contains(ev.target))) {{
-                                fisherPopup.classList.remove('active');
                             }}
                         }}, true);
                     }})();
@@ -4005,7 +4473,13 @@ def _simple_pathway_search_ui(prefix: str) -> ui.div:
 
 def _web_pathway_table_card(prefix: str) -> ui.card:
     return ui.card(
-        ui.card_header("Pathway Catalogue"),
+        ui.card_header(
+            ui.div(
+                ui.tags.span("Pathway Catalogue", class_="pathway-catalogue-title"),
+                ui.div(ui.output_ui(_prefixed_id(prefix, "pathway_catalogue_context")), class_="pathway-catalogue-context"),
+                class_="pathway-catalogue-header",
+            ),
+        ),
         _pathway_search_ui(prefix),
         ui.div(
             {"style": "margin-bottom:6px; color:#4b5563; font-size:0.9rem;"},
@@ -4052,11 +4526,37 @@ def _add_objects_panel(prefix: str) -> ui.card:
                 {"style": "display:flex; gap:10px; align-items:center;"},
                 ui.input_action_button(_prefixed_id(prefix, "spawn_protboxes"), "Add Protboxes", width="100%"),
             ),
+            ui.div(
+                {"class": "mk-input-title-with-help"},
+                ui.tags.label({"for": _prefixed_id(prefix, "spawn_protboxes_ids")}, "UniProt IDs"),
+                ui.tags.span(
+                    {"class": "mk-inline-help-wrap"},
+                    ui.tags.span(
+                        {
+                            "class": "mk-inline-help",
+                            "aria-label": "UniProt ID and PTM site input help",
+                            "tabindex": "0",
+                            "data-help-tooltip-html": (
+                                "Enter UniProt ID(s), separated by commas or new lines. To spawn only selected PTM sites, "
+                                "append an underscore and the site number(s), separated by semicolons. For example, "
+                                "<code>P35579_1369;1370</code>.<br/><br/>"
+                                "For alternative UniProt IDs, separate the IDs with semicolons, optionally followed by "
+                                "an underscore and the requested site(s), for example <code>A0A0R4J2E8;P43243</code> "
+                                "or <code>A0A0R4J2E8;P43243_132</code>. Only PTMs found for those protein ID(s) "
+                                "and site(s) will spawn; unmatched sites are ignored. If multiple PTM datasets contain the "
+                                "same requested site, all matching PTMs spawn. Without a site suffix, the usual Max PTMs "
+                                "setting controls automatic spawning."
+                            ),
+                        },
+                        "i",
+                    ),
+                ),
+            ),
             ui.input_text_area(
                 _prefixed_id(prefix, "spawn_protboxes_ids"),
-                "Uniprot IDs (comma or newline separated)",
+                None,
                 rows=8,
-                placeholder="e.g. P04637, Q9Y243\nP31749\nQ02750",
+                placeholder="e.g. P04637, Q9Y243\nP31749_185\nP35579_1369;1370\nA0A0R4J2E8;P43243_132",
                 width="100%",
             ),
             ui.div(
@@ -4266,7 +4766,7 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
                     ),
                     ui.input_checkbox(
                         ks_dataset_only_id,
-                        "Only include kinases present in uploaded protein dataset (table + viewer)",
+                        "Only include kinases represented in your data (table and viewer)",
                         value=False,
                     ),
                     ui.tags.hr({"style": "margin:8px 0;"}),
@@ -4376,14 +4876,43 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
                         const btn = document.getElementById('{_prefixed_id(prefix, "ks_layout_btn")}');
                         const popup = document.getElementById('{_prefixed_id(prefix, "ks_layout_popup")}');
                         if (!btn || !popup) return;
+                        const placePopup = () => {{
+                            const rect = btn.getBoundingClientRect();
+                            const width = Math.min(420, window.innerWidth - 24);
+                            const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+                            const roomBelow = window.innerHeight - rect.bottom - 20;
+                            const roomAbove = rect.top - 20;
+                            const above = roomBelow < 260 && roomAbove > roomBelow;
+                            const available = Math.max(120, above ? roomAbove : roomBelow);
+                            popup.style.position = 'fixed';
+                            popup.style.zIndex = '2000';
+                            popup.style.left = `${{left}}px`;
+                            popup.style.width = `${{width}}px`;
+                            popup.style.minWidth = '0';
+                            popup.style.maxHeight = `${{available}}px`;
+                            popup.style.overflowY = 'auto';
+                            popup.style.top = above ? 'auto' : `${{rect.bottom + 8}}px`;
+                            popup.style.bottom = above ? `${{window.innerHeight - rect.top + 8}}px` : 'auto';
+                        }};
+                        const closePopup = () => {{
+                            popup.classList.remove('active');
+                            popup.removeAttribute('style');
+                        }};
                         btn.addEventListener('click', () => {{
-                            popup.classList.toggle('active');
+                            if (popup.classList.contains('active')) {{
+                                closePopup();
+                            }} else {{
+                                placePopup();
+                                popup.classList.add('active');
+                            }}
                         }});
                         document.addEventListener('click', (ev) => {{
                             if (!popup.contains(ev.target) && ev.target !== btn && !btn.contains(ev.target)) {{
-                                popup.classList.remove('active');
+                                closePopup();
                             }}
                         }}, true);
+                        document.addEventListener('hide.bs.tab', closePopup);
+                        window.addEventListener('resize', () => {{ if (popup.classList.contains('active')) placePopup(); }});
                     }})();
                     """
                 ),
@@ -4591,6 +5120,9 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
         panel_id = _prefixed_id(prefix, "viewer_overlay_panel")
         settings_btn_id = _prefixed_id(prefix, "viewer_settings_btn")
         create_panel_id = _prefixed_id(prefix, "viewer_create_panel")
+        more_btn_id = _prefixed_id(prefix, "viewer_create_more")
+        more_popup_id = _prefixed_id(prefix, "viewer_more_popup")
+        more_close_id = _prefixed_id(prefix, "viewer_more_close")
         protein_search_id = _prefixed_id(prefix, "viewer_create_protein_search")
         protein_item_id = _prefixed_id(prefix, "viewer_create_protein_item")
         protein_popover_id = _prefixed_id(prefix, "viewer_create_protein_popover")
@@ -4622,6 +5154,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             ("ptmSymbols", "phoscircle_symbol", "Hide or show PTM symbols."),
             ("arrows", "arrow-right", "Hide or show pathway interactions."),
             ("compounds", "select-point3d", "Hide or show compounds."),
+            ("compoundLabels", "metabolite_label", "Hide or show metabolite labels."),
             ("groups", "combine", "Hide or show group shapes."),
             ("tooltips", "edit-pencil", "Turn pathway tooltips on or off."),
         ]
@@ -4782,8 +5315,17 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                             ),
                         ),
                     ),
+                    ui.div(
+                        {"class": "viewer-create-section viewer-create-more-section"},
+                        ui.div({"class": "viewer-create-section-label"}, "More"),
+                        ui.div(
+                            {"class": "viewer-create-inline"},
+                            ui.tags.button({"id": more_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-more-button", "type": "button", "title": "More", "aria-label": "More", "aria-expanded": "false"}, ui.HTML("&hellip;")),
+                        ),
+                    ),
                 ),
             ),
+            _appearance_editor(prefix, more_popup_id, more_close_id),
             ui.div(
                 {"id": protein_popover_id, "class": "viewer-create-popover viewer-create-protein-popover-overlay"},
             ),
@@ -4811,6 +5353,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                     ptmSymbols: document.getElementById('{_prefixed_id(prefix, "viewer_toggle_ptmSymbols")}'),
                     arrows: document.getElementById('{_prefixed_id(prefix, "viewer_toggle_arrows")}'),
                     compounds: document.getElementById('{_prefixed_id(prefix, "viewer_toggle_compounds")}'),
+                    compoundLabels: document.getElementById('{_prefixed_id(prefix, "viewer_toggle_compoundLabels")}'),
                     groups: document.getElementById('{_prefixed_id(prefix, "viewer_toggle_groups")}'),
                     tooltips: document.getElementById('{_prefixed_id(prefix, "viewer_toggle_tooltips")}'),
                 }};
@@ -4896,6 +5439,42 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             (function(){{
                 const panel = document.getElementById('{create_panel_id}');
                 if (!panel || panel.dataset.bound === '1') return;
+                const moreBtn = document.getElementById('{more_btn_id}');
+                const morePopup = document.getElementById('{more_popup_id}');
+                const moreClose = document.getElementById('{more_close_id}');
+                const viewerCard = document.getElementById('{card_id}');
+                const positionMorePopup = () => {{
+                    if (!morePopup) return;
+                    const activePane = viewerCard?.closest('.tab-pane') || document.querySelector('#bookmark_selector .tab-pane.active');
+                    const settingsCard = activePane?.querySelector('.row > div:first-child .card');
+                    const tabs = document.querySelector('#bookmark_selector > .nav, #bookmark_selector > ul.nav, #bookmark_selector .nav-tabs');
+                    const settingsRect = settingsCard?.getBoundingClientRect();
+                    const tabsRect = tabs?.getBoundingClientRect();
+                    if (settingsRect && settingsRect.width > 0) {{
+                        morePopup.style.left = `${{settingsRect.left}}px`;
+                        morePopup.style.width = `${{settingsRect.width}}px`;
+                    }}
+                    if (tabsRect && tabsRect.height > 0) {{
+                        morePopup.style.top = `${{Math.round(tabsRect.bottom + 8)}}px`;
+                    }}
+                }};
+                const setMoreOpen = (open) => {{
+                    const visible = !!open && document.fullscreenElement !== viewerCard;
+                    if (visible) positionMorePopup();
+                    morePopup?.classList.toggle('is-open', visible);
+                    morePopup?.setAttribute('aria-hidden', visible ? 'false' : 'true');
+                    moreBtn?.setAttribute('aria-expanded', visible ? 'true' : 'false');
+                }};
+                moreBtn?.addEventListener('click', () => setMoreOpen(!morePopup?.classList.contains('is-open')));
+                moreClose?.addEventListener('click', () => setMoreOpen(false));
+                document.addEventListener('fullscreenchange', () => {{
+                    if (document.fullscreenElement === viewerCard) setMoreOpen(false);
+                }});
+                window.addEventListener('resize', positionMorePopup);
+                document.addEventListener('shown.bs.tab', positionMorePopup);
+                document.addEventListener('keydown', (evt) => {{
+                    if (evt.key === 'Escape' && morePopup?.classList.contains('is-open')) setMoreOpen(false);
+                }});
                 const viewerKey = '{prefix}';
                 const getApi = () => window.__mkViewerControls && window.__mkViewerControls[viewerKey];
                 const createScroll = panel.querySelector('.viewer-create-scroll');
@@ -5429,6 +6008,10 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             },
             "JPEG",
         ),
+        ui.tags.span(
+            {"class": "mk-tooltip-pin-indicator", "data-mk-tooltip-pin-indicator": "1", "role": "status"},
+            "Tooltip pin mode on · Ctrl+Alt+T to clear",
+        ),
     )
     return ui.card(
         ui.card_header(f"{cfg['label']} Viewer"),
@@ -5459,6 +6042,9 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
 def _cst_create_panel(prefix: str) -> ui.TagList:
     card_id = _prefixed_id(prefix, "viewer_card")
     panel_id = _prefixed_id(prefix, "cst_create_panel")
+    more_btn_id = _prefixed_id(prefix, "cst_create_more")
+    more_popup_id = _prefixed_id(prefix, "cst_more_popup")
+    more_close_id = _prefixed_id(prefix, "cst_more_close")
     protein_item_id = _prefixed_id(prefix, "cst_create_protein_item")
     protein_search_id = _prefixed_id(prefix, "cst_create_protein_search")
     protein_popover_id = _prefixed_id(prefix, "cst_create_protein_popover")
@@ -5582,8 +6168,17 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                             ui.tags.button({"id": front_btn_id, "class": "viewer-create-action", "type": "button", "title": "Bring selected module in front of the others", "disabled": "disabled"}, "Front"),
                         ),
                     ),
+                    ui.div(
+                        {"class": "viewer-create-section viewer-create-more-section"},
+                        ui.div({"class": "viewer-create-section-label"}, "More"),
+                        ui.div(
+                            {"class": "viewer-create-inline"},
+                            ui.tags.button({"id": more_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-more-button", "type": "button", "title": "More", "aria-label": "More", "aria-expanded": "false"}, "⋯"),
+                        ),
+                    ),
                 ),
             ),
+            _appearance_editor(prefix, more_popup_id, more_close_id),
             ui.div(
                 {"id": protein_popover_id, "class": "viewer-create-popover viewer-create-protein-popover-overlay"},
             ),
@@ -5601,6 +6196,41 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
             (function(){{
                 const panel = document.getElementById('{panel_id}');
                 const card = document.getElementById('{card_id}');
+                const moreBtn = document.getElementById('{more_btn_id}');
+                const morePopup = document.getElementById('{more_popup_id}');
+                const moreClose = document.getElementById('{more_close_id}');
+                const positionMorePopup = () => {{
+                    if (!morePopup) return;
+                    const activePane = card?.closest('.tab-pane') || document.querySelector('#bookmark_selector .tab-pane.active');
+                    const settingsCard = activePane?.querySelector('.row > div:first-child .card');
+                    const tabs = document.querySelector('#bookmark_selector > .nav, #bookmark_selector > ul.nav, #bookmark_selector .nav-tabs');
+                    const settingsRect = settingsCard?.getBoundingClientRect();
+                    const tabsRect = tabs?.getBoundingClientRect();
+                    if (settingsRect && settingsRect.width > 0) {{
+                        morePopup.style.left = `${{settingsRect.left}}px`;
+                        morePopup.style.width = `${{settingsRect.width}}px`;
+                    }}
+                    if (tabsRect && tabsRect.height > 0) {{
+                        morePopup.style.top = `${{Math.round(tabsRect.bottom + 8)}}px`;
+                    }}
+                }};
+                const setMoreOpen = (open) => {{
+                    const visible = !!open && document.fullscreenElement !== card;
+                    if (visible) positionMorePopup();
+                    morePopup?.classList.toggle('is-open', visible);
+                    morePopup?.setAttribute('aria-hidden', visible ? 'false' : 'true');
+                    moreBtn?.setAttribute('aria-expanded', visible ? 'true' : 'false');
+                }};
+                moreBtn?.addEventListener('click', () => setMoreOpen(!morePopup?.classList.contains('is-open')));
+                moreClose?.addEventListener('click', () => setMoreOpen(false));
+                document.addEventListener('fullscreenchange', () => {{
+                    if (document.fullscreenElement === card) setMoreOpen(false);
+                }});
+                window.addEventListener('resize', positionMorePopup);
+                document.addEventListener('shown.bs.tab', positionMorePopup);
+                document.addEventListener('keydown', (evt) => {{
+                    if (evt.key === 'Escape' && morePopup?.classList.contains('is-open')) setMoreOpen(false);
+                }});
                 const createScroll = panel?.querySelector('.viewer-create-scroll');
                 const proteinSearch = document.getElementById('{protein_search_id}');
                 const proteinItem = document.getElementById('{protein_item_id}') || panel?.querySelector('.viewer-create-item');
@@ -5910,37 +6540,6 @@ def _apply_simple_pathway_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     return payload
 
 
-def _home_fake_button(label: Any, icon_name: Optional[str] = None, title: str = "") -> Any:
-    contents: List[Any] = []
-    if icon_name:
-        contents.append(_icon_markup(icon_name, "home-inline-icon"))
-    if label not in (None, ""):
-        contents.append(ui.tags.span(label))
-    attrs = {
-        "class": "home-static-button",
-        "type": "button",
-        "disabled": "disabled",
-        "aria-disabled": "true",
-    }
-    if title:
-        attrs["title"] = title
-    return ui.tags.button(*contents, attrs)
-
-
-def _home_shortcut_row(keys: str, action: str, description: str, button: Optional[Any] = None) -> Any:
-    button_cell = button if button is not None else ui.div({"class": "home-shortcut-empty"}, "Keyboard only")
-    return ui.div(
-        {"class": "home-shortcut-row"},
-        ui.div({"class": "home-shortcut-keys"}, keys),
-        ui.div({"class": "home-shortcut-button-cell"}, button_cell),
-        ui.div(
-            {"class": "home-shortcut-copy"},
-            ui.div({"class": "home-shortcut-action"}, action),
-            ui.div({"class": "home-shortcut-description"}, description),
-        ),
-    )
-
-
 def _home_bookmark_card(
     title: str,
     subtitle: str,
@@ -5979,11 +6578,46 @@ def _home_bookmark_card(
     )
 
 
+def _home_resource_notices() -> List[str]:
+    resources = [
+        (str(Path(PARENT_DIR) / "stored_pathways" / "hmdb_metabolites_parsed.csv"), "HMDB reference", "Metabolite pathway matching will be incomplete."),
+        ((os.path.join(BASE_DIR, "annotation_files", "phosphositeplus_files", "Regulatory_sites.gz"), os.path.join(BASE_DIR, "annotation_files", "Regulatory_sites.gz")), "PhosphoSitePlus regulatory sites", "PTM regulatory annotations will be unavailable."),
+        ((os.path.join(BASE_DIR, "annotation_files", "phosphositeplus_files", "Kinase_Substrate_Dataset.gz"), os.path.join(BASE_DIR, "annotation_files", "Kinase_Substrate_Dataset.gz")), "PhosphoSitePlus kinase substrates", "Kinase-substrate annotations will be unavailable."),
+    ]
+    for label, preset, files in INPUT_EXAMPLES.values():
+        resources.extend((os.path.join(SAMPLE_DATA_DIR, filename), f"{label} · {filename}",
+                          f"The {label} example is unavailable.") for filename in (preset, *files.values()))
+    notices: List[str] = []
+    lfs_signature = b"version https://git-lfs.github.com/spec/v1"
+    for raw_path, label, impact in resources:
+        candidates = [Path(candidate) for candidate in raw_path] if isinstance(raw_path, (tuple, list)) else [Path(raw_path)]
+        path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+        reason = ""
+        try:
+            if not path.is_file():
+                reason = "file is missing"
+            else:
+                with path.open("rb") as handle:
+                    head = handle.read(128)
+                if head.startswith(lfs_signature):
+                    reason = "file contains a Git LFS pointer; retrieve the actual resource with Git LFS"
+                elif not head:
+                    reason = "file is empty"
+                elif path.suffix.lower() == ".gz" and not head.startswith(b"\x1f\x8b"):
+                    reason = "compressed resource is not valid gzip data (it may be an unresolved pointer)"
+        except OSError as exc:
+            reason = f"file could not be read: {exc}"
+        if reason:
+            notices.append(f"{label}: {reason}. {impact} Path: {path}")
+    return notices
+
+
 def _home_tab() -> ui.nav_panel:
     hero_gif_src = _asset_data_uri("gif_arrows_add.gif")
     mapkinase_logo_src = _asset_data_uri("MapKinase_logo.png")
     logos_dir = Path(ICONS_DIR) / "Logos"
     combined_logos_src = _asset_data_uri_from_path(logos_dir / "Logos.png")
+    resource_notices = _home_resource_notices()
     return ui.nav_panel(
         "Home",
         ui.div(
@@ -6001,18 +6635,20 @@ def _home_tab() -> ui.nav_panel:
                                 "class": "home-brand-logo",
                             }
                         ) if mapkinase_logo_src else "",
+                        ui.span({"class": "home-version-badge", "title": "Map-Kinase application version"}, f"v{MAPKINASE_VERSION}"),
                     ),
                     ui.div({"class": "home-hero-title"}, "Pathway scoring, editing, and figure design in one workspace."),
                     ui.div(
                         {"class": "home-hero-text"},
-                        "MapKinase is an interactive pathway analysis and figure-building environment for protein and PTM datasets. "
-                        "It lets you score pathways from uploaded comparisons, open KEGG, WikiPathways, and CST maps, add or edit objects directly in the viewer, "
-                        "and turn pathway views into publication-ready figures without leaving the program.",
+                        "MapKinase displays protein, PTM, and optional metabolite measurements on pathway diagrams. "
+                        "Web Pathways ranks eligible KEGG, WikiPathways, and CST maps using enrichment scores. "
+                        "You can edit a loaded map or build a figure on a blank canvas, then export the result.",
                     ),
                     ui.div(
                         {"class": "home-hero-text"},
-                        "The main workflow is: upload protein and PTM data, choose a pathway source or start from a blank figure, inspect pathway scores, "
-                        "and then refine the view with protboxes, PTMs, edges, legends, groups, and text. The viewer supports both mouse-driven editing and keyboard shortcuts for fast work.",
+                        "Choose an example dataset or upload protein, PTM, or metabolite data. After running the analysis, "
+                        "choose a pathway, inspect the available scores and measurements, and refine the view with protboxes, "
+                        "PTMs, interactions, legends, groups, and text.",
                     ),
                     ui.div(
                         {"class": "home-credit-strip"},
@@ -6055,22 +6691,27 @@ def _home_tab() -> ui.nav_panel:
                     ui.div({"class": "home-side-card-title"}, "Quick Start"),
                     ui.tags.ol(
                         {"class": "home-quickstart-list"},
-                        ui.tags.li("Upload a protein dataset and, if available, a PTM dataset in the Input tab."),
-                        ui.tags.li("Use Data Analysis Mode (Web Pathways) to load scored KEGG or WikiPathways maps, or Figure Creation to start from a blank canvas."),
-                        ui.tags.li("Edit the pathway with Add Objects, Edit Controls, Snapping, and Hide Objects."),
-                        ui.tags.li("Export figures or custom pathway layouts once the view looks the way you want."),
+                        ui.tags.li("In Input, choose an example dataset or upload protein, PTM, or metabolite tables."),
+                        ui.tags.li("For your files, map columns, align comparisons, and validate before selecting Run analysis. Examples load with saved mappings."),
+                        ui.tags.li("Open a pathway in Web Pathways, build a blank Figure Creation canvas, or inspect a Kinase-Substrate row."),
+                        ui.tags.li("Edit the viewer and download a figure or custom layout before ending the session."),
                     ),
                 ),
             ),
             ui.div(
+                {"role": "status", "aria-live": "polite", "style": "margin:0 0 18px; padding:14px 18px; border:1px solid #f2c879; border-radius:12px; background:#fff8e8; color:#633c00;"},
+                ui.div({"style": "font-weight:700; margin-bottom:5px;"}, "Some bundled resources are unavailable"),
+                ui.tags.ul({"style": "margin:0; padding-left:20px;"}, *[ui.tags.li(message) for message in resource_notices]),
+            ) if resource_notices else "",
+            ui.div(
                 {"class": "home-section-grid"},
                 _home_bookmark_card(
-                    "Data Analysis Mode: Web Pathways",
-                    "Search, score, and load KEGG or WikiPathways pathway maps.",
+                    "Web Pathways",
+                    "Search and load KEGG, WikiPathways, and CST maps.",
                     [
-                        "Pathways are ranked using Over Representation Analysis (ORA) results from the uploaded dataset.",
-                        "The Web Pathways viewer includes Full Screen, Hide Objects, Add Objects, Edit Controls, Snapping, and interaction editing tools.",
-                        "Data Analysis Mode is the pathway-analysis workflow for loading and editing KEGG, WikiPathways, or CST pathways.",
+                        "Eligible KEGG, WikiPathways, and CST entries receive ssGSEA3.0 scores for available protein and PTM datasets.",
+                        "Scores rank pathways for follow-up. They are not pathway p-values or proof of activation.",
+                        "Load a map from the catalogue, then use the viewer tools to edit and export it.",
                     ],
                     image_file="web_pathway (1).png",
                 ),
@@ -6078,96 +6719,34 @@ def _home_tab() -> ui.nav_panel:
                     "Figure Creation",
                     "Start from a blank viewer and build a custom figure manually.",
                     [
-                        "Use this tab when you want to place protboxes, text, shapes, legends, and interactions without starting from an existing pathway.",
-                        "The same viewer controls used in Web Pathways are available here, so editing behavior stays consistent.",
-                        "Custom layouts can be exported once the figure is complete.",
+                        "Add protboxes by UniProt ID; matching PTMs from uploaded files can appear alongside text, shapes, legends, and interactions.",
+                        "Arrange and style objects with the viewer controls; use the comparison selector to display available measurements.",
+                        "Export the figure or save an editable custom pathway layout.",
                     ],
                     image_file="fig_create_pic.png",
                 ),
                 _home_bookmark_card(
                     "Kinase-Substrate",
-                    "Inspect kinase-substrate relationships from the uploaded PTM dataset.",
+                    "Inspect annotated phosphorylation relationships.",
                     [
-                        "The in vivo and in vitro checkboxes determine which evidence types are considered in both the table and the viewer.",
-                        "This tab focuses on upstream kinase relationships rather than pathway maps.",
-                        "The viewer shares the same editing and visibility controls as the other figure-style tabs.",
+                        "Uses phosphorylation PTM data and the PhosphoSitePlus kinase-substrate resource.",
+                        "Explore upstream kinases for a substrate site or downstream substrates for a kinase; filter annotations by in vivo or in vitro evidence.",
+                        "Select a table row to draw its relationship graph. An annotated edge does not establish that the interaction occurred in your sample.",
                     ],
                     image_file="Substrates_pic.png",
                 ),
                 _home_bookmark_card(
-                    "Input Format",
-                    "Protein and PTM uploads follow a header-based format.",
+                    "Input and validation",
+                    "Upload header-based tables and map their columns.",
                     [
-                        "Protein files use the first column as the protein ID and the second column as the gene label, followed by one or more comparison columns beginning with C:.",
-                        "PTM files use the first column as the protein ID and the second column as the PTM site, followed by comparison columns that match the protein comparison headers exactly.",
-                        "Optional tool-tip columns begin with T:, and optional Dual-Comparison columns begin with O: and should match the related comparison names.",
-                        "Accepted upload types: .txt, .tsv, and .csv.",
+                        "Upload CSV, TSV, or tab-delimited TXT files with headers. Protein rows need UniProt ID and gene symbol; PTM rows need UniProt ID and site position.",
+                        "For PTM-only analysis, include a Gene Name column in each PTM file.",
+                        "Assign comparison and optional tooltip, outline, and significance columns; confirm comparison alignment across files.",
+                        "Validate the mappings, then select Run analysis. Sample files and an input-settings profile are available in Input.",
                     ],
                 ),
             ),
-            ui.div(
-                {"class": "home-shortcuts-card"},
-                ui.div({"class": "home-section-title"}, "Viewer Shortcuts"),
-                ui.div(
-                    {"class": "home-section-subtitle"},
-                    "Keyboard shortcuts below use the same actions as the viewer controls. The button column shows the matching tool when a visible button exists.",
-                ),
-                ui.div(
-                    {"class": "home-shortcut-list"},
-                    _home_shortcut_row(
-                        "Ctrl + A",
-                        "Auto-connect selected protboxes",
-                        "Creates standard interactor connections between the selected protboxes using the default auto-connect behavior.",
-                    ),
-                    _home_shortcut_row(
-                        "Ctrl + Shift + A",
-                        "Shortest auto-connect",
-                        "Adds interactions between selected protboxes using the shortest available path.",
-                        _home_fake_button("", "divide-three-solid", "Shortest auto-connect"),
-                    ),
-                    _home_shortcut_row(
-                        "Ctrl + S",
-                        "Cycle interactor type",
-                        "Cycles the selected interactor, or the interactor between two selected protboxes, through the available interaction types.",
-                        _home_fake_button("", "arrow_head_switch", "Cycle interactor type"),
-                    ),
-                    _home_shortcut_row(
-                        "Ctrl + D",
-                        "Toggle dashed style",
-                        "Switches the selected interactor between solid and dashed styling.",
-                        _home_fake_button("", "data-transfer-up", "Toggle interactor dash"),
-                    ),
-                    _home_shortcut_row(
-                        "Ctrl + F",
-                        "Flip interactor direction",
-                        "Reverses the direction of the selected interactor.",
-                        _home_fake_button("", "ruler-arrows", "Flip interactor direction"),
-                    ),
-                    _home_shortcut_row(
-                        "Ctrl + Z",
-                        "Undo",
-                        "Undoes the most recent viewer action.",
-                        _home_fake_button("", "undo", "Undo"),
-                    ),
-                    _home_shortcut_row(
-                        "Ctrl + Y",
-                        "Redo",
-                        "Redoes the most recently undone viewer action.",
-                        _home_fake_button("", "redo", "Redo"),
-                    ),
-                    _home_shortcut_row(
-                        "Delete / Backspace",
-                        "Delete selected object",
-                        "Deletes the currently selected viewer object when that object can be removed.",
-                        _home_fake_button("", "xmark (1)", "Delete selected object"),
-                    ),
-                    _home_shortcut_row(
-                        "Escape",
-                        "Clear selection",
-                        "Exits group editing if active and clears the current selection.",
-                    ),
-                ),
-            ),
+
         ),
         value="home",
     )
@@ -6189,6 +6768,455 @@ def _ptm_shape_picker_for(input_id: str = "input_ptm_shape", width: str = "120px
 
 def _ptm_shape_picker() -> Any:
     return _ptm_shape_picker_for("input_ptm_shape", "120px")
+
+
+@functools.lru_cache(maxsize=2)
+def _appearance_preview_document(multi_comparison: bool = False) -> str:
+    """Use the real pathway renderer for the appearance editor's mini scene."""
+    protein_id = "appearance-preview-mapk"
+    protein_x, protein_y, protein_width, protein_height = 45, 25, 46, 17
+    ptm_records = {}
+    for site_key, label, position in (("appearance-preview-w1", "185", "W1"), ("appearance-preview-n3", "187", "N3"), ("appearance-preview-s3", "189", "S3")):
+        if position == "W1":
+            ptm_x, ptm_y = protein_x - 4, protein_y + protein_height * 0.33 - 2
+        elif position == "N3":
+            ptm_x, ptm_y = protein_x + protein_width * 0.8, protein_y - 4
+        else:
+            ptm_x, ptm_y = protein_x + protein_width * 0.8, protein_y + protein_height + 4
+        ptm_records[site_key] = {
+            "label": label,
+            "symbol": "+",
+            "shape": "circle",
+            "ptm_position": position,
+            "shape_x": ptm_x,
+            "shape_y": ptm_y,
+        }
+    data = {
+        "_bookmark_key": "appearance_preview",
+        "_initial_viewbox": {"x": 15, "y": 5, "width": 170, "height": 69},
+        "general_data": {"settings": {
+            "show_arrows": True, "show_text_boxes": False,
+            "prot_label_font": DEFAULT_SETTINGS.get("prot_label_font", "Arial"),
+            "prot_label_size": DEFAULT_SETTINGS.get("prot_label_size", 9),
+            "ptm_label_font": DEFAULT_SETTINGS.get("ptm_label_font", "Arial"),
+            "ptm_label_size": DEFAULT_SETTINGS.get("ptm_label_size", 6),
+            "ptm_circle_radius": DEFAULT_SETTINGS.get("ptm_circle_radius", 5),
+            "ptm_circle_spacing": DEFAULT_SETTINGS.get("ptm_circle_spacing", 4),
+            "prot_outline_width": DEFAULT_SETTINGS.get("prot_outline_width", 1),
+            "ptm_outline_width": DEFAULT_SETTINGS.get("ptm_outline_width", 1),
+            # Compensate for the preview's top baseline to keep the label next to the node.
+            "compound_label_size": 10, "compound_label_font": "Arial", "compound_label_offset": 2,
+        }},
+        "protein_data": {protein_id: {"label": "MAPK", "PTMs": ptm_records}},
+        "protbox_data": [{"protbox_id": "appearance-preview-protein", "x": protein_x, "y": protein_y,
+                          "width": protein_width, "height": protein_height, "proteins": [protein_id],
+                          "selected_uniprot": protein_id}],
+        "compound_data": [{"compound_id": "appearance-preview-atp", "x": 150, "y": 33,
+                           "width": 7, "height": 7, "label": "ATP", "bgcolor": "#FFFFFF",
+                           "border_color": "#000000", "fgcolor": "#000000"}],
+        "arrows": [{"x1": protein_x + protein_width + 1, "y1": 33, "x2": 143, "y2": 33,
+                    "line": "arrow", "color": "#333333"}],
+    }
+    if multi_comparison:
+        data["general_data"]["settings"].update(temporal_mode=True, main_columns=["A", "B", "C"])
+        colors = {"fc_color_1": [60, 141, 190], "fc_color_2": [248, 249, 250], "fc_color_3": [227, 153, 72]}
+        for glyph in [data["protein_data"][protein_id], *ptm_records.values(), *data["compound_data"]]:
+            glyph.update(colors, measured_comparison_indices=[1, 2, 3])
+        ptm_records["appearance-preview-n3"]["shape"] = "square"
+        ptm_records["appearance-preview-s3"]["shape"] = "diamond"
+    rendered = create_pathway_svg(data).get_html_string()
+    return f'''<!doctype html><html><head><meta charset="utf-8"><style>
+      html,body{{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#f8fafc}}
+      .svg-container{{box-sizing:border-box!important;width:100%!important;height:100%!important;padding:0!important;border:0!important;overflow:hidden!important;background:#f8fafc!important}}
+      .svg-container>div:first-child{{display:none!important}}
+      #svgCanvas{{box-sizing:border-box!important;width:100%!important;height:100%!important;max-width:none!important;position:relative!important;background:#f8fafc!important}}
+      #svgCanvas svg{{width:100%!important;height:100%!important;display:block!important;position:absolute!important;inset:0!important}}
+      [data-type="compound-label"]{{dominant-baseline:text-before-edge}}
+      [data-id$="_appearance-preview-w1_label"]{{translate:-4.3px 0}}
+      [data-id$="_appearance-preview-s3_label"]{{translate:0 1.6px}}
+      .canvas-controls{{display:none!important}}
+    </style><script>window.Shiny={{setInputValue(){{}},addCustomMessageHandler(){{}}}};</script></head><body>
+      {rendered}
+      <script>(function waitForViewer(){{
+        const root=document.querySelector('.svg-container');
+        const api=window.__mkViewerControls&&window.__mkViewerControls.appearance_preview;
+        const canvas=root&&root.querySelector('#svgCanvas');
+        const svg=canvas&&canvas.querySelector('svg');
+        if(!api||!svg){{window.setTimeout(waitForViewer,100);return;}}
+        api.syncCanvasSize&&api.syncCanvasSize();
+        window.__mkAppearancePreviewReady=true;
+        window.frameElement?.dispatchEvent(new Event('mk-preview-ready'));
+      }})();</script>
+    </body></html>'''
+
+
+def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
+    """Build the draft-only mini preview and style controls for one viewer."""
+    names = {
+        "protein": "Protein Nodes",
+        "ptm": "PTM Nodes",
+        "metabolite": "Metabolite Nodes",
+        "edges": "Edges",
+    }
+    fields = {
+        "protein": [
+            ("protein_scale", "Node size", "range", 50, 175, 5, 100, "%"),
+            ("protein_handle_distance", "Handle distance", "range", 0, 50, 1, 5, "px"),
+            ("protein_opacity", "Node opacity", "range", 10, 100, 5, 100, "%"),
+            ("protein_outline_width", "Outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("protein_label_size", "Label size", "range", 6, 24, 1, DEFAULT_SETTINGS.get("prot_label_size", 9), "px"),
+            ("protein_label_font", "Label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
+            ("protein_outline", "Outline", "color", None, None, None, "#000000", ""),
+            ("protein_text", "Text", "color", None, None, None, "#000000", ""),
+        ],
+        "ptm": [
+            ("ptm_scale", "Shape size", "range", 50, 200, 5, 100, "%"),
+            ("ptm_opacity", "Shape opacity", "range", 10, 100, 5, 100, "%"),
+            ("ptm_outline_width", "Outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("ptm_symbol_size", "Icon size", "range", 5, 24, 1, DEFAULT_SETTINGS.get("ptm_label_size", 6), "px"),
+            ("ptm_label_size", "Site label size", "range", 5, 20, 1, DEFAULT_SETTINGS.get("ptm_label_size", 6), "px"),
+            ("ptm_label_offset", "PTM label distance", "range", 0, 20, 1, 0, "px"),
+            ("ptm_label_font", "Label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
+            ("ptm_outline", "Shape outline", "color", None, None, None, "#000000", ""),
+            ("ptm_text", "Icon and label", "color", None, None, None, "#000000", ""),
+        ],
+        "metabolite": [
+            ("metabolite_scale", "Node size", "range", 50, 175, 5, 100, "%"),
+            ("metabolite_opacity", "Node opacity", "range", 10, 100, 5, 100, "%"),
+            ("metabolite_outline_width", "Outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("metabolite_label_size", "Label size", "range", 6, 24, 1, 10, "px"),
+            ("metabolite_label_font", "Label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
+            ("metabolite_outline", "Outline", "color", None, None, None, "#000000", ""),
+            ("metabolite_text", "Text", "color", None, None, None, "#000000", ""),
+        ],
+        "edges": [
+            ("edge_opacity", "Opacity", "range", 10, 100, 5, 95, "%"),
+            ("edge_width", "Arrowhead stroke width", "range", 1, 8, 0.5, 1, "px"),
+            ("edge_back_trim", "Back end trim", "range", 0, 100, 1, 6, "px"),
+            ("edge_front_trim", "Front end trim", "range", 0, 100, 1, 6, "px"),
+            ("edge_color", "Color", "color", None, None, None, "#333333", ""),
+        ],
+    }
+    tabs = []
+    panels = []
+    for key, title in names.items():
+        tabs.append(
+            ui.tags.button(
+                {
+                    "type": "button",
+                    "class": "mk-appearance-tab" + (" is-active" if key == "protein" else ""),
+                    "data-appearance-tab": key,
+                    "aria-selected": "true" if key == "protein" else "false",
+                },
+                title,
+            )
+        )
+        controls = []
+        for field, label, kind, minimum, maximum, step, default, unit in fields[key]:
+            input_id = _prefixed_id(prefix, f"appearance_{field}")
+            attrs = {
+                "id": input_id,
+                "class": "mk-appearance-input",
+                "type": kind,
+                "data-appearance-key": field,
+                "value": str(default),
+                "aria-label": label,
+            }
+            if kind == "range":
+                attrs.update({"min": str(minimum), "max": str(maximum), "step": str(step)})
+            if kind == "select":
+                attrs["class"] += " mk-appearance-font-select"
+                control_input = ui.tags.select(attrs, *[ui.tags.option(font, value=font, selected=font == default) for font in unit])
+            elif kind == "color":
+                control_input = ui.TagList(
+                    ui.tags.input(attrs),
+                    ui.tags.label(
+                        ui.tags.input({"type": "checkbox", "class": "mk-appearance-color-enable", "data-appearance-enable": field, "title": "Uses this fixed color in place of the current data-driven or default color."}),
+                        "Fixed color",
+                        class_="mk-appearance-color-enable-label",
+                    ),
+                )
+            else:
+                control_input = ui.tags.input(attrs)
+            controls.append(
+                ui.div(
+                    {"class": "mk-appearance-control"},
+                    ui.div({"class": "mk-appearance-field-label"}, ui.tags.label({"for": input_id}, label)),
+                    control_input,
+                    ui.tags.output({"class": "mk-appearance-value", "data-value-for": field}, f"{default}{unit}"),
+                    *([ui.tags.small({"class": "mk-appearance-help"}, "Adds space between a PTM shape and its site label. Labels move straight away from the protein: left and right labels move horizontally, while labels above and below move vertically.")] if field == "ptm_label_offset" else []),
+                    *([ui.tags.small({"class": "mk-appearance-help"}, "Moves all four arrow snap guides together. PTM-attached guides keep their extra spacing; open side-specific settings to customize each side.")] if field == "protein_handle_distance" else []),
+                    *([ui.tags.small({"class": "mk-appearance-help"}, "Hides this much of the line from its plain, non-arrow end. The stored edge endpoint stays in place.")] if field == "edge_back_trim" else []),
+                    *([ui.tags.small({"class": "mk-appearance-help"}, "Hides this much of the line from its arrow end and moves the arrowhead or inhibitor marker with the visible line. The stored edge endpoint stays in place.")] if field == "edge_front_trim" else []),
+                )
+            )
+        if key == "protein":
+            advanced_fields = [
+                ("north", "North: no PTM", 5), ("north", "North: PTM attached", 10),
+                ("south", "South: no PTM", 5), ("south", "South: PTM attached", 10),
+                ("west", "West: no PTM", 5), ("west", "West: PTM attached", 10),
+                ("east", "East: no PTM", 5), ("east", "East: PTM attached", 10),
+            ]
+            advanced_controls = []
+            for field_index, (side, label, default) in enumerate(advanced_fields):
+                is_ptm = field_index % 2 == 1
+                field = f"protein_handle_{side}_{'ptm' if is_ptm else 'non_ptm'}"
+                input_id = _prefixed_id(prefix, f"appearance_{field}")
+                attrs = {
+                    "id": input_id, "class": "mk-appearance-input", "type": "range",
+                    "data-appearance-key": field, "value": str(default), "min": "0", "max": "50", "step": "1",
+                    "aria-label": label,
+                }
+                advanced_controls.append(
+                    ui.div(
+                        {"class": "mk-appearance-control"},
+                        ui.div({"class": "mk-appearance-field-label"}, ui.tags.label({"for": input_id}, label)),
+                        ui.tags.input(attrs),
+                        ui.tags.output({"class": "mk-appearance-value", "data-value-for": field}, f"{default} px"),
+                    )
+                )
+            controls.append(
+                ui.tags.details(
+                    {"class": "mk-handle-distance-details"},
+                    ui.tags.summary(
+                        "Side-specific handle distances",
+                        ui.span(
+                            {"class": "mk-handle-info"},
+                            ui.tags.button({"type": "button", "class": "mk-handle-info-trigger", "aria-label": "About side-specific handle distances", "aria-describedby": _prefixed_id(prefix, "handle_distance_info")}, "i"),
+                            ui.div(
+                                {"id": _prefixed_id(prefix, "handle_distance_info"), "class": "mk-handle-info-popover", "role": "tooltip"},
+                                ui.tags.p("Red guide lines show where arrows snap to a protein box. Set separate distances for each side, with different spacing when a PTM is attached."),
+                                ui.tags.img({"src": "/info-images/handle_distance_figure.png", "alt": "Diagram showing how west-side PTM handle distance changes arrow snapping."}),
+                            ),
+                        ),
+                    ),
+                    ui.div({"class": "mk-handle-distance-grid"}, *advanced_controls),
+                )
+            )
+        panels.append(
+            ui.div(
+                {"class": "mk-appearance-panel" + (" is-active" if key == "protein" else ""), "data-appearance-panel": key},
+                *controls,
+                ui.tags.button({"type": "button", "class": "mk-appearance-reset-tab", "data-reset-tab": key}, "Reset this tab"),
+            )
+        )
+    script = ui.tags.script(
+        f"""
+        (function(){{
+            const prefix = {json.dumps(prefix)};
+            const popup = document.getElementById({json.dumps(popup_id)});
+            if (!popup || popup.dataset.appearanceBound === '1') return;
+            const getCstShell = () => popup.closest('.pathway-viewer-card')?.querySelector('.cst-viewer-shell[data-cst-viewer-key]');
+            const defaults = {{protein_scale:100,protein_handle_distance:5,protein_handle_north_non_ptm:5,protein_handle_north_ptm:10,protein_handle_south_non_ptm:5,protein_handle_south_ptm:10,protein_handle_west_non_ptm:5,protein_handle_west_ptm:10,protein_handle_east_non_ptm:5,protein_handle_east_ptm:10,protein_opacity:100,protein_outline_width:1,protein_label_size:{DEFAULT_SETTINGS.get("prot_label_size", 9)},protein_label_font:'Arial',protein_outline:'#000000',protein_outline_enabled:false,protein_text:'#000000',protein_text_enabled:false,ptm_scale:100,ptm_opacity:100,ptm_outline_width:1,get ptm_symbol_size() {{ return getCstShell() ? {CST_DEFAULT_PTM_ICON_SIZE} : {DEFAULT_SETTINGS.get("ptm_label_size", 6)}; }},ptm_label_size:{DEFAULT_SETTINGS.get("ptm_label_size", 6)},ptm_label_offset:0,ptm_label_font:'Arial',ptm_outline:'#000000',ptm_outline_enabled:false,ptm_text:'#000000',ptm_text_enabled:false,metabolite_scale:100,metabolite_opacity:100,metabolite_outline_width:1,metabolite_label_size:10,metabolite_label_font:'Arial',metabolite_outline:'#000000',metabolite_outline_enabled:false,metabolite_text:'#000000',metabolite_text_enabled:false,edge_opacity:95,edge_width:1,edge_back_trim:6,edge_front_trim:6,edge_color:'#333333',edge_color_enabled:false}};
+            window.__mkAppearanceDrafts = window.__mkAppearanceDrafts || {{}};
+            window.__mkAppearanceCommitted = window.__mkAppearanceCommitted || {{}};
+            const hadDraft = Object.prototype.hasOwnProperty.call(window.__mkAppearanceDrafts, prefix);
+            const draft = window.__mkAppearanceDrafts[prefix] || Object.assign({{}}, defaults, window.__mkAppearanceCommitted[prefix] || {{}});
+            window.__mkAppearanceDrafts[prefix] = draft;
+            let didEdit = hadDraft;
+            const status = popup.querySelector('[data-appearance-status]');
+            const miniFrame = popup.querySelector('[data-appearance-frame]');
+            const fileInput = popup.querySelector('[data-appearance-file-input]');
+            let miniRetryTimer = null;
+            let miniRetryCount = 0;
+            const applyMini = () => {{
+                const api = miniFrame?.contentWindow?.__mkViewerControls?.appearance_preview;
+                if (api && typeof api.applyAppearance === 'function' && api.applyAppearance(draft) !== false) {{
+                    miniRetryCount = 0;
+                    return;
+                }}
+                if (!miniRetryTimer && miniRetryCount < 120) {{
+                    miniRetryCount += 1;
+                    miniRetryTimer = window.setTimeout(() => {{ miniRetryTimer = null; applyMini(); }}, 100);
+                }}
+            }};
+            miniFrame?.addEventListener('load', () => {{ miniRetryCount = 0; applyMini(); }});
+            const syncInputs = () => {{
+                popup.querySelectorAll('[data-appearance-key]').forEach((el) => {{
+                const key = el.dataset.appearanceKey; el.value = draft[key] ?? defaults[key];
+                if (el.type === 'color') el.disabled = !draft[`${{key}}_enabled`];
+                const out = popup.querySelector(`[data-value-for="${{key}}"]`);
+                if (out) out.textContent = `${{el.value}}${{el.type === 'range' ? (key.includes('size') || key.includes('width') || key.includes('offset') || key.includes('trim') ? ' px' : '%') : ''}}`;
+                }});
+                popup.querySelectorAll('[data-appearance-enable]').forEach((el) => {{ el.checked = !!draft[`${{el.dataset.appearanceEnable}}_enabled`]; }});
+            }};
+            const markDirty = () => {{ if (status) status.textContent = 'Unapplied changes'; }};
+            popup.querySelector('[data-download-appearance]')?.addEventListener('click', () => {{
+                const settings = {{}};
+                Object.keys(defaults).forEach((key) => {{
+                    if (Object.prototype.hasOwnProperty.call(draft, key)) settings[key] = draft[key];
+                }});
+                const documentData = {{format: 'map-kinase-viewer-appearance', schema_version: 1, settings}};
+                const blobUrl = URL.createObjectURL(new Blob([JSON.stringify(documentData, null, 2)], {{type: 'application/json'}}));
+                const anchor = document.createElement('a');
+                anchor.href = blobUrl; anchor.download = 'map-kinase-viewer-settings.json';
+                document.body.appendChild(anchor); anchor.click(); anchor.remove();
+                window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            }});
+            let pendingImport = null;
+            const setPendingImport = (pending) => {{
+                window.clearTimeout(pendingImport?.timer);
+                pendingImport = pending;
+                if (applyButton) applyButton.disabled = !!pendingImport;
+            }};
+            popup.querySelector('[data-upload-appearance]')?.addEventListener('click', () => fileInput?.click());
+            fileInput?.addEventListener('change', async () => {{
+                const file = fileInput.files && fileInput.files[0];
+                fileInput.value = '';
+                if (!file) return;
+                setPendingImport(null);
+                if (file.size > {APPEARANCE_FILE_MAX_BYTES}) {{
+                    if (status) status.textContent = 'Settings files must be 64 KiB or smaller.';
+                    return;
+                }}
+                const pending = {{requestId: `${{Date.now()}}-${{Math.random()}}`}};
+                setPendingImport(pending);
+                if (status) status.textContent = 'Validating settings file...';
+                try {{
+                    if (!window.Shiny?.setInputValue) throw new Error('The viewer settings server is unavailable.');
+                    const bytes = await file.arrayBuffer();
+                    if (pendingImport !== pending) return;
+                    const documentText = new TextDecoder('utf-8', {{fatal: true}}).decode(bytes);
+                    pending.timer = window.setTimeout(() => {{
+                        if (pendingImport !== pending) return;
+                        setPendingImport(null);
+                        if (status) status.textContent = 'Settings validation timed out. Try uploading the file again.';
+                    }}, 15000);
+                    Shiny.setInputValue('viewer_appearance_import', {{prefix, document: documentText, requestId: pending.requestId}}, {{priority: 'event'}});
+                }} catch (error) {{
+                    if (pendingImport !== pending) return;
+                    setPendingImport(null);
+                    if (status) status.textContent = String(error?.message || 'Could not read settings file.');
+                }}
+            }});
+            if (!window.__mkAppearanceImportResultHandler && window.Shiny?.addCustomMessageHandler) {{
+                window.__mkAppearanceImportResultHandler = true;
+                Shiny.addCustomMessageHandler('mk_appearance_import_result', (message) => {{
+                    document.dispatchEvent(new CustomEvent('mk-appearance-import-result', {{detail: message}}));
+                }});
+            }}
+            document.addEventListener('mk-appearance-import-result', (event) => {{
+                const message = event?.detail || {{}};
+                if (message.prefix !== prefix || !pendingImport || message.requestId !== pendingImport.requestId) return;
+                setPendingImport(null);
+                if (message.error) {{
+                    if (status) status.textContent = String(message.error);
+                    return;
+                }}
+                Object.keys(draft).forEach((key) => delete draft[key]);
+                Object.assign(draft, defaults, message.settings);
+                didEdit = true;
+                syncInputs(); applyMini();
+                if (status) status.textContent = 'Settings loaded into preview. Apply to viewer to use them.';
+            }});
+            popup.querySelectorAll('[data-appearance-tab]').forEach((btn) => btn.addEventListener('click', () => {{
+                popup.querySelectorAll('[data-appearance-tab]').forEach((item) => {{ item.classList.toggle('is-active', item === btn); item.setAttribute('aria-selected', item === btn ? 'true' : 'false'); }});
+                popup.querySelectorAll('[data-appearance-panel]').forEach((item) => item.classList.toggle('is-active', item.dataset.appearancePanel === btn.dataset.appearanceTab));
+            }}));
+            popup.querySelectorAll('[data-appearance-key]').forEach((el) => el.addEventListener('input', () => {{
+                const value = el.type === 'range' ? Number(el.value) : el.value;
+                const key = el.dataset.appearanceKey;
+                draft[key] = value;
+                if (key === 'protein_handle_distance') {{
+                    const ptmDistance = Math.min(50, value + 5);
+                    ['north', 'south', 'west', 'east'].forEach((side) => {{
+                        draft[`protein_handle_${{side}}_non_ptm`] = value;
+                        draft[`protein_handle_${{side}}_ptm`] = ptmDistance;
+                    }});
+                }}
+                didEdit = true; syncInputs(); applyMini(); markDirty();
+            }}));
+            popup.querySelectorAll('[data-appearance-enable]').forEach((el) => el.addEventListener('change', () => {{
+                draft[`${{el.dataset.appearanceEnable}}_enabled`] = !!el.checked; didEdit = true; syncInputs(); applyMini(); markDirty();
+            }}));
+            popup.querySelectorAll('[data-reset-tab]').forEach((btn) => btn.addEventListener('click', () => {{
+                const tab = btn.dataset.resetTab;
+                popup.querySelectorAll(`[data-appearance-panel="${{tab}}"] [data-appearance-key]`).forEach((el) => {{
+                    draft[el.dataset.appearanceKey] = defaults[el.dataset.appearanceKey];
+                    if (el.type === 'color') draft[`${{el.dataset.appearanceKey}}_enabled`] = false;
+                }});
+                didEdit = true; syncInputs(); applyMini(); markDirty();
+            }}));
+            popup.querySelector('[data-reset-all]')?.addEventListener('click', () => {{ Object.assign(draft, defaults); didEdit = true; syncInputs(); applyMini(); markDirty(); }});
+            const applyButton = popup.querySelector('[data-appearance-apply]');
+            applyButton?.addEventListener('click', () => {{
+                if (pendingImport) return;
+                const regular = window.__mkViewerControls && window.__mkViewerControls[prefix];
+                const cstShell = getCstShell();
+                const cstKey = String(cstShell?.dataset.cstViewerKey || '');
+                const cst = window.__mkCstViewerControls && window.__mkCstViewerControls[cstKey];
+                const api = cstShell && cst && typeof cst.applyAppearance === 'function'
+                    ? cst
+                    : (regular && typeof regular.applyAppearance === 'function' ? regular : cst);
+                if (!api || typeof api.applyAppearance !== 'function' || api.applyAppearance(Object.assign({{}}, draft)) === false) {{
+                    if (status) status.textContent = 'Viewer is not ready; changes remain unapplied.'; return;
+                }}
+                window.__mkAppearanceCommitted[prefix] = Object.assign({{}}, draft);
+                if (window.Shiny && Shiny.setInputValue) Shiny.setInputValue('viewer_appearance_changed', {{prefix, appearance: Object.assign({{}}, draft), ts: Date.now()}}, {{priority:'event'}});
+                if (status) status.textContent = 'Applied to this viewer';
+            }});
+            syncInputs(); applyMini();
+            document.addEventListener('mk-viewer-controls-ready', (evt) => {{
+                if (String(evt?.detail?.key || '') !== prefix) return;
+                if (didEdit || getCstShell()) return;
+                const api = window.__mkViewerControls && window.__mkViewerControls[prefix];
+                const committed = api && typeof api.getAppearance === 'function' ? api.getAppearance() : {{}};
+                draft.ptm_symbol_size = defaults.ptm_symbol_size;
+                if (committed && Object.keys(committed).length) {{
+                    Object.assign(draft, committed); window.__mkAppearanceCommitted[prefix] = Object.assign({{}}, committed);
+                    if (status) status.textContent = 'Applied to this viewer';
+                }}
+                syncInputs(); applyMini();
+            }});
+            window.addEventListener('mk-cst-controls-ready', (evt) => {{
+                const cstShell = getCstShell();
+                if (!cstShell || evt.detail?.viewerKey !== cstShell.dataset.cstViewerKey || didEdit) return;
+                const api = window.__mkCstViewerControls && window.__mkCstViewerControls[evt.detail.viewerKey];
+                const committed = api && typeof api.getAppearance === 'function' ? api.getAppearance() : {{}};
+                draft.ptm_symbol_size = defaults.ptm_symbol_size;
+                if (committed && Object.keys(committed).length) {{
+                    Object.assign(draft, committed); window.__mkAppearanceCommitted[prefix] = Object.assign({{}}, committed);
+                    if (status) status.textContent = 'Applied to this viewer';
+                }}
+                syncInputs(); applyMini();
+            }});
+            popup.dataset.appearanceBound = '1';
+        }})();
+        """
+    )
+    return ui.TagList(
+        ui.div(
+            {"id": popup_id, "class": "viewer-more-popup", "aria-hidden": "true", "role": "dialog", "aria-label": "Appearance settings"},
+            ui.tags.button({"id": close_id, "class": "viewer-more-close", "type": "button", "title": "Close", "aria-label": "Close"}, ui.HTML("&times;")),
+            ui.div(
+                {"class": "mk-appearance-preview-card"},
+                ui.tags.strong("Preview"),
+                ui.tags.iframe({
+                    "class": "mk-appearance-preview-frame",
+                    "data-appearance-frame": "true",
+                    "title": "Live preview rendered by the pathway viewer",
+                    "loading": "lazy",
+                    "sandbox": "allow-scripts allow-same-origin",
+                    "srcdoc": _appearance_preview_document(),
+                }),
+            ),
+            ui.div({"class": "mk-appearance-tabs", "role": "tablist"}, *tabs),
+            *panels,
+            ui.div(
+                {"class": "mk-appearance-file-actions"},
+                ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-download-appearance": "true"}, "Download settings"),
+                ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-upload-appearance": "true"}, "Upload settings"),
+                ui.tags.input({"type": "file", "accept": ".json,application/json", "data-appearance-file-input": "true", "hidden": True}),
+            ),
+            ui.div(
+                {"class": "mk-appearance-actions"},
+                ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-reset-all": "true"}, "Reset all"),
+                ui.tags.span({"class": "mk-appearance-status", "data-appearance-status": "true", "aria-live": "polite"}, "Preview only until applied"),
+                ui.tags.button({"type": "button", "class": "mk-appearance-apply", "data-appearance-apply": "true"}, "Apply to viewer"),
+            ),
+        ),
+        script,
+    )
 
 
 def _bookmark_tab(cfg: Dict[str, Any]) -> ui.nav_panel:
@@ -6231,7 +7259,60 @@ input_tab = ui.nav_panel(
 )
 
 
+BROWSER_COMPATIBILITY_SCRIPT = ui.tags.script("""
+(function () {
+    const required = {
+        Promise: typeof Promise === 'function',
+        Fetch: typeof window.fetch === 'function',
+        WebSocket: typeof window.WebSocket === 'function',
+        SVG: typeof window.SVGSVGElement === 'function',
+        Canvas: !!(document.createElement('canvas').getContext),
+        ResizeObserver: typeof window.ResizeObserver === 'function',
+        ObjectURL: !!(window.URL && typeof window.URL.createObjectURL === 'function')
+    };
+    const missing = Object.keys(required).filter((feature) => !required[feature]);
+    const ua = String(navigator.userAgent || '');
+    const brands = navigator.userAgentData && Array.isArray(navigator.userAgentData.brands)
+        ? navigator.userAgentData.brands.map((brand) => brand.brand.toLowerCase()) : [];
+    const isEdge = ua.includes('Edg/') || brands.some((brand) => brand.includes('edge'));
+    const isChrome = !isEdge && (ua.includes('Chrome/') || brands.some((brand) => brand === 'google chrome' || brand === 'chromium'));
+    const isFirefox = ua.includes('Firefox/');
+    const isVerifiedBrowser = isChrome || isEdge || isFirefox;
+    if (isVerifiedBrowser && !missing.length) return;
+
+    function showNotice() {
+        if (!document.body || document.getElementById('mk-browser-compatibility-notice')) return;
+        const notice = document.createElement('aside');
+        notice.id = 'mk-browser-compatibility-notice';
+        notice.setAttribute('role', 'alert');
+        notice.style.cssText = 'position:relative;z-index:10000;display:flex;align-items:flex-start;gap:14px;padding:14px 20px;background:#fff7e6;border-bottom:1px solid #e8c46a;color:#553b08;font:14px/1.5 Arial,sans-serif;';
+        const message = document.createElement('div');
+        message.style.flex = '1';
+        const title = document.createElement('strong');
+        title.textContent = missing.length ? 'Browser compatibility issue' : 'Browser not verified';
+        message.appendChild(title);
+        const detail = document.createElement('div');
+        detail.textContent = missing.length
+            ? 'This browser is missing features Map-Kinase needs (' + missing.join(', ') + '). Open the site in a current version of Chrome or Edge for reliable use.'
+            : 'Map-Kinase is tested in current versions of Chrome and Edge. This browser may work, but some features may not behave as expected.';
+        message.appendChild(detail);
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.textContent = 'Dismiss';
+        dismiss.setAttribute('aria-label', 'Dismiss browser compatibility notice');
+        dismiss.style.cssText = 'border:1px solid #b59448;border-radius:6px;background:#fff;color:#553b08;padding:5px 10px;font:inherit;cursor:pointer;';
+        dismiss.addEventListener('click', () => notice.remove());
+        notice.append(message, dismiss);
+        document.body.prepend(notice);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showNotice, {once: true});
+    else showNotice();
+})();
+""")
+
+
 app_ui = ui.page_fluid(
+    BROWSER_COMPATIBILITY_SCRIPT,
     CUSTOM_STYLES,
     ui.tags.script(
         f"window.MAPKINASE_DEBUG_EXPORTS = {'true' if DEBUG_EXPORT_ENABLED else 'false'};"
@@ -6245,7 +7326,7 @@ app_ui = ui.page_fluid(
             radial-gradient(circle at top left, rgba(14,116,144,0.18), transparent 30%),
             radial-gradient(circle at top right, rgba(30,64,175,0.16), transparent 28%),
             linear-gradient(180deg, #f8fbff 0%, #eef4fb 100%); }
-        .home-hero-card, .home-shortcuts-card, .home-detail-card { background: rgba(255,255,255,0.94); border: 1px solid rgba(148,163,184,0.22);
+        .home-hero-card, .home-detail-card { background: rgba(255,255,255,0.94); border: 1px solid rgba(148,163,184,0.22);
             box-shadow: 0 24px 54px rgba(15,23,42,0.08); }
         .home-hero-card { border-radius: 26px; padding: 28px; display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(280px, 0.9fr); gap: 22px; margin-bottom: 22px; }
         .home-hero-main { display: flex; flex-direction: column; min-height: 100%; }
@@ -6253,6 +7334,7 @@ app_ui = ui.page_fluid(
         .home-eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;
             color: #0f766e; background: rgba(204,251,241,0.9); border-radius: 999px; padding: 8px 12px; margin-bottom: 14px; }
         .home-brand-logo { display: block; max-width: 190px; width: 34%; min-width: 120px; height: auto; object-fit: contain; }
+        .home-version-badge { display: inline-flex; align-items: center; border: 1px solid rgba(37, 99, 235, 0.25); border-radius: 999px; padding: 4px 9px; color: #1d4ed8; background: rgba(239, 246, 255, 0.9); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; }
         .home-hero-title { font-size: clamp(28px, 3.1vw, 44px); line-height: 1.02; font-weight: 900; color: #0f172a; max-width: 860px; margin-bottom: 18px; }
         .home-hero-text { color: #334155; font-size: 15px; line-height: 1.72; max-width: 900px; margin-bottom: 12px; }
         .home-credit-strip { margin-top: auto; border-radius: 18px; border: 1px solid rgba(148,163,184,0.26); background: #ffffff;
@@ -6269,7 +7351,7 @@ app_ui = ui.page_fluid(
         .home-hero-media-frame { border-radius: 18px; overflow: hidden; border: 1px solid rgba(148,163,184,0.35); background:
             linear-gradient(135deg, rgba(15,23,42,0.10), rgba(255,255,255,0.72)); box-shadow: inset 0 1px 0 rgba(255,255,255,0.55); }
         .home-hero-media { display: block; width: 100%; height: auto; object-fit: cover; background: #ffffff; }
-        .home-side-card-title, .home-section-title { font-size: 16px; font-weight: 800; color: #0f172a; margin-bottom: 8px; }
+        .home-side-card-title { font-size: 16px; font-weight: 800; color: #0f172a; margin-bottom: 8px; }
         .home-quickstart-list { margin: 0; padding-left: 18px; color: #334155; line-height: 1.6; font-size: 13px; }
         .home-section-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-bottom: 22px; }
         .home-detail-card { border-radius: 22px; padding: 20px; }
@@ -6285,21 +7367,6 @@ app_ui = ui.page_fluid(
             text-align: center; padding: 18px; color: #475569; }
         .home-shot-placeholder-title { font-weight: 800; color: #0f172a; margin-bottom: 6px; }
         .home-shot-placeholder-text { max-width: 220px; line-height: 1.55; }
-        .home-shortcuts-card { border-radius: 26px; padding: 24px; }
-        .home-section-subtitle { color: #475569; line-height: 1.65; margin-bottom: 16px; }
-        .home-shortcut-list { display: flex; flex-direction: column; gap: 10px; }
-        .home-shortcut-row { display: grid; grid-template-columns: 180px 92px minmax(0, 1fr); align-items: center; gap: 12px; border-radius: 18px;
-            background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%); border: 1px solid #dbe5f0; padding: 12px 14px; }
-        .home-shortcut-keys { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; font-weight: 800; color: #0f172a;
-            background: #ffffff; border: 1px solid #dbe5f0; border-radius: 12px; padding: 10px 12px; text-align: center; }
-        .home-shortcut-button-cell { display: flex; justify-content: center; }
-        .home-shortcut-copy { min-width: 0; }
-        .home-shortcut-action { font-weight: 800; color: #0f172a; margin-bottom: 4px; }
-        .home-shortcut-description { color: #475569; line-height: 1.55; }
-        .home-static-button { min-width: 44px; height: 38px; border: 1px solid #cbd5e1; border-radius: 12px; background: linear-gradient(180deg, #ffffff, #eef2f7);
-            color: #0f172a; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; font-size: 12px; font-weight: 800; opacity: 1; }
-        .home-shortcut-empty { color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
-        .home-inline-icon { width: 18px; height: 18px; display: inline-block; color: currentColor; }
         .ptm-shape-picker { position: relative; width: 42px; min-width: 42px; }
         .ptm-shape-picker-trigger { width: 42px; height: 38px; border: 1px solid #cbd5e1; border-radius: 12px;
             background: linear-gradient(180deg, #ffffff, #eef2f7); color: #0f172a; display: inline-flex; align-items: center; justify-content: center;
@@ -6319,8 +7386,6 @@ app_ui = ui.page_fluid(
             .home-hero-card { grid-template-columns: 1fr; }
             .home-hero-brand-row { flex-direction: column; align-items: flex-start; }
             .home-brand-logo { width: auto; max-width: 180px; }
-            .home-shortcut-row { grid-template-columns: 1fr; align-items: flex-start; }
-            .home-shortcut-button-cell { justify-content: flex-start; }
             .home-credit-strip { min-height: 0; flex-direction: column; align-items: flex-start; }
             .home-credit-logo-row { flex-wrap: wrap; justify-content: flex-start; }
             .home-credit-logo-combined { width: auto; max-width: 320px; }
@@ -6331,8 +7396,25 @@ app_ui = ui.page_fluid(
     NAV_LOCK_SCRIPT,
     EXPORT_DOWNLOAD_SCRIPT,
     INPUT_BUSY_SCRIPT,
+    ui.div(
+        {"id": "mk-input-busy-overlay", "class": "mk-input-busy-overlay", "aria-live": "polite", "aria-hidden": "true"},
+        ui.div(
+            {"class": "mk-input-busy-card", "role": "status"},
+            ui.div({"class": "mk-input-busy-spinner"}),
+            ui.div(
+                {"class": "mk-input-busy-copy"},
+                ui.div({"class": "mk-input-busy-title"}, "Processing input"),
+                ui.div(
+                    {"class": "mk-input-busy-text"},
+                    "Validating files or preparing annotations, pathway scoring, and lookup indexes. This may take up to one minute.",
+                ),
+            ),
+        ),
+    ),
     INLINE_HELP_TOOLTIP_SCRIPT,
     GRADIENT_TABLE_SCRIPT,
+    OUTLINE_GRADIENT_TABLE_SCRIPT,
+    GRADIENT_APPLY_FEEDBACK,
     SVG_OUTLINE_FONT_BOOTSTRAP_SCRIPT,
     SVG_DOWNLOAD_SCRIPT,
     ui.navset_tab(
@@ -6362,7 +7444,7 @@ app_ui = ui.page_fluid(
                                             "tabindex": "0",
                                             "data-help-tooltip-html": (
                                                 "<strong>When on:</strong> nodes and PTMs display all comparison values as segmented shapes for multi-comparison datasets. "
-                                                "Comparisons are shown left-to-right in the same order as the Protein file comparison columns (C: columns).<br/><br/>"
+                                                "Comparisons are matched across Protein, PTM and metabolite files by the exact C: column name, then shown left-to-right in the configured Protein comparison order.<br/><br/>"
                                                 "<strong>When off:</strong> nodes and PTMs use the single-comparison style."
                                             ),
                                         },
@@ -6373,81 +7455,20 @@ app_ui = ui.page_fluid(
                             value=DEFAULT_SETTINGS.get("temporal_mode", False),
                         ),
                     ),
-                    ui.div(
-                        {"class": "mk-mode-help-row"},
-                        ui.input_radio_buttons(
-                            "settings_protein_match_mode",
-                            ui.TagList(
-                                "Web pathway protein matching",
-                                ui.tags.span(
-                                    {"class": "mk-inline-help-wrap"},
-                                    ui.tags.span(
-                                        {
-                                            "class": "mk-inline-help",
-                                            "aria-label": "Web pathway protein matching help",
-                                            "tabindex": "0",
-                                            "data-help-tooltip-html": (
-                                                "<strong>UniProt ID:</strong> uses the existing pathway identifier matching. "
-                                                "WikiPathways nodes are resolved to UniProt IDs, while KEGG node identifiers use the uploaded KEGG annotation.<br/><br/>"
-                                                "<strong>Gene symbol:</strong> first compares each visible pathway node label with the uploaded Gene Symbol column, ignoring letter case. "
-                                                "When no label in a protein box matches, it falls back to the same identifier/UniProt matching.<br/><br/>"
-                                                "This setting only affects KEGG and WikiPathways loaded in Web Pathways."
-                                            ),
-                                        },
-                                        "i",
-                                    ),
-                                ),
-                            ),
-                            choices={
-                                "uniprot_id": "UniProt ID",
-                                "gene_symbol": "Gene symbol",
-                            },
-                            selected=DEFAULT_SETTINGS.get("protein_match_mode", "uniprot_id"),
-                            inline=True,
-                        ),
-                    ),
-                    ui.input_numeric(
-                        "settings_prot_label_size",
-                        "Protein Label Size",
-                        value=DEFAULT_SETTINGS["prot_label_size"],
-                        min=1,
-                        max=72,
-                        step=1,
-                    ),
                     ui.input_numeric(
                         "settings_ptm_max_display",
                         "PTM Max Display",
                         value=DEFAULT_SETTINGS["ptm_max_display"],
                         min=0,
                     ),
-                    ui.input_numeric(
-                        "settings_prot_outline_width",
-                        "Protbox Outline Width",
-                        value=DEFAULT_SETTINGS.get("prot_outline_width", 1),
-                        min=0,
-                        step=0.25,
-                    ),
-                    ui.input_numeric(
-                        "settings_ptm_outline_width",
-                        "PTM Outline Width",
-                        value=DEFAULT_SETTINGS.get("ptm_outline_width", 1),
-                        min=0,
-                        step=0.25,
-                    ),
                     ui.input_checkbox(
-                        "settings_use_original_protbox_size",
-                        "Use original protbox size (for PTM placement)",
-                        value=DEFAULT_SETTINGS.get("use_original_protbox_size", True),
+                        "settings_original_wiki_metabolite_shapes", "Use Original Wikipathway Metabolite Node Shapes",
+                        value=DEFAULT_SETTINGS["use_original_wiki_metabolite_shapes"],
                     ),
                     ui.input_checkbox(
                         "settings_include_psp_tooltips",
                         "Include PSP annotations as PTM tooltips",
                         value=True,
-                    ),
-                    ui.input_checkbox(
-                        "settings_show_multi_protein_indicator",
-                        "Show multi-protein indicator (all bookmarks)",
-                        value=_bool_default({"mode": "analysis"}, "show_multi_protein_indicator"),
                     ),
                     ui.input_checkbox(
                         "settings_show_groups",
@@ -6465,7 +7486,19 @@ app_ui = ui.page_fluid(
                         if DEBUG_UI_ENABLED
                         else []
                     ),
+                    ui.tags.hr(),
+                    ui.div({"style": "font-weight:700; margin-bottom:6px;"}, "Significance outline"),
+                    _color_picker_input(
+                        "settings_significance_outline_color",
+                        "Significant node outline color",
+                        _rgb_tuple_to_hex(DEFAULT_SETTINGS.get("significance_outline_color", (179, 40, 48))),
+                        picker_width="48px",
                     ),
+                    ui.p("Used for significant proteins, PTMs, and metabolites in Outline Significance layout.",
+                         style="font-size:13px; color:#53677d;"),
+                    ),
+                    ui.card(ui.card_header("Comparison dividers"),
+                            comparison_divider_settings(_appearance_preview_document(multi_comparison=True))),
                 ),
                 ui.div(
                     {"style": "flex:1; min-width:320px;"},
@@ -6476,7 +7509,7 @@ app_ui = ui.page_fluid(
                         "settings_gradient_preset",
                         "Color preset",
                         choices={
-                            "main_default": "Main Default (Yellow / Blue)",
+                            "main_default": "Main Default (Orange / Blue)",
                             "tan_turquoise": "Tan / Turquoise",
                             "orange_purple": "Orange / Purple",
                             "green_purple": "Green / Purple",
@@ -6490,8 +7523,14 @@ app_ui = ui.page_fluid(
                     ),
                     ui.output_ui("settings_gradient_table"),
                     ui.div(
+                        ui.tags.button({"type": "button", "class": "btn btn-outline-primary mk-gradient-add", "data-table-id": "settings_gradient_table_editor", "data-preview-id": "settings_gradient_preview"}, "+ Add row"),
+                        ui.span("✓", id="settings_apply_gradient_success", class_="gradient-apply-success", **{"aria-label": "Node gradient applied", "aria-hidden": "true"}),
+                        ui.tags.button({"id": "settings_apply_gradient", "type": "button", "class": "btn btn-success"}, "Apply node gradient"),
+                        class_="gradient-apply-actions",
+                    ),
+                    ui.div(
                         {"style": "display:none;"},
-                        ui.input_text("settings_gradient_stops_json", "Gradient stops payload", value="", width="100%"),
+                        ui.input_text("settings_gradient_stops_json", "Gradient stops payload", value=json.dumps({"rows": _default_gradient_stops()}, separators=(",", ":")), width="100%"),
                         ui.input_numeric(
                             "settings_max_negative",
                             "Max negative",
@@ -6518,11 +7557,47 @@ app_ui = ui.page_fluid(
                         ),
                     ),
                     ui.output_ui("settings_gradient_preview"),
+                    ui.tags.hr(),
+                    ui.div({"style": "font-weight:700; margin-bottom:6px;"}, "Outline gradient"),
+                    ui.input_checkbox("settings_outline_use_node_gradient", "Use node gradient for outlines", value=True),
+                    ui.p("Uncheck to color outline comparison values with their own gradient.", style="font-size:13px; color:#53677d;"),
+                    ui.div({"style": "display:none;"},
+                        ui.input_text("settings_outline_gradient_stops_json", None, value=json.dumps({"rows": _default_gradient_stops()}, separators=(",", ":"))),
+                        ui.input_checkbox("settings_outline_use_node_gradient_saved", None, value=True),
+                    ),
+                    ui.panel_conditional("!input.settings_outline_use_node_gradient",
+                    ui.input_select(
+                        "settings_outline_gradient_preset",
+                        "Color preset",
+                        choices={
+                            "main_default": "Main Default (Orange / Blue)",
+                            "tan_turquoise": "Tan / Turquoise",
+                            "orange_purple": "Orange / Purple",
+                            "green_purple": "Green / Purple",
+                            "red_blue": "Red / Blue",
+                            "pink_blue": "Pink / Blue",
+                            "yellow_pink": "Yellow / Pink",
+                            "brown_blue": "Brown / Blue",
+                            "custom": "Custom",
+                        },
+                        selected="main_default",
+                    ),
+
+                        ui.output_ui("settings_outline_gradient_table"),
+                        ui.output_ui("settings_outline_gradient_preview"),
+                    ),
+                    ui.div(
+                        ui.tags.button({"type": "button", "class": "btn btn-outline-primary mk-gradient-add", "data-table-id": "settings_outline_gradient_table_editor", "data-preview-id": "settings_outline_gradient_preview"}, "+ Add row"),
+                        ui.span("✓", id="settings_apply_outline_gradient_success", class_="gradient-apply-success", **{"aria-label": "Outline gradient applied", "aria-hidden": "true"}),
+                        ui.tags.button({"id": "settings_apply_outline_gradient", "type": "button", "class": "btn btn-success"}, "Apply outline gradient"),
+                        class_="gradient-apply-actions",
+                    ),
                     ),
                 ),
             ),
             value="settings",
         ),
+        ui.nav_panel("Help", build_help_page(), value="help"),
         id="bookmark_selector",
         selected="home",
     ),
@@ -6551,13 +7626,13 @@ def server(input, output, session):  # type: ignore[override]
         }
 
     protein_validation = reactive.Value(
-        {"status": "Upload a protein file to begin.", "errors": [], "valid": False, "comparisons": []}  # type: ignore[var-annotated]
+        {"status": "Upload a protein, PTM, or metabolite file to begin.", "errors": [], "valid": False, "comparisons": []}  # type: ignore[var-annotated]
     )
     ptm_validation = reactive.Value(
-        {"status": "PTM upload optional. Provide after protein if available.", "errors": [], "valid": False}  # type: ignore[var-annotated]
+        {"status": "No PTM file uploaded.", "errors": [], "valid": False}  # type: ignore[var-annotated]
     )
     metabolite_validation = reactive.Value(
-        {"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []}  # type: ignore[var-annotated]
+        {"status": "No metabolite file uploaded.", "errors": [], "valid": False, "comparisons": []}  # type: ignore[var-annotated]
     )
     nav_lock_status = reactive.Value("User mode: upload and validate files, then press Run to unlock other tabs.")
     validated_protein_dataset = reactive.Value(None)
@@ -6577,31 +7652,82 @@ def server(input, output, session):  # type: ignore[override]
     protein_upload_size_bytes = reactive.Value(0)
     ptm_upload_size_bytes = reactive.Value(0)
     metabolite_upload_size_bytes = reactive.Value(0)
+    ptm_input_states = {
+        'ptm': {'validation': ptm_validation, 'validated': validated_ptm_dataset,
+                'preview': ptm_preview_dataset, 'size': ptm_upload_size_bytes, 'path': ptm_dataset_path},
+        **{role: {'validation': reactive.Value({'valid': False, 'errors': [], 'status': 'Optional PTM file.'}),
+                  'validated': reactive.Value(None), 'preview': reactive.Value(None),
+                  'size': reactive.Value(0), 'path': reactive.Value(None)} for role in PTM_INPUT_SLOTS if role != 'ptm'},
+    }
+    processed_ptm_datasets = reactive.Value(())
+    unmeasured_proteins = reactive.Value(None)
+
+    def _pathway_proteins():
+        measured = protein_dataset.get()
+        return measured or unmeasured_proteins.get()
+
+    def _metabolite_only_run():
+        return bool(metabolite_dataset.get()) and not (protein_dataset.get() or processed_ptm_datasets.get())
+
+    def _has_validated_nonprotein_input():
+        return bool(metabolite_validation.get().get("valid")) or any(
+            state["validation"].get().get("valid") for state in ptm_input_states.values()
+        )
+
+    def _current_ptm_datasets():
+        with reactive.isolate():
+            return list(processed_ptm_datasets.get())
+
+    def _ptm_input_has_errors():
+        return any(_validation_has_explicit_error(state['validation'].get()) for state in ptm_input_states.values())
     psp_cache: Dict[str, Any] = {}
     kegg_cache: Dict[str, Dict[str, str]] = {}
     protein_kegg_warning = reactive.Value("")
+    species_filter_warning = reactive.Value("")
     ks_index = reactive.Value(_empty_ks_index())
-    pathway_score_cache = reactive.Value(
-        {
-            "status": "Pathway scoring pending.",
-            "species_code": "",
-            "index_file": "",
-            "index_files": {},
-            "fc_columns": [],
-            "selected_fc": "",
-            "results_by_fc": {},
-            "download_rows_by_fc": {},
-            "significance_mode": "both",
-            "positive_cutoff": 1.5,
-            "negative_cutoff": -1.5,
-            "updated_at": 0.0,
-        }
-    )
+    pathway_score_cache = reactive.Value({
+        'status': 'Submit validated inputs to calculate enrichment.',
+        'state': 'unavailable', 'fc_columns': [], 'results_by_fc': {}, 'download_rows_by_fc': {},
+    })
+    enrichment_session = EnrichmentSession()
+    session.on_ended(enrichment_session.close)
+    analysis_runtime = reactive.Value({
+        "processing": None, "enrichment": None, "enrichment_state": "not run"
+    })
+    analysis_run_id = reactive.Value(0)
+    processing_started_at = reactive.Value(None)
+    enrichment_started_at = reactive.Value(None)
+
+    @reactive.extended_task
+    async def _enrichment_job(ticket):
+        try:
+            return ticket, await enrichment_session.compute(ticket), None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return ticket, None, str(exc)
+
+    @reactive.Effect
+    def _publish_enrichment():
+        ticket, result, error = _enrichment_job.result()
+        if ticket.generation != enrichment_session.generation or ticket.cancelled.is_set():
+            return
+        if error:
+            enrichment_session.invalidate()
+            pathway_score_cache.set({"status": "ssGSEA3.0 enrichment failed: " + error, "state": "failed", "fc_columns": ticket.payload['comparisons'], "results_by_fc": {}, "download_rows_by_fc": {}})
+        elif enrichment_session.commit(ticket, result):
+            pathway_score_cache.set(cache_payload(ticket, result))
+        # Timing is diagnostic state, not a trigger to republish enrichment.
+        with reactive.isolate():
+            runtime = dict(analysis_runtime.get() or {})
+            started_at = enrichment_started_at.get()
+        if started_at is not None:
+            runtime["enrichment"] = max(0.0, time.monotonic() - started_at)
+        runtime["enrichment_state"] = "failed" if error else "complete"
+        analysis_runtime.set(runtime)
+
     pipeline_ready = reactive.Value(False)
     pipeline_running = reactive.Value(False)
-    mode_sync_in_progress = reactive.Value(False)
-    last_applied_input_mode = reactive.Value(None)
-    demo_species_sync_target = reactive.Value(None)
     run_guard_message = reactive.Value("")
     last_accepted_run_monotonic = reactive.Value(None)
     run_attempt_times_monotonic = reactive.Value([])
@@ -6660,13 +7786,8 @@ def server(input, output, session):  # type: ignore[override]
         except OSError:
             return 0
 
-    def _extract_upload_datapath(file_info: Any) -> str:
-        if isinstance(file_info, dict):
-            return str(file_info.get("datapath") or "")
-        return str(getattr(file_info, "datapath", "") or "")
-
     def _cleanup_upload_temp_file(path: str, reason: str) -> None:
-        safely_delete_temp_file(path, reason=reason)
+        delete_session_upload(session, path, reason=reason)
 
     def _write_session_preview_json(payload: Dict[str, Any]) -> None:
         try:
@@ -6676,25 +7797,12 @@ def server(input, output, session):  # type: ignore[override]
         except OSError as write_err:
             print(f"Warning: could not write session preview JSON: {write_err}")
 
-    def _clear_pathway_scores(status: str = "Pathway scoring pending.") -> None:
-        pathway_score_cache.set(
-            {
-                "status": status,
-                "species_code": "",
-                "index_file": "",
-                "index_files": {},
-                "fc_columns": [],
-                "selected_fc": "",
-                "results_by_fc": {},
-                "download_rows_by_fc": {},
-                "significance_mode": "both",
-                "positive_cutoff": 1.5,
-                "negative_cutoff": -1.5,
-                "updated_at": time.time(),
-            }
-        )
+    def _clear_pathway_scores(status: str = "Submit validated inputs to calculate enrichment.") -> None:
+        enrichment_session.invalidate()
+        _enrichment_job.cancel()
+        pathway_score_cache.set({"status": status, "state": "unavailable", "fc_columns": [], "results_by_fc": {}, "download_rows_by_fc": {}})
 
-    def _mark_pathway_scores_pending(status: str = "Run Fisher's Exact Test to score pathways.") -> None:
+    def _mark_pathway_scores_pending(status: str = "Submit validated inputs to calculate enrichment.") -> None:
         _clear_pathway_scores(status)
 
     def _status_has_blocking_error(status: Any) -> bool:
@@ -6728,13 +7836,18 @@ def server(input, output, session):  # type: ignore[override]
             sizes.append(("ptm", ptm_size))
         if metabolite_size > 0:
             sizes.append(("metabolite", metabolite_size))
+        sizes.extend((role, int(state['size'].get() or 0)) for role, state in ptm_input_states.items()
+                     if role != 'ptm' and int(state['size'].get() or 0) > 0)
         return sizes
 
     def _clear_live_user_datasets(score_status: str = "Validation complete. Click Run to process datasets.") -> None:
+        processed_ptm_datasets.set(())
+        unmeasured_proteins.set(None)
         protein_dataset.set(None)
         ptm_dataset.set(None)
         metabolite_dataset.set(None)
         protein_kegg_warning.set("")
+        species_filter_warning.set("")
         _reset_global_catalog_from_default()
         _write_debug_dump("user_protein_dataset_debug.txt", {"info": "Processed dataset not generated yet"})
         _write_debug_dump("user_ptm_dataset_debug.txt", {"info": "Processed dataset not generated yet"})
@@ -6742,8 +7855,6 @@ def server(input, output, session):  # type: ignore[override]
         _clear_pathway_scores(score_status)
 
     def _invalidate_user_run(score_status: str = "Validation complete. Click Run to process datasets.") -> None:
-        if _current_mode() == "demo":
-            return
         pipeline_ready.set(False)
         pipeline_running.set(False)
         run_guard_message.set("")
@@ -6770,63 +7881,11 @@ def server(input, output, session):  # type: ignore[override]
         return pd.DataFrame(normalized_rows, columns=headers, dtype=str)
 
 
-    def _fisher_right_tail(total_n: int, pathway_n: int, sig_n: int, sig_in_pathway: int) -> float:
-        if total_n <= 0 or pathway_n < 0 or sig_n < 0 or sig_in_pathway < 0:
-            return 1.0
-        if pathway_n > total_n or sig_n > total_n:
-            return 1.0
-        max_hits = min(pathway_n, sig_n)
-        if sig_in_pathway > max_hits:
-            return 1.0
-        min_hits = max(0, pathway_n - (total_n - sig_n))
-        if sig_in_pathway < min_hits:
-            return 1.0
 
-        def _log_choose(n: int, k: int) -> float:
-            if k < 0 or k > n:
-                return float("-inf")
-            return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
-
-        denom = _log_choose(total_n, pathway_n)
-        if not math.isfinite(denom):
-            return 1.0
-        p_val = 0.0
-        for hit_count in range(sig_in_pathway, max_hits + 1):
-            log_prob = _log_choose(sig_n, hit_count) + _log_choose(total_n - sig_n, pathway_n - hit_count) - denom
-            if math.isfinite(log_prob):
-                p_val += math.exp(log_prob)
-        return min(max(p_val, 0.0), 1.0)
-
-    def _benjamini_hochberg(values: List[Optional[float]]) -> List[Optional[float]]:
-        indexed = [(idx, float(val)) for idx, val in enumerate(values) if val is not None and math.isfinite(float(val))]
-        if not indexed:
-            return [None] * len(values)
-        indexed.sort(key=lambda item: item[1])
-        adjusted: List[Optional[float]] = [None] * len(values)
-        total = len(indexed)
-        running = 1.0
-        for rev_rank, (original_idx, p_val) in enumerate(reversed(indexed), start=1):
-            rank = total - rev_rank + 1
-            bh_val = min(running, (p_val * total) / rank)
-            running = bh_val
-            adjusted[original_idx] = min(max(bh_val, 0.0), 1.0)
-        return adjusted
 
     def _coerce_numeric_series(series: pd.Series) -> pd.Series:
         return pd.to_numeric(series.astype(str).str.strip(), errors="coerce")
 
-    def _fisher_significance_mask(
-        series: pd.Series,
-        positive_cutoff: float,
-        negative_cutoff: float,
-        mode: str = "both",
-    ) -> pd.Series:
-        active_mode = str(mode or "both").strip().lower()
-        if active_mode == "positive":
-            return series >= positive_cutoff
-        if active_mode == "negative":
-            return series <= negative_cutoff
-        return (series >= positive_cutoff) | (series <= negative_cutoff)
 
     def _pathway_uniprots(pathway: Dict[str, Any], index_nodes: Dict[str, Dict[str, Any]], gene_to_uniprot: Dict[str, List[str]]) -> set[str]:
         pathway_uniprots: set[str] = set()
@@ -6871,236 +7930,7 @@ def server(input, output, session):  # type: ignore[override]
     def _cst_pathway_id_from_name(name: str) -> str:
         return "cst_" + re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
 
-    def _build_cst_fisher_index(base_dir: Path) -> Dict[str, Any]:
-        grouped: Dict[str, Dict[str, Any]] = {}
-        for row in iter_effective_cst_modules(base_dir):
-            if not isinstance(row, dict):
-                continue
-            pathway_name = str(row.get("pathway") or "").strip()
-            protein_name = str(row.get("protein_module_name") or "").strip()
-            if not pathway_name or not protein_name:
-                continue
-            pathway_id = _cst_pathway_id_from_name(pathway_name)
-            pathway_entry = grouped.setdefault(
-                pathway_id,
-                {
-                    "pathway_id": pathway_id,
-                    "name": pathway_name,
-                    "modules": [],
-                },
-            )
-            uniprot_ids: List[str] = []
-            for field_name in ("psp_uniprot_ids", "backup_uniprot_ids"):
-                raw_val = str(row.get(field_name) or "")
-                for item in raw_val.split(";"):
-                    normalized = normalize_uniprot(item)
-                    if normalized and normalized not in uniprot_ids:
-                        uniprot_ids.append(normalized)
-            gene_symbols: List[str] = []
-            raw_genes = str(row.get("gene_symbols") or "")
-            for item in raw_genes.split(";"):
-                symbol = str(item or "").strip().upper()
-                if symbol and symbol not in gene_symbols:
-                    gene_symbols.append(symbol)
-            pathway_entry["modules"].append(
-                {
-                    "label": protein_name,
-                    "uniprot_ids": uniprot_ids,
-                    "gene_symbols": gene_symbols,
-                }
-            )
-        return {
-            "pathways": list(grouped.values()),
-            "nodes": {},
-        }
 
-    def _compute_fisher_pathway_rows(
-        prot_df: pd.DataFrame,
-        site_df: Optional[pd.DataFrame],
-        fc_col: str,
-        positive_cutoff: float,
-        negative_cutoff: float,
-        significance_mode: str,
-        index_sources: List[Tuple[str, Dict[str, Any], str]],
-        gene_map: Dict[str, List[str]],
-        site_fc_col: Optional[str] = None,
-    ) -> Tuple[Dict[str, Dict[str, Dict[str, Any]]], List[Dict[str, Any]]]:
-        protein_rows = prot_df.copy()
-        protein_id_col = protein_rows.columns[0]
-        protein_rows["_uniprot"] = protein_rows[protein_id_col].map(normalize_uniprot)
-        protein_rows = protein_rows[protein_rows["_uniprot"] != ""].copy()
-        protein_gene_col = protein_rows.columns[1] if len(protein_rows.columns) > 1 else None
-        protein_cst_uniprot_col, protein_cst_gene_col = _resolve_cst_ortholog_columns(list(protein_rows.columns))
-        if protein_gene_col:
-            protein_rows["_gene_symbol"] = (
-                protein_rows[protein_gene_col]
-                .astype(str)
-                .str.strip()
-                .str.upper()
-            )
-        else:
-            protein_rows["_gene_symbol"] = ""
-        if protein_cst_uniprot_col:
-            protein_rows["_cst_uniprot"] = protein_rows[protein_cst_uniprot_col].map(normalize_uniprot)
-        else:
-            protein_rows["_cst_uniprot"] = protein_rows["_uniprot"]
-        if protein_cst_gene_col:
-            protein_rows["_cst_gene_symbol"] = (
-                protein_rows[protein_cst_gene_col]
-                .astype(str)
-                .str.strip()
-                .str.upper()
-            )
-        elif protein_cst_uniprot_col:
-            protein_rows["_cst_gene_symbol"] = ""
-        else:
-            protein_rows["_cst_gene_symbol"] = protein_rows["_gene_symbol"]
-        protein_rows["_fc"] = _coerce_numeric_series(protein_rows[fc_col])
-        protein_rows["_significant"] = _fisher_significance_mask(
-            protein_rows["_fc"],
-            positive_cutoff,
-            negative_cutoff,
-            significance_mode,
-        )
-        protein_rows = protein_rows.drop_duplicates(subset=["_uniprot"], keep="first")
-
-        protein_uniprots = set(protein_rows["_uniprot"].tolist())
-        significant_protein_uniprots = set(protein_rows.loc[protein_rows["_significant"], "_uniprot"].tolist())
-        total_proteins = int(len(protein_uniprots))
-        significant_proteins = int(len(significant_protein_uniprots)) if total_proteins else 0
-        protein_cst_uniprots = set(
-            str(item or "").strip()
-            for item in protein_rows["_cst_uniprot"].tolist()
-            if str(item or "").strip()
-        )
-        significant_protein_cst_uniprots = set(
-            str(item or "").strip()
-            for item in protein_rows.loc[protein_rows["_significant"], "_cst_uniprot"].tolist()
-            if str(item or "").strip()
-        )
-        total_cst_proteins = int(len(protein_cst_uniprots))
-        significant_cst_proteins = int(len(significant_protein_cst_uniprots)) if total_cst_proteins else 0
-
-        effective_gene_map: Dict[str, List[str]] = {
-            str(key or "").strip().upper(): list(dict.fromkeys(str(item or "").strip().upper() for item in values if str(item or "").strip()))
-            for key, values in (gene_map or {}).items()
-            if str(key or "").strip()
-        }
-        if protein_gene_col:
-            for row in protein_rows.itertuples(index=False):
-                row_map = dict(zip(protein_rows.columns, row))
-                symbol = str(row_map.get("_gene_symbol") or "").strip().upper()
-                uni = normalize_uniprot(row_map.get("_uniprot"))
-                if not symbol or not uni:
-                    continue
-                bucket = effective_gene_map.setdefault(symbol, [])
-                if uni not in bucket:
-                    bucket.append(uni)
-        effective_cst_gene_map: Dict[str, List[str]] = {}
-        if not protein_cst_uniprot_col:
-            effective_cst_gene_map = {key: list(values) for key, values in effective_gene_map.items()}
-        for row in protein_rows.itertuples(index=False):
-            row_map = dict(zip(protein_rows.columns, row))
-            symbol = str(row_map.get("_cst_gene_symbol") or "").strip().upper()
-            uni = normalize_uniprot(row_map.get("_cst_uniprot"))
-            if not symbol or not uni:
-                continue
-            bucket = effective_cst_gene_map.setdefault(symbol, [])
-            if uni not in bucket:
-                bucket.append(uni)
-
-        site_rows = pd.DataFrame()
-        total_sites = 0
-        significant_sites = 0
-        total_cst_sites = 0
-        significant_cst_sites = 0
-        if site_df is not None and not site_df.empty:
-            site_rows = site_df.copy()
-            site_uniprot_col = site_rows.columns[0]
-            site_rows["_parent_uniprot"] = site_rows[site_uniprot_col].map(normalize_uniprot)
-            site_rows = site_rows[site_rows["_parent_uniprot"] != ""].copy()
-            site_cst_uniprot_col, _site_cst_gene_col = _resolve_cst_ortholog_columns(list(site_rows.columns))
-            if site_cst_uniprot_col:
-                site_rows["_parent_cst_uniprot"] = site_rows[site_cst_uniprot_col].map(normalize_uniprot)
-            else:
-                site_rows["_parent_cst_uniprot"] = site_rows["_parent_uniprot"]
-            active_site_fc_col = site_fc_col if site_fc_col and site_fc_col in site_rows.columns else None
-            if active_site_fc_col:
-                site_rows["_fc"] = _coerce_numeric_series(site_rows[active_site_fc_col])
-                site_rows["_significant"] = _fisher_significance_mask(
-                    site_rows["_fc"],
-                    positive_cutoff,
-                    negative_cutoff,
-                    significance_mode,
-                )
-            else:
-                site_rows["_significant"] = False
-            total_sites = int(len(site_rows))
-            significant_sites = int(site_rows["_significant"].sum()) if total_sites else 0
-            cst_site_mask = site_rows["_parent_cst_uniprot"].astype(str).str.strip() != ""
-            total_cst_sites = int(cst_site_mask.sum())
-            significant_cst_sites = int((site_rows["_significant"] & cst_site_mask).sum()) if total_cst_sites else 0
-
-        combined_rows: List[Dict[str, Any]] = []
-        nested_rows: Dict[str, Dict[str, Dict[str, Any]]] = {}
-        for source_key, source_index, _source_file in index_sources:
-            source_rows: Dict[str, Dict[str, Any]] = {}
-            is_cst_source = str(source_key or "").strip().lower() == "cst"
-            active_gene_map = effective_cst_gene_map if is_cst_source else effective_gene_map
-            active_protein_uniprots = protein_cst_uniprots if is_cst_source else protein_uniprots
-            active_significant_protein_uniprots = significant_protein_cst_uniprots if is_cst_source else significant_protein_uniprots
-            active_total_proteins = total_cst_proteins if is_cst_source else total_proteins
-            active_significant_proteins = significant_cst_proteins if is_cst_source else significant_proteins
-            active_site_key = "_parent_cst_uniprot" if is_cst_source else "_parent_uniprot"
-            active_total_sites = total_cst_sites if is_cst_source else total_sites
-            active_significant_sites = significant_cst_sites if is_cst_source else significant_sites
-            for pathway in list(source_index.get("pathways", [])):
-                pathway_id = str(pathway.get("pathway_id", "")).strip().lower()
-                if not pathway_id:
-                    continue
-                pathway_name = str(pathway.get("name") or pathway_id).strip()
-                pathway_uniprots = _pathway_uniprots(pathway, source_index.get("nodes", {}), active_gene_map)
-                proteins_in_dataset = active_protein_uniprots & pathway_uniprots
-                sig_proteins_in_path = active_significant_protein_uniprots & pathway_uniprots
-                pathway_protein_total = len(proteins_in_dataset)
-                sig_protein_in_pathway = len(sig_proteins_in_path)
-                protein_p = _fisher_right_tail(active_total_proteins, pathway_protein_total, active_significant_proteins, sig_protein_in_pathway) if active_total_proteins else None
-
-                pathway_site_total = 0
-                sig_site_in_pathway = 0
-                site_p: Optional[float] = None
-                if active_total_sites and not site_rows.empty:
-                    valid_site_mask = site_rows[active_site_key].astype(str).str.strip() != ""
-                    in_path_mask = valid_site_mask & site_rows[active_site_key].isin(pathway_uniprots)
-                    pathway_site_total = int(in_path_mask.sum())
-                    if pathway_site_total:
-                        sig_site_in_pathway = int((site_rows["_significant"] & in_path_mask).sum())
-                    site_p = _fisher_right_tail(active_total_sites, pathway_site_total, active_significant_sites, sig_site_in_pathway)
-
-                row = {
-                    "pathway_source": source_key,
-                    "pathway_id": pathway_id,
-                    "name": pathway_name,
-                    "prot_dataset_total": active_total_proteins,
-                    "prot_pathway_total": pathway_protein_total,
-                    "prot_significant_total": active_significant_proteins,
-                    "prot_significant_in_pathway": sig_protein_in_pathway,
-                    "prot_fisher_p": protein_p,
-                    "phos_dataset_total": active_total_sites,
-                    "phos_pathway_total": pathway_site_total,
-                    "phos_significant_total": active_significant_sites,
-                    "phos_significant_in_pathway": sig_site_in_pathway,
-                    "phos_fisher_p": site_p,
-                    "positive_cutoff": positive_cutoff,
-                    "negative_cutoff": negative_cutoff,
-                    "significance_mode": significance_mode,
-                    "comparison_column": fc_col,
-                }
-                combined_rows.append(row)
-                source_rows[pathway_id] = row
-            nested_rows[source_key] = source_rows
-
-        return nested_rows, combined_rows
 
     def _resolve_kegg_index_file_for_species(species_code: str) -> str:
         code = (species_code or "").strip().lower()
@@ -7176,15 +8006,6 @@ def server(input, output, session):  # type: ignore[override]
             pass
         return ""
 
-    def _load_cst_fisher_index(path: Path) -> Dict[str, Any]:
-        with open(path, "r", encoding="utf-8") as fh:
-            payload = json.load(fh)
-        if not isinstance(payload, dict):
-            raise ValueError(f"Invalid CST Fisher index format in {path}")
-        pathways = payload.get("pathways")
-        if not isinstance(pathways, list):
-            raise KeyError("Pathway index missing key: pathways")
-        return payload
 
     def _resolve_gene_to_uniprot_file_for_species(species_code: str) -> str:
         code = (species_code or "").strip().lower()
@@ -7199,151 +8020,41 @@ def server(input, output, session):  # type: ignore[override]
                 return path
         return ""
 
-    def _refresh_pathway_scores(
-        selected_fc: Optional[str] = None,
-        *,
-        species_selection: Optional[str] = None,
-    ) -> None:
+    def _refresh_pathway_scores(selected_fc=None, *, species_selection=None) -> None:
+        # Invoked only by input submission, never by table/viewer
+        # selection. Snapshot reactive data before starting a background task.
         with reactive.isolate():
-            protein_ok = bool(protein_validation.get().get("valid"))
+            if _metabolite_only_run():
+                _clear_pathway_scores("Pathway enrichment requires protein or PTM measurements.")
+                runtime = dict(analysis_runtime.get() or {})
+                runtime.update(enrichment=None, enrichment_state="not run")
+                analysis_runtime.set(runtime)
+                return
             protein_data = protein_dataset.get()
-            ptm_ok = bool(ptm_validation.get().get("valid"))
-            ptm_data = ptm_dataset.get() if ptm_ok else None
-            resolved_species_selection = (
-                species_selection
-                if species_selection is not None
-                else _get_input_value(input, "input_species")
-            )
-            _species_choice, species_info = _resolve_species(resolved_species_selection)
-            current_mode = _current_mode()
-            significance_mode = str(_get_input_value(input, "web_fisher_sig_mode") or "both").strip().lower()
-            if significance_mode not in {"both", "positive", "negative"}:
-                significance_mode = "both"
-            positive_cutoff = abs(_to_float(_get_input_value(input, "web_fisher_sig_pos"), 1.5))
-            negative_cutoff = -abs(_to_float(_get_input_value(input, "web_fisher_sig_neg"), -1.5))
-            existing_score_cache = dict(pathway_score_cache.get() or {})
-
-        if not protein_ok or not protein_data:
-            _clear_pathway_scores("Pathway scoring waiting for validated inputs and Run.")
-            return
-
-        species_code = (species_info.get("code") or "").strip().lower()
-        kegg_index_file = _resolve_kegg_index_file_for_species(species_code)
-        wikipathways_index_file = _resolve_wikipathways_index_file_for_species(species_code)
-        cst_index_file = _resolve_cst_index_file_for_species(species_code)
-        cst_ai_dir = Path(BASE_DIR).resolve().parent / "stored_pathways" / "cst"
-        cst_available = bool(cst_index_file) or cst_ai_dir.exists()
-        if not kegg_index_file and not wikipathways_index_file and not cst_available:
-            _clear_pathway_scores(f"No pathway index files found for species '{species_code}' in index_files.")
-            return
-
-        prot_df = _dataset_to_df(protein_data)
-        site_df = _dataset_to_df(ptm_data) if ptm_data else None
-        if prot_df.empty:
-            _clear_pathway_scores("Protein dataset is empty after parsing; pathway scoring skipped.")
-            return
-
-        fc_columns = [c for c in list(prot_df.columns) if str(c).startswith("C:")]
-        if not fc_columns:
-            _clear_pathway_scores("No protein main columns (C:) were found for pathway scoring.")
-            return
-
-        if selected_fc and selected_fc in fc_columns:
-            ordered_fc_cols = [selected_fc]
-            active_selected_fc = selected_fc
-        else:
-            ordered_fc_cols = [fc_columns[0]]
-            active_selected_fc = ordered_fc_cols[0]
-
+            ptm_data = _current_ptm_datasets()
+            _, species_info = _resolve_species(species_selection if species_selection is not None else input_species_selection())
         try:
-            gene_map_file = _resolve_gene_to_uniprot_file_for_species(species_code)
-            gene_map = build_gene_to_uniprot_map(Path(gene_map_file)) if gene_map_file else {}
-            index_sources: List[Tuple[str, Dict[str, Any], str]] = []
-            if kegg_index_file:
-                index_sources.append(("kegg", load_kegg_index(Path(kegg_index_file)), kegg_index_file))
-            if wikipathways_index_file:
-                index_sources.append(("wikipathways", load_kegg_index(Path(wikipathways_index_file)), wikipathways_index_file))
-            if cst_index_file:
-                index_sources.append(("cst", _load_cst_fisher_index(Path(cst_index_file)), cst_index_file))
-            elif cst_ai_dir.exists():
-                index_sources.append(("cst", _build_cst_fisher_index(cst_ai_dir), str(cst_ai_dir)))
-
-            same_context = (
-                str(existing_score_cache.get("species_code") or "").strip().lower() == species_code
-                and str(existing_score_cache.get("significance_mode") or "both").strip().lower() == significance_mode
-                and abs(abs(_to_float(existing_score_cache.get("positive_cutoff"), 1.5)) - positive_cutoff) < 1e-9
-                and abs((-abs(_to_float(existing_score_cache.get("negative_cutoff"), -1.5))) - negative_cutoff) < 1e-9
-            )
-            results_by_fc: Dict[str, Dict[str, Dict[str, Dict[str, Any]]]] = (
-                dict(existing_score_cache.get("results_by_fc") or {}) if same_context else {}
-            )
-            download_rows_by_fc: Dict[str, List[Dict[str, Any]]] = (
-                dict(existing_score_cache.get("download_rows_by_fc") or {}) if same_context else {}
-            )
-            site_headers = list(site_df.columns) if site_df is not None and not site_df.empty else []
-
-            for fc_col in ordered_fc_cols:
-                if fc_col in results_by_fc and fc_col in download_rows_by_fc:
-                    continue
-                site_fc_col = fc_col if site_df is not None and fc_col in site_headers else None
-                source_maps, flat_rows = _compute_fisher_pathway_rows(
-                    prot_df=prot_df,
-                    site_df=site_df,
-                    fc_col=fc_col,
-                    positive_cutoff=positive_cutoff,
-                    negative_cutoff=negative_cutoff,
-                    significance_mode=significance_mode,
-                    index_sources=index_sources,
-                    gene_map=gene_map,
-                    site_fc_col=site_fc_col,
-                )
-                results_by_fc[fc_col] = source_maps
-                download_rows_by_fc[fc_col] = flat_rows
-
-            index_files_obj: Dict[str, str] = {}
-            if kegg_index_file:
-                index_files_obj["kegg"] = kegg_index_file
-            if wikipathways_index_file:
-                index_files_obj["wikipathways"] = wikipathways_index_file
-            if cst_index_file:
-                index_files_obj["cst"] = cst_index_file
-            elif cst_ai_dir.exists():
-                index_files_obj["cst"] = str(cst_ai_dir)
-            source_label = ", ".join(sorted(index_files_obj.keys())) if index_files_obj else "none"
-
-            pathway_score_cache.set(
-                {
-                    "status": (
-                        f"Pathway scoring complete ({len(results_by_fc)} of {len(fc_columns)} main columns cached, "
-                        f"sources={source_label}, mode={current_mode}, "
-                        f"fisher={significance_mode}, cutoffs={positive_cutoff:g}/{negative_cutoff:g})."
-                    ),
-                    "species_code": species_code,
-                    "index_file": kegg_index_file or wikipathways_index_file or "",
-                    "index_files": index_files_obj,
-                    "fc_columns": list(fc_columns),
-                    "selected_fc": active_selected_fc,
-                    "results_by_fc": results_by_fc,
-                    "download_rows_by_fc": download_rows_by_fc,
-                    "significance_mode": significance_mode,
-                    "positive_cutoff": positive_cutoff,
-                    "negative_cutoff": negative_cutoff,
-                    "updated_at": time.time(),
-                }
-            )
+            ticket = enrichment_session.begin(protein_data, ptm_data, species_info['code'])
+            if ticket is None:
+                return
+            _enrichment_job.cancel()
+            enrichment_started_at.set(time.monotonic())
+            runtime = dict(analysis_runtime.get() or {})
+            runtime.update(enrichment=None, enrichment_state="running")
+            analysis_runtime.set(runtime)
+            pathway_score_cache.set({"status": "Calculating ssGSEA3.0 enrichment for all comparisons...", "state": "running", "fc_columns": ticket.payload['comparisons'], "results_by_fc": {}, "download_rows_by_fc": {}})
+            _enrichment_job.invoke(ticket)
         except Exception as exc:
-            print(f"Warning: pathway scoring failed: {exc}")
-            _clear_pathway_scores("Pathway scoring failed.")
+            runtime = dict(analysis_runtime.get() or {})
+            runtime.update(enrichment=None, enrichment_state="failed to start")
+            analysis_runtime.set(runtime)
+            _clear_pathway_scores("Enrichment could not start: " + str(exc))
 
     def _active_bookmark() -> str:
         active = _get_input_value(input, "bookmark_selector")
         if active in {cfg["key"] for cfg in BOOKMARK_CONFIGS}:
             return active
         return BOOKMARK_CONFIGS[0]["key"]
-
-    def _current_mode() -> str:
-        mode = _get_input_value(input, "input_mode")
-        return str(mode or "user").lower()
 
     def _finalize_custom_export(prefix: str, snapshot: Dict[str, Any]) -> None:
         if prefix not in bookmark_state:
@@ -7401,24 +8112,7 @@ def server(input, output, session):  # type: ignore[override]
             print(f"Warning: dataset preview load failed: {exc}")
             return {"error": "File could not be parsed as tabular text."}
 
-    def _fill_blank_gene_with_uniprot(dataset: Dict[str, Any]) -> Dict[str, Any]:
-        """For protein datasets, fill blank gene symbol cells with UniProt IDs."""
-        headers = list(dataset.get("headers") or [])
-        rows = list(dataset.get("rows") or [])
-        if len(headers) < 2 or not rows:
-            return dataset
-        for row in rows:
-            if len(row) < 2:
-                row.extend([""] * (2 - len(row)))
-            uniprot = str(row[0] or "").strip()
-            gene = str(row[1] or "").strip()
-            if uniprot and not gene:
-                row[1] = uniprot
-        dataset["rows"] = rows
-        return dataset
-
-
-    def _validate_metabolite_file(path: str, protein_comparisons: Sequence[str]) -> Namespace:
+    def _validate_metabolite_file(path: str, required_comparisons: Sequence[str]) -> Namespace:
         errors: List[str] = []
         dataset = _load_dataset(path)
         if dataset.get("error"):
@@ -7433,14 +8127,27 @@ def server(input, output, session):  # type: ignore[override]
         tooltip_columns = [h for h in headers if str(h).startswith("T:")]
         if not fc_columns:
             errors.append("Metabolite file requires at least one comparison column beginning with 'C:'.")
-        expected = [str(c or "").strip() for c in list(protein_comparisons or []) if str(c or "").strip()]
+        numeric_columns = [
+            (idx, header) for idx, header in enumerate(headers)
+            if header.startswith(("C:", "O:"))
+        ]
+        for row_idx, row in enumerate(rows, start=2):
+            for col_idx, header in numeric_columns:
+                cell = str(row[col_idx] or "").strip() if col_idx < len(row) else ""
+                if not cell or cell.lower() in {"na", "nan"}:
+                    continue
+                if not is_finite_measurement_value(cell):
+                    errors.append(
+                        f"Row {row_idx}, Column {col_idx + 1} ({header}) must be a finite number, NA, or NaN. Found '{cell}'."
+                    )
+        expected = [str(c or "").strip() for c in list(required_comparisons or []) if str(c or "").strip()]
         if expected:
             missing = [col for col in expected if col not in fc_columns]
             extra = [col for col in fc_columns if col not in expected]
             if missing:
-                errors.append("Missing Comparison columns present in protein file: " + ", ".join(missing) + ".")
+                errors.append("Missing comparison columns from the alignment: " + ", ".join(missing) + ".")
             if extra:
-                errors.append("Metabolite comparison columns must match the Protein dataset exactly. Unexpected columns: " + ", ".join(extra) + ".")
+                errors.append("Metabolite comparison columns must match the alignment. Unexpected columns: " + ", ".join(extra) + ".")
         summary = {
             "rows": len(rows),
             "comparisons": len(fc_columns),
@@ -7519,7 +8226,7 @@ def server(input, output, session):  # type: ignore[override]
                 idx = header_map.get(header_name)
                 if idx is not None:
                     problem_indexes.add(idx)
-            missing_match = re.search(r"Missing Comparison columns present in protein file:\s*(.+)\.", text)
+            missing_match = re.search(r"Missing comparison columns from the alignment:\s*(.+)\.", text)
             if missing_match:
                 for part in missing_match.group(1).split(","):
                     idx = header_map.get(part.strip())
@@ -7579,7 +8286,7 @@ def server(input, output, session):  # type: ignore[override]
                         ),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Put the protein identifier for each Protein or PTM row in the first column. The header name can be anything.",
+                            "Choose the column containing the protein identifier. It can appear anywhere in the file; review the suggested mapping before continuing.",
                         ),
                     ),
                     ui.div(
@@ -7591,7 +8298,7 @@ def server(input, output, session):  # type: ignore[override]
                         ),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Put the matching gene symbol or display label in the second column of the Protein file. The header name can be anything.",
+                            "Choose the gene symbol or display-label column in the Protein file. It can appear anywhere in the file.",
                         ),
                     ),
                     ui.div(
@@ -7603,7 +8310,7 @@ def server(input, output, session):  # type: ignore[override]
                         ),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Put the modified residue position for each PTM entry in the second column of the PTM file. The header name can be anything.",
+                            "Choose the modified residue position column in each PTM file. It can appear anywhere in the file.",
                         ),
                     ),
                     ui.div(
@@ -7615,7 +8322,7 @@ def server(input, output, session):  # type: ignore[override]
                         ),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Use log2 fold-change values comparing two conditions. Each comparison header must start with 'C:' and comparison headers must match between datasets.",
+                            "Choose measurement columns, then match each one to a protein comparison. Comparison headers do not need a special prefix in the Input tab.",
                         ),
                     ),
                     ui.div(
@@ -7627,7 +8334,7 @@ def server(input, output, session):  # type: ignore[override]
                         ),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Put the HMDB identifier for each metabolite in the first column of the metabolite file. The header name can be anything.",
+                            "Choose the HMDB identifier column in the metabolite file. It can appear anywhere in the file.",
                         ),
                     ),
                     ui.div(
@@ -7635,7 +8342,7 @@ def server(input, output, session):  # type: ignore[override]
                         ui.div({"class": "input-preview-guide-pill-title"}, "Tooltip"),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Optional tooltip or descriptive columns. These headers should start with 'T:'.",
+                            "Optional columns with notes or other details to retain in the tooltip. Select them in the Input mapping.",
                         ),
                     ),
                     ui.div(
@@ -7643,7 +8350,7 @@ def server(input, output, session):  # type: ignore[override]
                         ui.div({"class": "input-preview-guide-pill-title"}, "Dual-Comparison"),
                         ui.div(
                             {"class": "input-preview-guide-pill-text"},
-                            "Optional outline columns. These headers should start with 'O:' and correspond to a comparison header. Quantitative values are displayed on the outline of nodes.",
+                            "Optional quantitative columns used for outline values. Select and align them in the Input mapping.",
                         ),
                     ),
                 ),
@@ -7684,7 +8391,7 @@ def server(input, output, session):  # type: ignore[override]
         resolved_species_selection = (
             species_selection
             if species_selection is not None
-            else _get_input_value(input, "input_species")
+            else input_species_selection()
         )
         species_choice, species_info = _resolve_species(resolved_species_selection)
         protein_cfg = data_override.get("protein", {}) if isinstance(data_override, dict) else {}
@@ -7776,6 +8483,75 @@ def server(input, output, session):  # type: ignore[override]
         state["export_snapshot"].set(snapshot)
         _finalize_custom_export(prefix, snapshot)
 
+    @reactive.Effect
+    @reactive.event(input.viewer_tab_snapshot)
+    def _persist_viewer_tab_snapshot():
+        message = _get_input_value(input, "viewer_tab_snapshot") or {}
+        prefix = str(message.get("prefix") or "")
+        snapshot = message.get("payload")
+        if prefix not in bookmark_state or not isinstance(snapshot, dict):
+            return
+        state = bookmark_state[prefix]
+        current = state["json"].get()
+        if not isinstance(current, dict):
+            return
+        current_token = str(current.get("_persist_token") or "")
+        incoming_token = str(message.get("persist_token") or "")
+        if current_token != incoming_token:
+            return
+        # A tab switch only checkpoints the live editor. Mutate the stored
+        # payload without invalidating the reactive viewer output; calling
+        # state["json"].set here tears down and rebuilds the SVG on return.
+        if str(message.get("viewer_kind") or "").strip().lower() == "cst":
+            cst_payload = current.get("_cst_payload")
+            if not isinstance(cst_payload, dict):
+                return
+            cst_payload["initial_editable_nodes"] = copy.deepcopy(snapshot.get("editableNodes", []))
+            cst_payload["initial_editable_edges"] = copy.deepcopy(snapshot.get("editableEdges", []))
+            cst_payload["initial_groups"] = copy.deepcopy(snapshot.get("groups", []))
+            cst_payload["initial_auto_ptm_placements"] = copy.deepcopy(snapshot.get("autoPtmPlacements"))
+            cst_payload["disable_pdf_reader"] = bool(snapshot.get("disablePdfReader"))
+            return
+        for key in ("general_data", "protbox_data", "protein_data", "groups", "arrows", "compound_data", "text_data"):
+            if key in snapshot:
+                current[key] = copy.deepcopy(snapshot[key])
+
+    @reactive.Effect
+    @reactive.event(input.viewer_appearance_changed)
+    def _persist_viewer_appearance():
+        message = _get_input_value(input, "viewer_appearance_changed") or {}
+        prefix = str(message.get("prefix") or "")
+        if prefix not in bookmark_state:
+            return
+        appearance = _sanitize_appearance_settings(message.get("appearance"))
+        state = bookmark_state[prefix]
+        current = state["json"].get()
+        if not isinstance(current, dict) or not appearance:
+            return
+        # Appearance is already applied directly to the mounted SVG by the
+        # browser API. Persist it into the existing payload without setting
+        # state["json"] again: that reactive update rebuilds the viewer and
+        # discards live edits such as moved nodes and PTMs.
+        settings = current.setdefault("general_data", {}).setdefault("settings", {})
+        overrides = settings.setdefault("appearance_overrides", {})
+        overrides[prefix] = appearance
+
+    @reactive.Effect
+    @reactive.event(input.viewer_appearance_import)
+    async def _validate_viewer_appearance_import():
+        message = _get_input_value(input, "viewer_appearance_import") or {}
+        if not isinstance(message, dict):
+            return
+        prefix = str(message.get("prefix") or "")
+        if prefix not in bookmark_state:
+            return
+        reply = {"prefix": prefix, "requestId": message.get("requestId")}
+        try:
+            reply["settings"] = _validate_appearance_settings_document(message.get("document"))
+        except ValueError as exc:
+            reply["error"] = str(exc)
+        await session.send_custom_message("mk_appearance_import_result", reply)
+
     def _split_multi_ids(raw: Any) -> List[str]:
         if raw in (None, ""):
             return []
@@ -7845,7 +8621,7 @@ def server(input, output, session):  # type: ignore[override]
             site_label = _clean_site_label(site)
             if not uniprot:
                 continue
-            sub_key = f"{uniprot}:{site}" if site else uniprot
+            sub_key = str(row_map.get('T: PTM Observation ID') or (f"{uniprot}:{site}" if site else uniprot))
             ptms_by_uniprot.setdefault(uniprot, []).append(row_map)
             vivo_ids = _split_multi_ids(row_map.get(vivo_col, ""))
             vitro_ids = _split_multi_ids(row_map.get(vitro_col, ""))
@@ -7898,8 +8674,8 @@ def server(input, output, session):  # type: ignore[override]
             ks_index.set(_empty_ks_index())
             return
         with reactive.isolate():
-            ptm_data = ptm_dataset.get()
-            prot_data = protein_dataset.get()
+            ptm_data = combined_ptm_table(_current_ptm_datasets(), modification_type='phosphorylation')
+            prot_data = _pathway_proteins()
         ks_index.set(_build_ks_index(ptm_data, prot_data))
 
     def _get_psp_map():
@@ -7938,202 +8714,20 @@ def server(input, output, session):  # type: ignore[override]
             },
         )
 
-    def _apply_outline_width_defaults(protein_headers: Optional[Sequence[str]] = None, ptm_headers: Optional[Sequence[str]] = None) -> None:
-        try:
-            if protein_headers is not None:
-                session.send_input_message(
-                    "settings_prot_outline_width",
-                    {"value": 3 if _has_outline_columns(protein_headers) else 1},
-                )
-            if ptm_headers is not None:
-                session.send_input_message(
-                    "settings_ptm_outline_width",
-                    {"value": 3 if _has_outline_columns(ptm_headers) else 1},
-                )
-        except Exception as exc:
-            print(f"Warning: failed to apply outline width defaults: {exc}")
-
-    async def _load_demo_datasets():
-        """Load bundled demo protein/PTM files so Demo mode behaves like preloaded uploads."""
-        missing = []
-        if not os.path.exists(SAMPLE_PROTEIN_FILE):
-            missing.append(f"Protein file not found: {SAMPLE_PROTEIN_FILE}")
-        if not os.path.exists(SAMPLE_PTM_FILE):
-            missing.append(f"PTM file not found: {SAMPLE_PTM_FILE}")
-        if missing:
-            protein_validation.set({"status": "Demo mode files missing.", "errors": missing, "valid": False, "comparisons": []})
-            ptm_validation.set({"status": "Demo mode files missing.", "errors": missing, "valid": False})
-            validated_protein_dataset.set(None)
-            validated_ptm_dataset.set(None)
-            validated_metabolite_dataset.set(None)
-            protein_dataset.set(None)
-            ptm_dataset.set(None)
-            metabolite_dataset.set(None)
-            protein_preview_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            _reset_global_catalog_from_default()
-            pipeline_running.set(False)
-            pipeline_ready.set(False)
-            nav_lock_status.set("Demo mode: sample files missing. Navigation locked.")
-            _clear_pathway_scores("Demo datasets missing; pathway scoring unavailable.")
-            return
-
-        try:
-            prot_result = validate_protein_file(SAMPLE_PROTEIN_FILE)
-            if not prot_result.valid:
-                protein_validation.set({"status": "Demo protein file failed validation.", "errors": prot_result.errors, "valid": False, "comparisons": []})
-                ptm_validation.set({"status": "PTM upload disabled until demo protein is valid.", "errors": [], "valid": False})
-                metabolite_validation.set({"status": "Metabolite upload optional. Sample metabolite file available below.", "errors": [], "valid": False, "comparisons": []})
-                validated_protein_dataset.set(None)
-                validated_ptm_dataset.set(None)
-                validated_metabolite_dataset.set(None)
-                protein_dataset.set(None)
-                ptm_dataset.set(None)
-                metabolite_dataset.set(None)
-                protein_preview_dataset.set(None)
-                ptm_preview_dataset.set(None)
-                metabolite_preview_dataset.set(None)
-                _reset_global_catalog_from_default()
-                pipeline_running.set(False)
-                pipeline_ready.set(False)
-                nav_lock_status.set("Demo mode: sample protein validation failed.")
-                _clear_pathway_scores("Demo protein validation failed; pathway scoring unavailable.")
-                return
-
-            species_choice = DEMO_SPECIES
-            species_info = SPECIES_CHOICES.get(DEMO_SPECIES, SPECIES_CHOICES.get(DEFAULT_SPECIES, {}))
-            current_species = str(_get_input_value(input, "input_species") or "").strip().lower()
-            if species_choice and current_species != species_choice:
-                demo_species_sync_target.set(species_choice)
-                try:
-                    session.send_input_message("input_species", {"value": species_choice})
-                except Exception:
-                    demo_species_sync_target.set(None)
-                    raise
-            species_code = species_info.get("code", "") or SPECIES_CHOICES.get(DEFAULT_SPECIES, {}).get("code", "hsa")
-            print(f"Demo mode: loading sample datasets for species '{species_choice}' code '{species_code}'")
-
-            demo_prot_payload = _fill_blank_gene_with_uniprot(_load_dataset(SAMPLE_PROTEIN_FILE))
-            protein_preview_dataset.set(demo_prot_payload)
-            _apply_outline_width_defaults(protein_headers=demo_prot_payload.get("headers") or [])
-            try:
-                demo_prot_payload = annotate_protein_with_kegg(demo_prot_payload, species_code, _get_kegg_map(species_code))
-            except Exception as exc:
-                print(f"Warning: demo protein KEGG annotation failed: {exc}")
-            try:
-                demo_prot_payload = _annotate_dataset_with_human_orthologs(demo_prot_payload, species_code)
-            except Exception as exc:
-                print(f"Warning: demo protein human ortholog annotation failed: {exc}")
-            protein_dataset.set(demo_prot_payload)
-            protein_dataset_path.set(os.path.basename(SAMPLE_PROTEIN_FILE))
-            protein_upload_size_bytes.set(_upload_file_size_bytes(SAMPLE_PROTEIN_FILE))
-            protein_validation.set({
-                "status": (
-                    f"Demo protein loaded. Rows: {prot_result.summary.get('rows', 0)}, "
-                    f"Comparison columns: {prot_result.summary.get('comparisons', 0)}, "
-                    f"Tooltip columns: {prot_result.summary.get('tooltips', 0)}."
-                ),
-                "errors": [],
-                "valid": True,
-                "comparisons": prot_result.comparisons,
-            })
-            _write_debug_dump("user_protein_dataset_debug.txt", demo_prot_payload)
-
-            ptm_result = validate_ptm_file(SAMPLE_PTM_FILE, prot_result.comparisons)
-            if not ptm_result.valid:
-                ptm_validation.set({"status": "Demo PTM file failed validation.", "errors": ptm_result.errors, "valid": False})
-                validated_protein_dataset.set(None)
-                validated_ptm_dataset.set(None)
-                validated_metabolite_dataset.set(None)
-                ptm_dataset.set(None)
-                ptm_preview_dataset.set(None)
-                metabolite_dataset.set(None)
-                metabolite_preview_dataset.set(None)
-                metabolite_dataset_path.set(None)
-                metabolite_upload_size_bytes.set(0)
-                metabolite_validation.set({"status": "Metabolite upload optional. Sample metabolite file available below.", "errors": [], "valid": False, "comparisons": []})
-                pipeline_running.set(False)
-                pipeline_ready.set(False)
-                nav_lock_status.set("Demo mode: sample PTM validation failed.")
-                _refresh_pathway_scores()
-                return
-
-            demo_ptm_payload = _load_dataset(SAMPLE_PTM_FILE)
-            ptm_preview_dataset.set(demo_ptm_payload)
-            _apply_outline_width_defaults(ptm_headers=demo_ptm_payload.get("headers") or [])
-            try:
-                demo_ptm_payload = annotate_ptm_dataset(demo_ptm_payload, species_choice, _get_psp_map())
-                demo_ptm_payload = annotate_ptm_dataset_with_kinases(demo_ptm_payload, species_choice, _get_psp_ks_map())
-            except Exception as exc:
-                print(f"Warning: demo PTM annotation failed: {exc}")
-            try:
-                demo_ptm_payload = _annotate_dataset_with_human_orthologs(demo_ptm_payload, species_code)
-            except Exception as exc:
-                print(f"Warning: demo PTM human ortholog annotation failed: {exc}")
-            ptm_dataset.set(demo_ptm_payload)
-            ptm_dataset_path.set(os.path.basename(SAMPLE_PTM_FILE))
-            ptm_upload_size_bytes.set(_upload_file_size_bytes(SAMPLE_PTM_FILE))
-            ptm_validation.set({
-                "status": (
-                    f"Demo PTM loaded. Rows: {ptm_result.summary.get('rows', 0)}, "
-                    f"Comparison columns: {ptm_result.summary.get('comparisons', 0)}, "
-                    f"Tooltip columns: {ptm_result.summary.get('tooltips', 0)}."
-                ),
-                "errors": [],
-                "valid": True,
-            })
-            _write_debug_dump("user_ptm_dataset_debug.txt", demo_ptm_payload)
-            metabolite_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            metabolite_dataset_path.set(None)
-            metabolite_upload_size_bytes.set(0)
-            metabolite_validation.set({
-                "status": "Metabolite upload optional. Sample metabolite file available below.",
-                "errors": [],
-                "valid": False,
-                "comparisons": [],
-            })
-            await _refresh_global_catalog_from_current_async(species_selection=species_choice)
-            _update_ks_index()
-            _refresh_pathway_scores(species_selection=species_choice)
-            pipeline_running.set(False)
-            pipeline_ready.set(True)
-            nav_lock_status.set("Demo mode: sample datasets loaded. Navigation unlocked.")
-            print("Demo mode: sample protein/PTM loaded successfully.")
-        except Exception as exc:
-            print(f"Warning: demo mode encountered an unexpected error: {exc}")
-            protein_validation.set({"status": "Demo mode failed to load sample protein.", "errors": [str(exc)], "valid": False, "comparisons": []})
-            ptm_validation.set({"status": "Demo mode failed to load sample PTM.", "errors": [str(exc)], "valid": False})
-            metabolite_validation.set({"status": "Metabolite upload optional. Sample metabolite file available below.", "errors": [], "valid": False, "comparisons": []})
-            protein_dataset.set(None)
-            ptm_dataset.set(None)
-            metabolite_dataset.set(None)
-            protein_preview_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            _reset_global_catalog_from_default()
-            pipeline_running.set(False)
-            pipeline_ready.set(False)
-            nav_lock_status.set("Demo mode: sample datasets failed to load.")
-            _clear_pathway_scores("Demo datasets failed to load; pathway scoring unavailable.")
-
     def collect_data_override() -> Dict[str, Any]:  # type: ignore[override]
-        mode = _get_input_value(input, "input_mode") or "user"
-        if str(mode).lower() not in {"user", "demo"}:
-            return {}
         with reactive.isolate():
             protein_valid = protein_validation.get().get("valid")
-            ptm_valid = ptm_validation.get().get("valid")
             metabolite_valid = metabolite_validation.get().get("valid")
-            protein_data = protein_dataset.get()
-            ptm_data = ptm_dataset.get()
+            protein_data = _pathway_proteins()
             metabolite_data = metabolite_dataset.get()
-        if not protein_valid:
-            return {}
+            if not (protein_valid or _has_validated_nonprotein_input()):
+                return {}
         if not protein_data:
-            return {}
-        species_choice, species_info = _resolve_species(_get_input_value(input, "input_species"))
+            # A viewer adapter with zero protein rows is not an abundance input
+            # and is never submitted to enrichment as a measured protein dataset.
+            columns = [h for d in _current_ptm_datasets() for h in d.get('headers', []) if h.startswith('C:')]
+            protein_data = unmeasured_protein_table(list(dict.fromkeys(columns)))
+        species_choice, species_info = _resolve_species(input_species_selection())
         species_code = species_info.get("code", "")
         shape_choice = (_get_input_value(input, "input_ptm_shape") or "circle").strip().title()
 
@@ -8154,78 +8748,13 @@ def server(input, output, session):  # type: ignore[override]
             protein_data["rows"] = padded_rows
             protein_data["headers"] = prot_headers
         prot_main = [h for h in prot_headers if h.startswith("C:")]
-        prot_tooltips = [h for h in prot_headers if h.startswith("T:")]
+        prot_tooltips = [h for h in prot_headers if h.startswith("T:") and not h.startswith("T:__MK_SIGNIFICANCE_")]
         prot_outline = _resolve_outline_columns(prot_main, prot_headers)
 
-        # PTM columns
-        ptm_headers = list(ptm_data.get("headers") or []) if ptm_data else []
-        ptm_entries: List[Dict[str, Any]] = []
-        ptm_tooltips: List[str] = []
-        modulation_col = "PSP: regulatory_site"
-        ptm_symbol_list = copy.deepcopy(DEFAULT_DATA["ptm"][0]["ptm_symbol_list"])
-        # Update symbol headers: most use PSP: ON_FUNCTION, but label_4 should use PSP: regulatory_site
-        for item in ptm_symbol_list:
-            for key, val in item.items():
-                if not isinstance(val, dict) or not val.get("header_to_search"):
-                    continue
-                if key == "symbol_label_4_dict":
-                    val["header_to_search"] = "PSP: regulatory_site"
-                else:
-                    val["header_to_search"] = "PSP: ON_FUNCTION"
-        if ptm_headers and len(ptm_headers) >= 2 and ptm_data:
-            ptm_uniprot = ptm_headers[0]
-            ptm_site = ptm_headers[1]
-            added_ptm_cols: List[str] = []
-            for needed in ["PSP: regulatory_site", "PSP: ON_FUNCTION"]:
-                if needed not in ptm_headers:
-                    ptm_headers.append(needed)
-                    added_ptm_cols.append(needed)
-            if added_ptm_cols:
-                padded_rows = []
-                for row in ptm_data.get("rows") or []:
-                    new_row = list(row)
-                    new_row.extend([""] * len(added_ptm_cols))
-                    padded_rows.append(new_row)
-                ptm_data["rows"] = padded_rows
-                ptm_data["headers"] = ptm_headers
-            ptm_main = [(h, h) for h in ptm_headers if h.startswith("C:")]
-            ptm_main_cols = [col for col, _ in ptm_main]
-            ptm_outline = _resolve_outline_columns(ptm_main_cols, ptm_headers)
-            ptm_tooltips = [h for h in ptm_headers if h.startswith("T:")]
-            ptm_entries = [
-                {
-                    "type": "Phosphorylation",
-                    "data_headers": ptm_headers,
-                    "data_rows": ptm_data.get("rows") or [],
-                    "uniprot_column": ptm_uniprot,
-                    "site_column": ptm_site,
-                    "shape": shape_choice,
-                    "main_columns": ptm_main,
-                    "outline_columns": ptm_outline,
-                    "modulation_column": modulation_col,
-                    "tooltip_columns": ptm_tooltips,
-                    "ptm_symbol_list": ptm_symbol_list,
-                }
-            ]
-        else:
-            ptm_entries = []
-
-        # Optionally add PSP annotation columns to tooltip list (exclude modulation_col)
-        include_psp = bool(_get_input_value(input, "settings_include_psp_tooltips"))
-        if include_psp:
-            psp_cols = [
-                "PSP: DOMAIN",
-                "PSP: ON_FUNCTION",
-                "PSP: ON_PROCESS",
-                "PSP: ON_PROT_INTERACT",
-                "PSP: ON_OTHER_INTERACT",
-                "PSP: NOTES",
-                "PSP: in_vivo_kinases",
-                "PSP: in_vitro_kinases",
-            ]
-            for col in psp_cols:
-                if col in ptm_headers and col not in ptm_tooltips and col != modulation_col:
-                    ptm_tooltips.append(col)
+        ptm_entries = ptm_engine_configs(
+            _current_ptm_datasets(), prot_main, DEFAULT_DATA['ptm'][0]['ptm_symbol_list'],
+            include_psp=bool(_get_input_value(input, 'settings_include_psp_tooltips')),
+        )
 
         data_override = {
             "protein": {
@@ -8250,159 +8779,62 @@ def server(input, output, session):  # type: ignore[override]
                     "data_rows": metabolite_data.get("rows") or [],
                     "file_path": _safe_source_label(metabolite_dataset_path.get() or ""),
                     "hmdb_column": metabolite_hmdb,
-                    "main_columns": [h for h in metabolite_headers if h.startswith("C:")],
-                    "tooltip_columns": [h for h in metabolite_headers if h.startswith("T:")],
+                    "main_columns": aligned_columns(prot_main, [h for h in metabolite_headers if h.startswith("C:")]),
+                    "measured_comparison_indices": list(metabolite_data.get("measured_comparison_indices") or range(1, len(prot_main) + 1)),
+                    "tooltip_columns": [h for h in metabolite_headers if h.startswith("T:") and not h.startswith("T:__MK_SIGNIFICANCE_")],
                 }
-        # Attach file_path to each PTM entry so downstream processors/catalog use the correct dataset
-        for entry in data_override["ptm"]:
-            entry["file_path"] = _safe_source_label(ptm_dataset_path.get() or "")
         return data_override
 
-    @reactive.Effect
-    @reactive.event(input.input_protein_upload)
-    def _process_protein_upload():
-        if str((_get_input_value(input, "input_mode") or "user")).lower() == "demo":
-            protein_validation.set({"status": "Demo mode uses bundled sample files; switch to User mode to upload.", "errors": [], "valid": False, "comparisons": []})
-            validated_protein_dataset.set(None)
-            protein_kegg_warning.set("")
-            _clear_pathway_scores("Demo mode active in User upload handler; pathway scoring deferred.")
-            return
-        upload = input.input_protein_upload()
-        if not upload:
-            protein_validation.set({"status": "Upload a protein file to begin.", "errors": [], "valid": False, "comparisons": []})
-            ptm_validation.set({"status": "PTM upload disabled until a valid protein file is uploaded.", "errors": [], "valid": False})
-            metabolite_validation.set({"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []})
-            validated_protein_dataset.set(None)
-            validated_ptm_dataset.set(None)
-            validated_metabolite_dataset.set(None)
-            protein_preview_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            protein_dataset_path.set(None)
-            ptm_dataset_path.set(None)
-            metabolite_dataset_path.set(None)
-            protein_upload_size_bytes.set(0)
-            ptm_upload_size_bytes.set(0)
-            metabolite_upload_size_bytes.set(0)
-            _reset_global_catalog_from_default()
-            _write_debug_dump("user_protein_dataset_debug.txt", {"info": "No dataset loaded"})
-            protein_kegg_warning.set("")
-            _update_ks_index(reset=True)
-            pipeline_ready.set(False)
-            pipeline_running.set(False)
-            _clear_pathway_scores("Pathway scoring waiting for validated inputs and Run.")
-            return
-        file_info = upload[0]
-        upload_temp_path = _extract_upload_datapath(file_info)
-        protein_validation.set({"status": "Validating protein upload...", "errors": [], "valid": False, "comparisons": []})
-        try:
-            upload_validation = validate_uploaded_file(file_info, expected_role="protein", session_id=_safe_session_id())
-        except Exception:
-            _cleanup_upload_temp_file(upload_temp_path, "protein upload validation exception")
-            msg = "Invalid analysis dataset upload: file could not be validated."
-            protein_validation.set({"status": msg, "errors": [msg], "valid": False, "comparisons": []})
-            ptm_validation.set({"status": "PTM upload optional. Provide after protein if available.", "errors": [], "valid": False})
-            metabolite_validation.set({"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []})
-            validated_protein_dataset.set(None)
-            validated_ptm_dataset.set(None)
-            validated_metabolite_dataset.set(None)
-            protein_preview_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            protein_dataset_path.set(None)
-            ptm_dataset_path.set(None)
-            metabolite_dataset_path.set(None)
-            protein_upload_size_bytes.set(0)
-            ptm_upload_size_bytes.set(0)
-            metabolite_upload_size_bytes.set(0)
-            _reset_global_catalog_from_default()
-            _write_debug_dump("user_protein_dataset_debug.txt", {"info": "No dataset loaded"})
-            protein_kegg_warning.set("")
-            _update_ks_index(reset=True)
-            pipeline_ready.set(False)
-            pipeline_running.set(False)
-            _clear_pathway_scores("Pathway scoring waiting for validated inputs and Run.")
-            return
-        if not upload_validation.valid:
-            _cleanup_upload_temp_file(upload_validation.datapath, "invalid protein upload validation")
-            protein_validation.set({"status": upload_validation.user_message, "errors": [upload_validation.user_message], "valid": False, "comparisons": []})
-            ptm_validation.set({"status": "PTM upload optional. Provide after protein if available.", "errors": [], "valid": False})
-            metabolite_validation.set({"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []})
-            validated_protein_dataset.set(None)
-            validated_ptm_dataset.set(None)
-            validated_metabolite_dataset.set(None)
-            protein_preview_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            protein_dataset_path.set(None)
-            ptm_dataset_path.set(None)
-            metabolite_dataset_path.set(None)
-            protein_upload_size_bytes.set(0)
-            ptm_upload_size_bytes.set(0)
-            metabolite_upload_size_bytes.set(0)
-            _reset_global_catalog_from_default()
-            _write_debug_dump("user_protein_dataset_debug.txt", {"info": "No dataset loaded"})
-            protein_kegg_warning.set("")
-            _update_ks_index(reset=True)
-            pipeline_ready.set(False)
-            pipeline_running.set(False)
-            _clear_pathway_scores("Pathway scoring waiting for validated inputs and Run.")
-            return
-        datapath = upload_validation.datapath
-        upload_size_bytes = _upload_file_size_bytes(datapath)
-        try:
-            result = validate_protein_file(datapath)
-            if not result.valid:
-                protein_preview_dataset.set(_fill_blank_gene_with_uniprot(_load_dataset(datapath)))
-                protein_validation.set({"status": "Protein file failed validation. See errors below.", "errors": result.errors, "valid": False, "comparisons": []})
-                ptm_validation.set({"status": "PTM upload optional. Provide after protein if available.", "errors": [], "valid": False})
-                metabolite_validation.set({"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []})
-                validated_protein_dataset.set(None)
-                validated_ptm_dataset.set(None)
-                validated_metabolite_dataset.set(None)
-                protein_dataset_path.set(None)
-                ptm_dataset_path.set(None)
-                metabolite_dataset_path.set(None)
-                protein_upload_size_bytes.set(0)
-                ptm_upload_size_bytes.set(0)
-                metabolite_upload_size_bytes.set(0)
-                ptm_preview_dataset.set(None)
-                metabolite_preview_dataset.set(None)
-                _reset_global_catalog_from_default()
-                _write_debug_dump("user_protein_dataset_debug.txt", {"errors": result.errors})
-                protein_kegg_warning.set("")
-                _update_ks_index(reset=True)
-                pipeline_ready.set(False)
-                pipeline_running.set(False)
-                _clear_pathway_scores("Pathway scoring waiting for validated inputs and Run.")
-                return
+    _input_mapping = register_input_mapping(
+        input, output, session,
+        states={
+            "protein": {"validation": protein_validation, "validated": validated_protein_dataset,
+                        "preview": protein_preview_dataset, "size": protein_upload_size_bytes, "path": protein_dataset_path},
+            **ptm_input_states,
+            "metabolite": {"validation": metabolite_validation, "validated": validated_metabolite_dataset,
+                           "preview": metabolite_preview_dataset, "size": metabolite_upload_size_bytes, "path": metabolite_dataset_path},
+        },
+        helpers={"session_id": _safe_session_id, "file_size": _upload_file_size_bytes,
+                 "cleanup": _cleanup_upload_temp_file, "invalidate": _invalidate_user_run, "clear_busy": _clear_input_busy_state,
+                 "send": _send_custom_message_safe,
+                 "validate_metabolite": _validate_metabolite_file},
+        settings={"accept": UPLOAD_ACCEPT_TYPES, "species": SPECIES_OPTIONS, "default_species": DEFAULT_SPECIES,
+                  "data_warning": DATA_USE_WARNING_TEXT, "shape_picker": _ptm_shape_picker, "sample_dir": SAMPLE_DATA_DIR},
+    )
+    _mapping_is_current = _input_mapping["is_current"]
 
-            status = (
-                f"Protein file valid. Rows: {result.summary.get('rows', 0)}, "
-                f"Comparison columns: {result.summary.get('comparisons', 0)}, "
-                f"Tooltip columns: {result.summary.get('tooltips', 0)}."
-            )
-            protein_validation.set({"status": status, "errors": [], "valid": True, "comparisons": result.comparisons})
-            dataset_payload = _fill_blank_gene_with_uniprot(_load_dataset(datapath))
-            protein_preview_dataset.set(dataset_payload)
-            _apply_outline_width_defaults(protein_headers=dataset_payload.get("headers") or [])
-            validated_protein_dataset.set(dataset_payload)
-            protein_kegg_warning.set("")
-            protein_dataset_path.set(upload_validation.sanitized_filename)
-            protein_upload_size_bytes.set(upload_size_bytes)
-            ptm_validation.set({"status": "PTM upload optional. Provide after protein if available.", "errors": [], "valid": False})
-            metabolite_validation.set({"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []})
-            validated_ptm_dataset.set(None)
-            validated_metabolite_dataset.set(None)
-            ptm_dataset_path.set(None)
-            metabolite_dataset_path.set(None)
-            ptm_upload_size_bytes.set(0)
-            metabolite_upload_size_bytes.set(0)
-            ptm_preview_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            _invalidate_user_run("Protein validated. Upload optional PTM/Metabolite files, then press Run.")
-        finally:
-            _cleanup_upload_temp_file(datapath, "protein upload parsed")
+    def input_species_selection():
+        example = _input_mapping["example_settings"]()
+        return (example or {}).get("species") or _get_input_value(input, "input_species")
+
+    def collect_viewer_settings(cfg):
+        return collect_settings(input, cfg, example_settings=_input_mapping["example_settings"]())
+
+    @render.download(filename="map-kinase-input-settings.json", media_type="application/json")
+    def download_input_mapping_settings():
+        yield _input_mapping["download"]()
+
+    @reactive.Effect
+    @reactive.event(input.settings_apply_gradient)
+    def _commit_node_gradient_settings():
+        action = _get_input_value(input, "settings_apply_gradient")
+        rows = _normalize_gradient_stop_entries(action.get("rows") if isinstance(action, dict) else None)
+        if len(rows) < 2:
+            return
+        session.send_input_message("settings_gradient_stops_json", {"value": json.dumps({"rows": rows})})
+        _send_custom_message(session, "mk_gradient_apply_success", {"id": "settings_apply_gradient_success"})
+
+    @reactive.Effect
+    @reactive.event(input.settings_apply_outline_gradient)
+    def _commit_outline_gradient_settings():
+        action = _get_input_value(input, "settings_apply_outline_gradient")
+        rows = _normalize_gradient_stop_entries(action.get("rows") if isinstance(action, dict) else None)
+        if len(rows) < 2:
+            return
+        linked = _to_bool(_get_input_value(input, "settings_outline_use_node_gradient"), True)
+        session.send_input_message("settings_outline_gradient_stops_json", {"value": json.dumps({"rows": rows})})
+        session.send_input_message("settings_outline_use_node_gradient_saved", {"value": linked})
+        _send_custom_message(session, "mk_gradient_apply_success", {"id": "settings_apply_outline_gradient_success"})
 
     @output
     @render.text
@@ -8462,6 +8894,17 @@ def server(input, output, session):  # type: ignore[override]
     @render.text
     def input_protein_kegg_warning():
         return protein_kegg_warning.get()
+
+    @output
+    @render.ui
+    def input_species_filter_warning():
+        message = species_filter_warning.get()
+        if not message:
+            return ui.div()
+        return ui.div(
+            {"class": "alert alert-warning", "role": "status", "style": "margin:0 0 10px 0; padding:8px 10px; font-size:13px;"},
+            message,
+        )
 
     @output
     @render.text
@@ -8575,104 +9018,40 @@ def server(input, output, session):  # type: ignore[override]
             items.append(ui.tags.li(f"...and {len(errs) - 50} more errors."))
         return ui.tags.ul(*items, style="color:#b00020;")
 
-    @reactive.Effect
-    @reactive.event(input.input_metabolite_upload)
-    def _process_metabolite_upload():
-        if not protein_validation.get().get("valid"):
-            metabolite_validation.set({"status": "Upload a valid protein file first.", "errors": ["Protein file not validated yet."], "valid": False, "comparisons": []})
-            validated_metabolite_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            metabolite_dataset_path.set(None)
-            metabolite_upload_size_bytes.set(0)
-            _invalidate_user_run("Upload and validate a Protein dataset before running.")
-            return
-        if str((_get_input_value(input, "input_mode") or "user")).lower() == "demo":
-            metabolite_validation.set({"status": "Demo mode uses bundled sample files; switch to User mode to upload.", "errors": [], "valid": False, "comparisons": []})
-            validated_metabolite_dataset.set(None)
-            return
-        upload = input.input_metabolite_upload()
-        if not upload:
-            metabolite_validation.set({"status": "No metabolite file uploaded (optional).", "errors": [], "valid": False, "comparisons": []})
-            validated_metabolite_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            metabolite_dataset_path.set(None)
-            metabolite_upload_size_bytes.set(0)
-            _invalidate_user_run("Validation updated. Press Run to process datasets.")
-            return
-        file_info = upload[0]
-        upload_temp_path = _extract_upload_datapath(file_info)
-        try:
-            upload_validation = validate_uploaded_file(file_info, expected_role="metabolite", session_id=_safe_session_id())
-        except Exception:
-            _cleanup_upload_temp_file(upload_temp_path, "metabolite upload validation exception")
-            msg = "Invalid analysis dataset upload: file could not be validated."
-            metabolite_validation.set({"status": msg, "errors": [msg], "valid": False, "comparisons": []})
-            validated_metabolite_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            metabolite_dataset_path.set(None)
-            metabolite_upload_size_bytes.set(0)
-            _invalidate_user_run("Fix the Metabolite dataset issue, then press Run.")
-            return
-        if not upload_validation.valid:
-            _cleanup_upload_temp_file(upload_validation.datapath, "invalid metabolite upload validation")
-            metabolite_validation.set({"status": upload_validation.user_message, "errors": [upload_validation.user_message], "valid": False, "comparisons": []})
-            validated_metabolite_dataset.set(None)
-            metabolite_preview_dataset.set(None)
-            metabolite_dataset_path.set(None)
-            metabolite_upload_size_bytes.set(0)
-            _invalidate_user_run("Fix the Metabolite dataset issue, then press Run.")
-            return
-        datapath = upload_validation.datapath
-        upload_size_bytes = _upload_file_size_bytes(datapath)
-        try:
-            protein_comparisons = protein_validation.get().get("comparisons") or []
-            result = _validate_metabolite_file(datapath, protein_comparisons)
-            preview_payload = _load_dataset(datapath)
-            metabolite_preview_dataset.set(preview_payload)
-            if result.valid:
-                validated_metabolite_dataset.set(preview_payload)
-                metabolite_dataset_path.set(upload_validation.sanitized_filename)
-                metabolite_upload_size_bytes.set(upload_size_bytes)
-                metabolite_validation.set({
-                    "status": (
-                        f"Metabolite file valid. Rows: {result.summary.get('rows', 0)}, "
-                        f"Comparison columns: {result.summary.get('comparisons', 0)}, "
-                        f"Tooltip columns: {result.summary.get('tooltips', 0)}."
-                    ),
-                    "errors": [],
-                    "valid": True,
-                    "comparisons": result.comparisons,
-                })
-                _invalidate_user_run("Metabolite validated. Press Run to process datasets.")
-            else:
-                validated_metabolite_dataset.set(None)
-                metabolite_dataset_path.set(None)
-                metabolite_upload_size_bytes.set(0)
-                metabolite_validation.set({
-                    "status": "Metabolite file failed validation. See errors below.",
-                    "errors": result.errors,
-                    "valid": False,
-                    "comparisons": [],
-                })
-                _invalidate_user_run("Fix the Metabolite dataset errors before running.")
-        finally:
-            _cleanup_upload_temp_file(datapath, "metabolite upload parsed")
-
     @output
     @render.text
     def input_nav_lock_status():
         return nav_lock_status.get()
 
     @output
+    @render.text
+    def input_analysis_runtime():
+        runtime = analysis_runtime.get() or {}
+        processing = runtime.get("processing")
+        enrichment = runtime.get("enrichment")
+        processing_text = f"{processing:.2f} s" if isinstance(processing, (int, float)) else "—"
+        state = runtime.get("enrichment_state", "not run")
+        enrichment_text = f"{enrichment:.2f} s" if isinstance(enrichment, (int, float)) else state
+        return f"Analysis timing · Processing (without GSEA): {processing_text} · ssGSEA3.0: {enrichment_text}"
+
+    @output
     @render.ui
     def input_run_button_state():
-        mode = _current_mode()
         running = bool(pipeline_running.get())
-        protein_valid = bool(protein_validation.get().get("valid"))
-        protein_error = _validation_has_explicit_error(protein_validation.get())
-        ptm_error = _validation_has_explicit_error(ptm_validation.get())
+        current_protein_validation = protein_validation.get() or {}
+        protein_errors = list(current_protein_validation.get("errors") or [])
+        duplicate_only = bool(protein_errors) and all(
+            str(error).startswith("Duplicate UniProt ID ") for error in protein_errors
+        )
+
+        protein_valid = bool(current_protein_validation.get("valid")) or duplicate_only
+        protein_error = bool(protein_errors) and not duplicate_only
+        if not protein_error and not duplicate_only:
+            protein_error = _validation_has_explicit_error(current_protein_validation)
+        ptm_error = _ptm_input_has_errors()
         metabolite_error = _validation_has_explicit_error(metabolite_validation.get())
-        disabled = mode == "demo" or running or (not protein_valid) or protein_error or ptm_error or metabolite_error
+        disabled = (running or not (protein_valid or _has_validated_nonprotein_input())
+                    or protein_error or ptm_error or metabolite_error or not _mapping_is_current())
         run_guard_active = bool(str(run_guard_message.get() or "").strip())
         return ui.tags.script(
             f"""
@@ -8688,14 +9067,27 @@ def server(input, output, session):  # type: ignore[override]
     @reactive.Effect
     @reactive.event(input.input_run_pipeline)
     async def _run_validated_input_pipeline():
-        if _current_mode() == "demo":
-            _clear_input_busy_state("Demo mode uses bundled sample data.")
-            return
         if pipeline_running.get():
             return
+        if not _mapping_is_current():
+            msg = "Review and apply your current column mappings before running."
+            _invalidate_user_run(msg)
+            _clear_input_busy_state(msg)
+            return
         run_guard_message.set("")
-        if not bool(protein_validation.get().get("valid")):
-            msg = "Upload and validate a Protein dataset before running."
+        species_filter_warning.set("")
+        duplicate_errors = [
+            str(error) for error in (protein_validation.get() or {}).get("errors", [])
+            if str(error).startswith("Duplicate UniProt ID ")
+        ]
+        if duplicate_errors:
+            message = "Protein dataset rejected. " + " ".join(duplicate_errors)
+            run_guard_message.set(message)
+            nav_lock_status.set(message)
+            _clear_input_busy_state(message)
+            return
+        if not (protein_validation.get().get("valid") or _has_validated_nonprotein_input()):
+            msg = "Upload and validate a protein, PTM, or metabolite dataset before running."
             _invalidate_user_run(msg)
             _clear_input_busy_state(msg)
             return
@@ -8704,7 +9096,7 @@ def server(input, output, session):  # type: ignore[override]
             _invalidate_user_run(msg)
             _clear_input_busy_state(msg)
             return
-        if _validation_has_explicit_error(ptm_validation.get()):
+        if _ptm_input_has_errors():
             msg = "Fix the PTM dataset errors before running."
             _invalidate_user_run(msg)
             _clear_input_busy_state(msg)
@@ -8715,10 +9107,10 @@ def server(input, output, session):  # type: ignore[override]
             _clear_input_busy_state(msg)
             return
         raw_protein = validated_protein_dataset.get() or {}
-        raw_ptm = validated_ptm_dataset.get() or {}
+        raw_ptm_datasets = [state['validated'].get() for state in ptm_input_states.values() if state['validated'].get()]
         raw_metabolite = validated_metabolite_dataset.get() or {}
-        if not raw_protein or not raw_protein.get("headers"):
-            msg = "Upload and validate a Protein dataset before running."
+        if not (raw_protein.get("headers") or raw_ptm_datasets or raw_metabolite.get("headers")):
+            msg = "Upload and validate a protein, PTM, or metabolite dataset before running."
             _invalidate_user_run(msg)
             _clear_input_busy_state(msg)
             return
@@ -8770,6 +9162,14 @@ def server(input, output, session):  # type: ignore[override]
             return
         last_accepted_run_monotonic.set(now_monotonic)
 
+        analysis_run_id.set(analysis_run_id.get() + 1)
+        processing_started_at.set(time.monotonic())
+        enrichment_started_at.set(None)
+        analysis_runtime.set({
+            "processing": None,
+            "enrichment": None,
+            "enrichment_state": "not run",
+        })
         pipeline_running.set(True)
         pipeline_ready.set(False)
         _send_custom_message_safe(
@@ -8777,62 +9177,110 @@ def server(input, output, session):  # type: ignore[override]
             {
                 "active": True,
                 "title": "Running pipeline",
-                "text": "Annotating datasets, rebuilding indexes, and scoring pathways.",
+                "text": ("Annotating datasets, rebuilding indexes, and scoring pathways."
+                         if raw_protein or raw_ptm_datasets else "Preparing metabolite comparisons for the pathway viewers."),
             },
         )
         try:
-            _species_key, species_info = _resolve_species(_get_input_value(input, "input_species"))
+            _species_key, species_info = _resolve_species(input_species_selection())
             species_choice = str(species_info.get("label") or _species_key or "").strip().lower()
             species_code = str(species_info.get("code") or "").strip().lower()
 
-            processed_protein = raw_protein
+            species_accessions = set()
+            if raw_protein or raw_ptm_datasets:
+                try:
+                    species_accessions = load_species_accessions(species_code, ANNOTATION_FILES_DIR)
+                    species_accessions.update(load_cst_species_accessions(species_code, Path(BASE_DIR)))
+                except Exception as exc:
+                    message = f"Species filtering could not run: {exc}"
+                    run_guard_message.set(message)
+                    nav_lock_status.set(message)
+                    _clear_input_busy_state(message)
+                    return
+            processed_protein, protein_species_warning, _protein_species_counts = filter_dataset_rows(
+                raw_protein or None, species_accessions, "protein"
+            )
+            processed_ptms = []
+            ptm_species_warnings = []
+            for raw_dataset in raw_ptm_datasets:
+                processed, warning, _counts = filter_dataset_rows(
+                    raw_dataset, species_accessions, raw_dataset.get('name', 'PTM'),
+                    allow_canonical_isoforms=not raw_protein,
+                )
+                if warning:
+                    ptm_species_warnings.append(warning)
+                processed_ptms.append(processed)
+            species_filter_warning.set(' '.join(value for value in [protein_species_warning, *ptm_species_warnings] if value))
+            kegg_map = {}
             try:
-                kegg_map = _get_kegg_map(species_code)
-                processed_protein = annotate_protein_with_kegg(processed_protein, species_code, kegg_map)
-                headers = processed_protein.get("headers") or []
+                if raw_protein or raw_ptm_datasets:
+                    kegg_map = _get_kegg_map(species_code)
+                if processed_protein:
+                    processed_protein = annotate_protein_with_kegg(processed_protein, species_code, kegg_map)
+                headers = (processed_protein or {}).get("headers") or []
                 kegg_idx = headers.index("KEGG_Gene_ID") if "KEGG_Gene_ID" in headers else -1
                 kegg_matches = 0
                 if kegg_idx >= 0:
                     for row in processed_protein.get("rows") or []:
                         if len(row) > kegg_idx and str(row[kegg_idx] or "").strip():
                             kegg_matches += 1
-                if kegg_matches <= 5:
+                if processed_protein and kegg_matches <= 5:
                     protein_kegg_warning.set("Few KEGG matches detected. Check species selection or mapping file.")
                 else:
                     protein_kegg_warning.set("")
             except Exception as exc:
                 print(f"Warning: KEGG annotation failed: {exc}")
                 protein_kegg_warning.set("")
-            try:
-                processed_protein = _annotate_dataset_with_human_orthologs(processed_protein, species_code)
-            except Exception as exc:
-                print(f"Warning: human ortholog annotation failed: {exc}")
-
-            processed_ptm: Optional[Dict[str, Any]] = None
-            if raw_ptm and raw_ptm.get("headers"):
-                processed_ptm = raw_ptm
-                try:
-                    processed_ptm = annotate_ptm_dataset(processed_ptm, species_choice, _get_psp_map())
-                    processed_ptm = annotate_ptm_dataset_with_kinases(processed_ptm, species_choice, _get_psp_ks_map())
-                except Exception as exc:
-                    print(f"Warning: PSP annotation failed: {exc}")
-                try:
-                    processed_ptm = _annotate_dataset_with_human_orthologs(processed_ptm, species_code)
-                except Exception as exc:
-                    print(f"Warning: PTM human ortholog annotation failed: {exc}")
+            for index, processed in enumerate(processed_ptms):
+                processed = annotate_selected_ptm_dataset(processed, species_choice, processed['modification_type'], _get_psp_map, _get_psp_ks_map)
+                processed_ptms[index] = processed
 
             processed_metabolite: Optional[Dict[str, Any]] = raw_metabolite if raw_metabolite and raw_metabolite.get("headers") else None
 
+            if processed_protein is not None and 'measured_comparison_indices' in raw_protein:
+                processed_protein['measured_comparison_indices'] = list(raw_protein['measured_comparison_indices'])
+            for processed, raw in zip(processed_ptms, raw_ptm_datasets):
+                if 'measured_comparison_indices' in raw:
+                    processed['measured_comparison_indices'] = list(raw['measured_comparison_indices'])
+            derived_proteins = None
+            if not raw_protein and processed_ptms:
+                derived_proteins = ptm_only_protein_table(processed_ptms)
+                derived_kegg_map = {
+                    accession: kegg_map.get(accession) or kegg_map.get(re.sub(r"-\d+$", "", accession), "")
+                    for accession, *_ in derived_proteins["rows"]
+                }
+                derived_proteins = annotate_protein_with_kegg(
+                    derived_proteins, species_code, derived_kegg_map,
+                )
+                if not derived_proteins["rows"]:
+                    message = "No individual PTM UniProt accessions matched the selected species for pathway display."
+                    species_filter_warning.set(" ".join([species_filter_warning.get(), message]).strip())
+            elif not raw_protein and processed_metabolite:
+                derived_proteins = unmeasured_protein_table(
+                    [column for column in processed_metabolite["headers"] if column.startswith("C:")],
+                )
             protein_dataset.set(processed_protein)
-            ptm_dataset.set(processed_ptm)
+            unmeasured_proteins.set(derived_proteins)
+            processed_ptm_datasets.set(tuple(processed_ptms))
+            ptm_dataset.set(combined_ptm_table(processed_ptms))
             metabolite_dataset.set(processed_metabolite)
             _write_debug_dump("user_protein_dataset_debug.txt", processed_protein)
-            _write_debug_dump("user_ptm_dataset_debug.txt", processed_ptm or {"info": "No PTM dataset loaded"})
+            _write_debug_dump("user_ptm_dataset_debug.txt", processed_ptms or {"info": "No PTM dataset loaded"})
             await _refresh_global_catalog_from_current_async()
             _update_ks_index()
             _refresh_pathway_scores()
+            started_at = processing_started_at.get()
+            if started_at is not None:
+                runtime = dict(analysis_runtime.get() or {})
+                runtime["processing"] = max(0.0, time.monotonic() - started_at)
+                analysis_runtime.set(runtime)
             pipeline_ready.set(True)
         except Exception as exc:
+            started_at = processing_started_at.get()
+            if started_at is not None:
+                runtime = dict(analysis_runtime.get() or {})
+                runtime["processing"] = max(0.0, time.monotonic() - started_at)
+                analysis_runtime.set(runtime)
             print(f"Warning: input processing run failed: {exc}")
             _invalidate_user_run("Run failed during dataset processing.")
         finally:
@@ -8847,203 +9295,43 @@ def server(input, output, session):  # type: ignore[override]
             )
 
     @reactive.Effect
-    @reactive.event(input.input_ptm_upload)
-    def _process_ptm_upload():
-        if not protein_validation.get().get("valid"):
-            ptm_validation.set({"status": "Upload a valid protein file first.", "errors": ["Protein file not validated yet."], "valid": False})
-            validated_ptm_dataset.set(None)
-            ptm_upload_size_bytes.set(0)
-            _invalidate_user_run("Upload and validate a Protein dataset before running.")
-            return
-        upload = input.input_ptm_upload()
-        if not upload:
-            ptm_validation.set({"status": "No PTM file uploaded (optional).", "errors": [], "valid": False})
-            validated_ptm_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            ptm_dataset_path.set(None)
-            ptm_upload_size_bytes.set(0)
-            _write_debug_dump("user_ptm_dataset_debug.txt", {"info": "No dataset loaded"})
-            _invalidate_user_run("Validation updated. Press Run to process datasets.")
-            return
-        file_info = upload[0]
-        upload_temp_path = _extract_upload_datapath(file_info)
-        try:
-            upload_validation = validate_uploaded_file(file_info, expected_role="ptm", session_id=_safe_session_id())
-        except Exception:
-            _cleanup_upload_temp_file(upload_temp_path, "PTM upload validation exception")
-            msg = "Invalid analysis dataset upload: file could not be validated."
-            ptm_validation.set({"status": msg, "errors": [msg], "valid": False})
-            validated_ptm_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            ptm_dataset_path.set(None)
-            ptm_upload_size_bytes.set(0)
-            _write_debug_dump("user_ptm_dataset_debug.txt", {"info": "No dataset loaded"})
-            _invalidate_user_run("Fix the PTM dataset issue, then press Run.")
-            return
-        if not upload_validation.valid:
-            _cleanup_upload_temp_file(upload_validation.datapath, "invalid PTM upload validation")
-            ptm_validation.set({"status": upload_validation.user_message, "errors": [upload_validation.user_message], "valid": False})
-            validated_ptm_dataset.set(None)
-            ptm_preview_dataset.set(None)
-            ptm_dataset_path.set(None)
-            ptm_upload_size_bytes.set(0)
-            _write_debug_dump("user_ptm_dataset_debug.txt", {"info": "No dataset loaded"})
-            _invalidate_user_run("Fix the PTM dataset issue, then press Run.")
-            return
-        datapath = upload_validation.datapath
-        upload_size_bytes = _upload_file_size_bytes(datapath)
-        try:
-            protein_comparisons = protein_validation.get().get("comparisons") or []
-            result = validate_ptm_file(datapath, protein_comparisons)
-            if result.valid:
-                status = (
-                    f"PTM file valid. Rows: {result.summary.get('rows', 0)}, "
-                    f"Comparison columns: {result.summary.get('comparisons', 0)}, "
-                    f"Tooltip columns: {result.summary.get('tooltips', 0)}."
-                )
-                ptm_validation.set({"status": status, "errors": [], "valid": True})
-                dataset_payload = _load_dataset(datapath)
-                ptm_preview_dataset.set(dataset_payload)
-                _apply_outline_width_defaults(ptm_headers=dataset_payload.get("headers") or [])
-                validated_ptm_dataset.set(dataset_payload)
-                ptm_dataset_path.set(upload_validation.sanitized_filename)
-                ptm_upload_size_bytes.set(upload_size_bytes)
-                _invalidate_user_run("PTM validated. Press Run to process datasets.")
-            else:
-                ptm_preview_dataset.set(_load_dataset(datapath))
-                ptm_validation.set({"status": "PTM file failed validation. See errors below.", "errors": result.errors, "valid": False})
-                validated_ptm_dataset.set(None)
-                ptm_dataset_path.set(None)
-                ptm_upload_size_bytes.set(0)
-                _write_debug_dump("user_ptm_dataset_debug.txt", {"errors": result.errors})
-                _invalidate_user_run("Fix the PTM dataset errors before running.")
-        finally:
-            _cleanup_upload_temp_file(datapath, "PTM upload parsed")
-
-    @reactive.Effect
     def _enforce_nav_lock():
-        mode = _current_mode()
         selected = _get_input_value(input, "bookmark_selector") or "home"
         protein_ok = bool(protein_validation.get().get("valid"))
         protein_blocked = _validation_has_explicit_error(protein_validation.get())
-        ptm_blocked = _validation_has_explicit_error(ptm_validation.get())
+        ptm_blocked = _ptm_input_has_errors()
         metabolite_blocked = _validation_has_explicit_error(metabolite_validation.get())
         ready = bool(pipeline_ready.get())
-        if mode == "demo":
-            status_msg = "Demo mode: sample datasets loaded. Navigation unlocked." if protein_ok else "Demo mode: loading sample datasets..."
-            nav_lock_status.set(status_msg)
-            locked = False
-            _send_custom_message_safe("toggle_nav_lock", {"locked": locked})
-            return
         locked = not ready
-        if locked and selected not in {"input", "home"}:
+        if locked and selected not in {"input", "home", "help"}:
             session.send_input_message("bookmark_selector", {"value": "home"})
         guard_text = str(run_guard_message.get() or "").strip()
         if guard_text:
             nav_lock_status.set(guard_text)
         elif ready:
-            nav_lock_status.set("User mode: run complete. Navigation unlocked.")
+            nav_lock_status.set("Analysis run complete. Navigation unlocked.")
         elif pipeline_running.get():
-            nav_lock_status.set("User mode: running dataset processing. Tabs will unlock when processing finishes.")
+            nav_lock_status.set("Processing datasets. Tabs will unlock when processing finishes.")
         elif protein_blocked or ptm_blocked or metabolite_blocked:
-            nav_lock_status.set("User mode: fix input errors, then press Run.")
-        elif protein_ok:
-            nav_lock_status.set("User mode: validation complete. Press Run to process datasets and unlock other tabs.")
+            nav_lock_status.set("Fix input errors, then press Run.")
+        elif protein_ok or _has_validated_nonprotein_input():
+            nav_lock_status.set("Validation complete. Press Run to process datasets and unlock other tabs.")
         else:
-            nav_lock_status.set("User mode: upload and validate a Protein dataset, then press Run. PTM and Metabolite are optional.")
+            nav_lock_status.set("Upload tables or load an example, then validate and run the analysis.")
         _send_custom_message_safe("toggle_nav_lock", {"locked": locked})
-
-    @reactive.Effect
-    @reactive.event(input.input_mode)
-    async def _sync_mode_status():
-        mode = str((_get_input_value(input, "input_mode") or "user")).lower()
-        if mode_sync_in_progress.get():
-            return
-        previous_mode = str(last_applied_input_mode.get() or "").lower()
-        if mode == previous_mode:
-            return
-        mode_sync_in_progress.set(True)
-        if mode == "demo":
-            try:
-                try:
-                    session.send_input_message("settings_use_black_protein_outlines", {"value": True})
-                except Exception:
-                    pass
-                await _load_demo_datasets()
-            except Exception as exc:
-                print(f"Warning: demo mode failed to load sample datasets: {exc}")
-                protein_dataset.set(None)
-                ptm_dataset.set(None)
-                protein_preview_dataset.set(None)
-                ptm_preview_dataset.set(None)
-                _reset_global_catalog_from_default()
-                protein_validation.set({"status": "Demo mode failed to load sample protein.", "errors": [str(exc)], "valid": False, "comparisons": []})
-                ptm_validation.set({"status": "Demo mode failed to load sample PTM.", "errors": [str(exc)], "valid": False})
-                validated_protein_dataset.set(None)
-                validated_ptm_dataset.set(None)
-                validated_metabolite_dataset.set(None)
-                run_guard_message.set("")
-                last_accepted_run_monotonic.set(None)
-                run_attempt_times_monotonic.set([])
-                pipeline_running.set(False)
-                pipeline_ready.set(False)
-                nav_lock_status.set("Demo mode: sample datasets failed to load.")
-                _clear_pathway_scores("Demo datasets failed to load; pathway scoring unavailable.")
-            finally:
-                last_applied_input_mode.set(mode)
-                mode_sync_in_progress.set(False)
-        else:
-            try:
-                demo_species_sync_target.set(None)
-                try:
-                    session.send_input_message("settings_use_black_protein_outlines", {"value": False})
-                except Exception:
-                    pass
-                protein_dataset.set(None)
-                ptm_dataset.set(None)
-                metabolite_dataset.set(None)
-                validated_protein_dataset.set(None)
-                validated_ptm_dataset.set(None)
-                validated_metabolite_dataset.set(None)
-                protein_preview_dataset.set(None)
-                ptm_preview_dataset.set(None)
-                metabolite_preview_dataset.set(None)
-                _reset_global_catalog_from_default()
-                protein_kegg_warning.set("")
-                protein_validation.set({"status": "Upload a protein file to begin.", "errors": [], "valid": False, "comparisons": []})
-                ptm_validation.set({"status": "PTM upload optional. Provide after protein if available.", "errors": [], "valid": False})
-                metabolite_validation.set({"status": "Metabolite upload optional. Provide after protein if available.", "errors": [], "valid": False, "comparisons": []})
-                run_guard_message.set("")
-                last_accepted_run_monotonic.set(None)
-                run_attempt_times_monotonic.set([])
-                pipeline_running.set(False)
-                pipeline_ready.set(False)
-                nav_lock_status.set("User mode: upload and validate files, then press Run to unlock other tabs.")
-                _update_ks_index(reset=True)
-                _clear_pathway_scores("Pathway scoring waiting for validated inputs and Run.")
-            finally:
-                last_applied_input_mode.set(mode)
-                mode_sync_in_progress.set(False)
 
     @reactive.Effect
     @reactive.event(input.input_species)
     def _refresh_scores_for_species():
+        if _input_mapping["example_settings"]() is not None:
+            return
         with reactive.isolate():
             protein_ok = bool(protein_validation.get().get("valid"))
-            pending_demo_species = str(demo_species_sync_target.get() or "").strip().lower()
-        if pending_demo_species:
-            demo_species_sync_target.set(None)
-            current_species = str(_get_input_value(input, "input_species") or "").strip().lower()
-            if _current_mode() == "demo" and current_species == pending_demo_species:
-                return
-        if protein_ok:
-            if _current_mode() == "demo":
-                _refresh_pathway_scores()
-            else:
-                _invalidate_user_run("Species changed. Press Run to reprocess datasets for the selected organism.")
+        if protein_ok or _has_validated_nonprotein_input():
+            _invalidate_user_run("Species changed. Press Run to reprocess datasets for the selected organism.")
 
-    def _gradient_stops_from_settings_inputs() -> List[Dict[str, Any]]:
-        payload = _get_input_value(input, "settings_gradient_stops_json")
+    def _gradient_stops_from_settings_inputs(outline=False) -> List[Dict[str, Any]]:
+        payload = _get_input_value(input, "settings_outline_gradient_stops_json" if outline else "settings_gradient_stops_json")
         parsed_stops: List[Dict[str, Any]] = []
         if isinstance(payload, dict):
             parsed_stops = _normalize_gradient_stop_entries(payload.get("rows"))
@@ -9058,6 +9346,8 @@ def server(input, output, session):  # type: ignore[override]
                 parsed_stops = []
         if len(parsed_stops) >= 2:
             return parsed_stops
+        if outline:
+            return _default_gradient_stops()
         neg_hex = str(_get_input_value(input, "settings_negative_color") or _rgb_tuple_to_hex(DEFAULT_SETTINGS["negative_color"]))
         pos_hex = str(_get_input_value(input, "settings_positive_color") or _rgb_tuple_to_hex(DEFAULT_SETTINGS["positive_color"]))
         neg_val = _to_float(_get_input_value(input, "settings_max_negative"), DEFAULT_SETTINGS["max_negative"])
@@ -9070,18 +9360,16 @@ def server(input, output, session):  # type: ignore[override]
             ]
         ) or _default_gradient_stops()
 
-    def _gradient_editor_rows() -> List[Dict[str, Any]]:
-        stops = _gradient_stops_from_settings_inputs()
+    def _gradient_editor_rows(outline=False) -> List[Dict[str, Any]]:
+        stops = _gradient_stops_from_settings_inputs(outline)
         rows = sorted(stops, key=lambda item: float(item["value"]), reverse=True)
-        next_idx = len(rows) + 1
-        rows.append({"value": None, "color": "#ffffff", "_row_id": f"add_{next_idx}"})
         for idx, row in enumerate(rows, start=1):
             if "_row_id" not in row:
                 row["_row_id"] = f"stop_{idx}"
         return rows
 
-    def _gradient_preview_style_and_labels() -> Tuple[str, List[str]]:
-        stops = _gradient_stops_from_settings_inputs()
+    def _gradient_preview_style_and_labels(outline=False) -> Tuple[str, List[str]]:
+        stops = _gradient_stops_from_settings_inputs(outline)
         if len(stops) < 2:
             stops = _default_gradient_stops()
         min_val = float(stops[0]["value"])
@@ -9097,44 +9385,10 @@ def server(input, output, session):  # type: ignore[override]
         labels = [f"{float(stop['value']):g}" for stop in sorted(stops, key=lambda item: float(item["value"]))]
         return style, labels
 
-    @reactive.Effect
-    @reactive.event(input.settings_gradient_preset)
-    def _apply_gradient_preset():
-        presets = {
-            "main_default": {"neg": (2, 81, 150), "pos": (253, 179, 56)},       # swapped
-            "tan_turquoise": {"neg": (64, 176, 166), "pos": (255, 190, 106)},   # swapped
-            "orange_purple": {"neg": (81, 40, 136), "pos": (235, 97, 35)},      # swapped
-            "green_purple": {"neg": (88, 9, 79), "pos": (41, 94, 17)},          # swapped
-            "red_blue": {"neg": (47, 103, 177), "pos": (191, 44, 35)},          # swapped
-            "pink_blue": {"neg": (16, 85, 154), "pos": (219, 76, 119)},         # swapped
-            "yellow_pink": {"neg": (219, 16, 72), "pos": (244, 179, 1)},        # swapped
-            "brown_blue": {"neg": (15, 101, 161), "pos": (106, 74, 60)},        # swapped
-        }
-        choice = str(_get_input_value(input, "settings_gradient_preset") or "").strip().lower()
-        preset = presets.get(choice)
-        if not preset:
-            return
-        neg_hex = _rgb_tuple_to_hex(preset["neg"])
-        pos_hex = _rgb_tuple_to_hex(preset["pos"])
-        preset_rows = [
-            {"value": float(DEFAULT_SETTINGS.get("max_negative", -2)), "color": neg_hex},
-            {"value": 0.0, "color": "#ffffff"},
-            {"value": float(DEFAULT_SETTINGS.get("max_positive", 2)), "color": pos_hex},
-        ]
-        try:
-            session.send_input_message("settings_negative_color", {"value": neg_hex})
-            session.send_input_message("settings_positive_color", {"value": pos_hex})
-            session.send_input_message(
-                "settings_gradient_stops_json",
-                {"value": json.dumps({"rows": preset_rows})},
-            )
-        except Exception:
-            pass
-
-    @output
-    @render.ui
-    def settings_gradient_table():
-        rows = _gradient_editor_rows()
+    def _render_gradient_table(outline=False):
+        rows = _gradient_editor_rows(outline)
+        callback = "mkOutlineGradientTableUpdate" if outline else "mkGradientTableUpdate"
+        editor_id = "settings_outline_gradient_table_editor" if outline else "settings_gradient_table_editor"
         body_rows: List[Any] = []
         for row in rows:
             row_id = str(row.get("_row_id") or "")
@@ -9155,8 +9409,8 @@ def server(input, output, session):  # type: ignore[override]
                     "step": "any",
                     "class": "mk-grad-value",
                     "value": value_str,
-                    "placeholder": "Add value",
-                    "onchange": "window.mkGradientTableUpdate && window.mkGradientTableUpdate();",
+                    "placeholder": "Enter value",
+                    "onchange": f"window.{callback} && window.{callback}();",
                     "data-row-id": row_id,
                 }
             )
@@ -9165,19 +9419,48 @@ def server(input, output, session):  # type: ignore[override]
                     "type": "color",
                     "class": "mk-grad-color",
                     "value": color_val,
-                    "onchange": "window.mkGradientTableUpdate && window.mkGradientTableUpdate();",
+                    "onchange": f"window.{callback} && window.{callback}();",
                     "data-row-id": row_id,
                 }
             )
-            body_rows.append(ui.tags.tr({"class": "mk-gradient-row"}, ui.tags.td(value_input), ui.tags.td(color_input)))
+            remove_cell = ui.tags.td(
+                ui.tags.button(
+                    "×",
+                    {
+                        "type": "button",
+                        "class": "mk-grad-remove",
+                        "aria-label": "Remove gradient stop",
+                        "title": "Remove gradient stop",
+                    },
+                )
+                if value_str
+                else None
+            )
+            body_rows.append(ui.tags.tr({"class": "mk-gradient-row"}, ui.tags.td(value_input), ui.tags.td(color_input), remove_cell))
         return ui.div(
             {"class": "gradient-table-wrap"},
             ui.tags.table(
-                {"id": "settings_gradient_table_editor", "class": "gradient-table"},
-                ui.tags.thead(ui.tags.tr(ui.tags.th("Value"), ui.tags.th("Color"))),
+                {"id": editor_id, "class": "gradient-table"},
+                ui.tags.thead(ui.tags.tr(ui.tags.th("Value"), ui.tags.th("Color"), ui.tags.th(""))),
                 ui.tags.tbody(*body_rows),
             ),
         )
+
+    @output
+    @render.ui
+    def settings_gradient_table():
+        return _render_gradient_table()
+
+    @output
+    @render.ui
+    def settings_outline_gradient_table():
+        return _render_gradient_table(True)
+
+    @output
+    @render.ui
+    def settings_outline_gradient_preview():
+        style, labels = _gradient_preview_style_and_labels(True)
+        return ui.div({"class": "gradient-preview", "style": style}, *[ui.tags.span(label) for label in labels])
 
     @output
     @render.ui
@@ -9190,284 +9473,6 @@ def server(input, output, session):  # type: ignore[override]
             *[ui.tags.span(label) for label in labels],
         )
 
-    @output
-    @render.ui
-    def input_data_inputs_panel():
-        mode = _current_mode()
-        protein_ok = bool(protein_validation.get().get("valid"))
-        disabled = mode == "demo"
-        ptm_disabled = disabled or not protein_ok
-        metabolite_disabled = disabled or not protein_ok
-        species_wrap_style = "opacity:0.55; pointer-events:none;" if disabled else ""
-        protein_wrap_style = "opacity:0.55; pointer-events:none;" if disabled else ""
-        ptm_wrap_style = "opacity:0.55; pointer-events:none;" if ptm_disabled else ""
-        metabolite_wrap_style = "opacity:0.55; pointer-events:none;" if metabolite_disabled else ""
-        current_species = _get_input_value(input, "input_species") or DEFAULT_SPECIES
-        if current_species not in SPECIES_OPTIONS:
-            current_species = DEFAULT_SPECIES
-
-        pv = protein_validation.get()
-        ptv = ptm_validation.get()
-        protein_valid = bool(pv.get("valid"))
-        ptm_valid = bool(ptv.get("valid"))
-        metabolite_valid = bool(metabolite_validation.get().get("valid"))
-        error_flag = False
-        for entry in (pv.get("errors") or []):
-            if entry:
-                error_flag = True
-                break
-        if not error_flag:
-            for entry in (ptv.get("errors") or []):
-                if entry:
-                    error_flag = True
-                    break
-        if not error_flag:
-            for entry in (metabolite_validation.get().get("errors") or []):
-                if entry:
-                    error_flag = True
-                    break
-        # Also treat statuses containing "failed" or "missing" as errors
-        statuses_to_check = [str(pv.get("status", "")), str(ptv.get("status", ""))]
-        if not error_flag and any("failed" in s.lower() or "missing" in s.lower() for s in statuses_to_check):
-            error_flag = True
-
-        data_card = ui.card(
-            {"class": "data-input-card", "style": "max-width: 400px; min-width: 350px; width: 380px; height: 224px;"},
-            ui.card_header(
-                ui.div(
-                    {"style": "display:flex; align-items:center; justify-content:space-between; gap:12px;"},
-                    ui.tags.span("Data Inputs", style="font-weight:700; color:#0b1f33; font-size:16px;"),
-                    ui.div(
-                        {"style": "display:flex; align-items:center; gap:8px;"},
-                        ui.tags.span("Mode:", style="font-weight:600; color:#0b1f33;"),
-                        ui.input_radio_buttons(
-                            "input_mode",
-                            None,
-                            choices={"user": "User", "demo": "Demo"},
-                            selected=mode or "user",
-                            inline=True,
-                        ),
-                    ),
-                )
-            ),
-            ui.card_body(
-                ui.div(
-                    {"style": species_wrap_style},
-                    ui.div(
-                        ui.input_select(
-                            "input_species",
-                            "Select Species",
-                            choices=SPECIES_OPTIONS,
-                            selected=current_species,
-                        ),
-                        ui.input_action_button(
-                            "input_run_pipeline",
-                            "Run",
-                            class_="btn input-run-btn",
-                        ),
-                        ui.div(
-                            {"class": "input-run-status"},
-                            ui.output_text("input_nav_lock_status"),
-                        ),
-                        ui.output_ui("input_run_button_state"),
-                    ),
-                ),
-            ),
-        )
-
-        add_card = ui.div(style="display:none;")
-
-        ptm_card = ui.card(
-            {"class": "data-input-card", "style": "max-width: 400px; min-width: 350px; width: 380px; height: 224px;"},
-            ui.card_header(
-                ui.div(
-                    {"style": "display:flex; align-items:center; gap:8px;"},
-                    ui.div(
-                        {"style": "display:flex; align-items:center; gap:8px;"},
-                        ui.tags.span("PTM Dataset", style="font-weight:700; color:#0b1f33;"),
-                        ui.tags.span(
-                            "OK",
-                            style="color:#16a34a; font-weight:700;" if ptm_valid else "color:transparent; font-weight:700;",
-                        ),
-                    ),
-                )
-            ),
-            ui.card_body(
-                ui.div(
-                    {"style": ptm_wrap_style},
-                    ui.div(
-                        {"style": "display:flex; align-items:flex-end; gap:8px;"},
-                        ui.input_file(
-                            "input_ptm_upload",
-                            ui.TagList("PTM Upload ", ui.tags.em("(.txt, .tsv, .csv)")),
-                            multiple=False,
-                            accept=UPLOAD_ACCEPT_TYPES,
-                        ),
-                        _ptm_shape_picker(),
-                    ),
-                ),
-                ui.div(
-                    {"class": "input-sample-download-row", "style": "margin-top:-18px;"},
-                    ui.download_button(
-                        "download_sample_ptm_dataset",
-                        _icon_markup("download", "viewer-create-icon"),
-                        class_="btn btn-outline-secondary btn-sm input-sample-download-btn",
-                    ),
-                    ui.tags.span({"class": "input-sample-download-label"}, "Sample PTM Dataset"),
-                )
-            ),
-        )
-
-        protein_card = ui.card(
-            {"class": "data-input-card", "style": "max-width: 400px; min-width: 350px; width: 380px; height: 224px;"},
-            ui.card_header(
-                ui.div(
-                    {"style": "display:flex; align-items:center; gap:8px;"},
-                    ui.tags.span("Protein Dataset", style="font-weight:700; color:#0b1f33;"),
-                    ui.tags.span(
-                        "OK",
-                        style="color:#16a34a; font-weight:700;" if protein_valid else "color:transparent; font-weight:700;",
-                    ),
-                )
-            ),
-            ui.card_body(
-                ui.div(
-                    {"style": protein_wrap_style},
-                    ui.div(
-                        {"style": "display: flex; align-items: center; gap: 8px;"},
-                        ui.input_file(
-                            "input_protein_upload",
-                            ui.TagList("Protein Dataset Upload ", ui.tags.em("(.txt, .tsv, .csv)")),
-                            multiple=False,
-                            accept=UPLOAD_ACCEPT_TYPES,
-                        ),
-                        ui.tags.span(
-                            ui.output_text("input_protein_kegg_warning"),
-                            style="color: #b00020; font-weight:600; font-size: 12px;",
-                        ),
-                    ),
-                    ui.div(
-                        "Demo mode uses bundled sample files. Switch to User mode to upload your own.",
-                        style="color: #b00020; font-size: 12px;" if disabled else "display:none;",
-                    ),
-                ),
-                ui.div(
-                    {"class": "input-sample-download-row", "style": "margin-top:-18px;"},
-                    ui.download_button(
-                        "download_sample_protein_dataset",
-                        _icon_markup("download", "viewer-create-icon"),
-                        class_="btn btn-outline-secondary btn-sm input-sample-download-btn",
-                    ),
-                    ui.tags.span({"class": "input-sample-download-label"}, "Sample Protein Dataset"),
-                ),
-            ),
-        )
-
-        metabolite_card = ui.card(
-            {"class": "data-input-card", "style": "max-width: 400px; min-width: 350px; width: 380px; height: 224px;"},
-            ui.card_header(
-                ui.div(
-                    {"style": "display:flex; align-items:center; gap:8px;"},
-                    ui.tags.span("Metabolite Dataset", style="font-weight:700; color:#0b1f33;"),
-                    ui.tags.span(
-                        "OK",
-                        style="color:#16a34a; font-weight:700;" if metabolite_valid else "color:transparent; font-weight:700;",
-                    ),
-                )
-            ),
-            ui.card_body(
-                ui.div(
-                    {"style": metabolite_wrap_style},
-                    ui.input_file(
-                        "input_metabolite_upload",
-                        ui.TagList("Metabolite Upload ", ui.tags.em("(.txt, .tsv, .csv)")),
-                        multiple=False,
-                        accept=UPLOAD_ACCEPT_TYPES,
-                    ),
-                    ui.div(
-                        "Demo mode uses bundled sample files. Switch to User mode to upload your own.",
-                        style="margin-top:6px; color:#b00020; font-size:12px;" if disabled else "display:none;",
-                    ),
-                ),
-                ui.div(
-                    {"class": "input-sample-download-row", "style": "margin-top:-18px;"},
-                    ui.download_button(
-                        "download_sample_metabolite_dataset",
-                        _icon_markup("download", "viewer-create-icon"),
-                        class_="btn btn-outline-secondary btn-sm input-sample-download-btn",
-                    ),
-                    ui.tags.span({"class": "input-sample-download-label"}, "Sample Metabolite Dataset"),
-                ),
-            ),
-        )
-
-        error_block = ui.card(
-            {"class": "data-input-card", "style": "max-width: 420px; min-width: 350px; width: 380px; border-color:#fecaca;"},
-            ui.card_header(
-                ui.div(
-                    {"style": "display:flex; align-items:center; gap:8px;"},
-                    ui.tags.span("Input Errors", style="font-weight:700; color:#7f1d1d;"),
-                )
-            ),
-            ui.card_body(
-                ui.div(
-                    ui.output_ui("input_protein_errors"),
-                    ui.output_ui("input_ptm_errors"),
-                    ui.output_ui("input_metabolite_errors"),
-                    style="color:#b00020; font-size:13px;",
-                )
-            ),
-        )
-
-        return ui.TagList(
-            ui.div(
-                {"class": "input-page-stack"},
-                ui.div(
-                    {"id": "mk-input-busy-overlay", "class": "mk-input-busy-overlay", "aria-live": "polite", "aria-hidden": "true"},
-                    ui.div(
-                        {"class": "mk-input-busy-card", "role": "status"},
-                        ui.div({"class": "mk-input-busy-spinner"}),
-                        ui.div(
-                            {"class": "mk-input-busy-copy"},
-                            ui.div({"class": "mk-input-busy-title"}, "Processing input"),
-                            ui.div(
-                                {"class": "mk-input-busy-text"},
-                                "Validating files or preparing annotations, pathway scoring, and lookup indexes. This may take up to one minute.",
-                            ),
-                        ),
-                    ),
-                ),
-                ui.div(
-                    {
-                        "class": "input-page-row",
-                        "style": (
-                            "border-left:4px solid #f59e0b; background:#fffbeb; color:#78350f; "
-                            "padding:5px 8px; font-size:11px; font-weight:600; line-height:1.25; "
-                            "max-width:760px; box-sizing:border-box;"
-                        ),
-                    },
-                    DATA_USE_WARNING_TEXT,
-                ),
-                ui.div(
-                    {"class": "input-page-row", "style": "display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start;"},
-                    data_card,
-                    protein_card,
-                    ptm_card,
-                    metabolite_card,
-                    add_card,
-                ),
-                ui.div({"class": "input-page-row"}, ui.output_ui("input_protein_preview_guide")),
-                ui.div({"class": "input-page-row input-preview-section"}, ui.output_ui("input_protein_preview")),
-                ui.div(
-                    {"class": "input-page-row"},
-                    error_block,
-                    style="display:block;" if error_flag else "display:none;",
-                ),
-                ui.div({"class": "input-page-row input-preview-section"}, ui.output_ui("input_ptm_preview")),
-                ui.div({"class": "input-page-row input-preview-section"}, ui.output_ui("input_metabolite_preview")),
-            )
-        )
-
     def _color_override_from_settings(settings_override: Dict[str, Any]) -> Dict[str, Any]:
         gradient_stops = _normalize_gradient_stops_with_fallback(settings_override.get("gradient_stops"))
         min_stop = gradient_stops[0]
@@ -9478,23 +9483,114 @@ def server(input, output, session):  # type: ignore[override]
             "max_negative": settings_override.get("max_negative", float(min_stop["value"])),
             "max_positive": settings_override.get("max_positive", float(max_stop["value"])),
             "gradient_stops": gradient_stops,
+            "outline_gradient_stops": _outline_stops_from_settings(settings_override),
+            "outline_use_node_gradient": settings_override.get("outline_use_node_gradient", True),
+            "use_black_protein_outlines": settings_override.get("use_black_protein_outlines", False),
+            "input_layout": settings_override.get("input_layout", "basic"),
+            "significance_source": settings_override.get("significance_source", "p_q"),
+            "significance_threshold": settings_override.get("significance_threshold", 0.05),
+            "significance_fold_cutoff_enabled": settings_override.get("significance_fold_cutoff_enabled", False),
+            "significance_fold_cutoff": settings_override.get("significance_fold_cutoff", 1.0),
+            "significance_outline_color": _rgb_tuple_to_list(
+                settings_override.get("significance_outline_color", (179, 40, 48))
+            ),
         }
 
     def _apply_color_metadata(payload: Dict[str, Any], color_override: Dict[str, Any]) -> None:
         general_settings = payload.setdefault("general_data", {}).setdefault("settings", {})
+        if color_override.get("input_layout") in {"outline_significance", "static_significance"}:
+            with reactive.isolate():
+                tables = (protein_dataset.get(), ptm_dataset.get(), metabolite_dataset.get())
+                individual_ptms = processed_ptm_datasets.get() or ()
+            ptm_source_headers = {str(dataset.get("dataset_id")): dataset.get("significance_source_headers") or {}
+                                  for dataset in individual_ptms if isinstance(dataset, dict)}
+            indexes = []
+            for table, id_column in zip(tables, (None, "T: PTM Observation ID", None)):
+                lookup = {}
+                headers = list((table or {}).get("headers") or [])
+                rows = list((table or {}).get("rows") or [])
+                key_header = id_column or (headers[0] if headers else None)
+                if key_header in headers:
+                    for row in rows:
+                        record = dict(zip(headers, row))
+                        key = str(record.get(key_header) or "").strip()
+                        if key:
+                            values = {f"significance_value_{index}": record[header]
+                                      for index in range(1, 1 + len([name for name in headers if name.startswith("C:")]))
+                                      if (header := SIGNIFICANCE_HEADER.format(index)) in record}
+                            provenance = (ptm_source_headers.get(str(record.get("T: PTM Dataset ID")), {})
+                                          if id_column else (table.get("significance_source_headers") or {}))
+                            values.update({f"significance_header_{index}": name
+                                           for key_index, name in provenance.items()
+                                           if str(key_index).isdigit() and (index := int(key_index)) >= 1})
+                            lookup[key] = values
+                indexes.append(lookup)
+            proteins, ptms, metabolites = indexes
+            comparison_labels = [name[2:].strip() for name in (tables[0] or {}).get("headers", [])
+                                 if name.startswith("C:")]
+            def attach_significance(value, key_hint=""):
+                if isinstance(value, list):
+                    for child in value:
+                        attach_significance(child)
+                elif isinstance(value, dict):
+                    if any(key.startswith("fold_change_") for key in value):
+                        observation = str(value.get("observation_id") or "").strip()
+                        hmdb = str(value.get("hmdb_id") or value.get("compoundHmdbId") or "").strip()
+                        accession = str(value.get("uniprot_id") or value.get("uniprot") or
+                                        value.get("matchedUniprot") or value.get("matched_uniprot") or key_hint or "").strip()
+                        source = ptms.get(observation) if observation else None
+                        if source is None and hmdb:
+                            source = metabolites.get(hmdb)
+                        if source is None:
+                            source = proteins.get(accession)
+                        if source:
+                            value.update(source)
+                            details = []
+                            for index, label in enumerate(comparison_labels, 1):
+                                raw = source.get(f"significance_value_{index}")
+                                if raw is None:
+                                    continue
+                                state = significance_state(raw, color_override.get("significance_source", "p_q"),
+                                                           color_override.get("significance_threshold", 0.05),
+                                                           source.get(f"fold_change_{index}"),
+                                                           color_override.get("significance_fold_cutoff", 1.0)
+                                                           if color_override.get("significance_fold_cutoff_enabled") else None)
+                                status = {"significant": "significant", "not_significant": "not significant",
+                                          "unknown": "unknown (missing value)"}[state]
+                                measure = "p/q" if color_override.get("significance_source") == "p_q" else "+ flag"
+                                shown = str(raw).strip() or "blank"
+                                header = source.get(f"significance_header_{index}") or measure
+                                details.append(f"<strong>{html.escape(label)} significance:</strong> "
+                                               f"{status} ({html.escape(str(header))}: {html.escape(shown)})")
+                            if details:
+                                existing = str(value.setdefault("_mk_base_tooltip_html", value.get("tooltip_html") or ""))
+                                value["tooltip_html"] = "<br/>".join([part for part in (existing, *details) if part])
+                    for key, child in value.items():
+                        if isinstance(child, (dict, list)):
+                            attach_significance(child, str(key))
+            attach_significance(payload)
         general_settings["negative_color"] = color_override["negative_color"]
         general_settings["positive_color"] = color_override["positive_color"]
         general_settings["max_negative"] = color_override["max_negative"]
         general_settings["max_positive"] = color_override["max_positive"]
         general_settings["gradient_stops"] = color_override.get("gradient_stops", _default_gradient_stops())
+        general_settings["outline_gradient_stops"] = color_override.get("outline_gradient_stops", general_settings["gradient_stops"])
+        general_settings["outline_use_node_gradient"] = color_override.get("outline_use_node_gradient", True)
+        general_settings["use_black_protein_outlines"] = color_override.get("use_black_protein_outlines", False)
+        general_settings["input_layout"] = color_override.get("input_layout", "basic")
+        general_settings["significance_source"] = color_override.get("significance_source", "p_q")
+        general_settings["significance_threshold"] = color_override.get("significance_threshold", 0.05)
+        general_settings["significance_fold_cutoff_enabled"] = color_override.get("significance_fold_cutoff_enabled", False)
+        general_settings["significance_fold_cutoff"] = color_override.get("significance_fold_cutoff", 1.0)
+        general_settings["significance_outline_color"] = color_override.get("significance_outline_color", [179, 40, 48])
         payload["_color_preview_override"] = color_override
         _apply_color_overrides(payload, color_override)
 
     def _register_bookmark(cfg: Dict[str, Any]) -> None:
         prefix = cfg["key"]
         state = bookmark_state[prefix]
-        web_sort_col = reactive.Value("prot_fisher_p") if prefix == "web" else None
-        web_sort_dir = reactive.Value("asc") if prefix == "web" else None
+        web_sort_col = reactive.Value("prot_nes") if prefix == "web" else None
+        web_sort_dir = reactive.Value("desc") if prefix == "web" else None
         web_selected_label = reactive.Value("")
         web_selected_id = reactive.Value("") if prefix == "web" else None
         web_selected_source = reactive.Value("wikipathways") if prefix == "web" else None
@@ -9513,14 +9609,13 @@ def server(input, output, session):  # type: ignore[override]
                 return state["custom_layout"].get()
 
         def _fc_choices() -> List[str]:
-            if _current_mode() in {"user", "demo"}:
-                with reactive.isolate():
-                    prot_data = protein_dataset.get()
-                if prot_data:
-                    return [h for h in (prot_data.get("headers") or []) if h.startswith("C:")]
-                if _current_mode() == "user":
-                    return [c for c in (protein_validation.get().get("comparisons") or []) if c]
-            return [c for c in (DEFAULT_DATA.get("protein", {}).get("main_columns") or []) if c]
+            prot_data = _pathway_proteins()
+            if prot_data:
+                return [h for h in (prot_data.get('headers') or []) if h.startswith('C:')]
+            cached = (pathway_score_cache.get() or {}).get('fc_columns', [])
+            if cached:
+                return list(cached)
+            return list(dict.fromkeys(c for state in ptm_input_states.values() for c in (state['validation'].get().get('comparisons') or [])))
 
         is_ks_bookmark = prefix == "ks"
         ks_sort_col = reactive.Value("gene")
@@ -9579,7 +9674,7 @@ def server(input, output, session):  # type: ignore[override]
                 return "in vitro"
             return ""
 
-        def _ks_context() -> Dict[str, Any]:
+        def _ks_context(include_all_ptms: bool = False) -> Dict[str, Any]:
             data_override = collect_data_override()
             prot_cfg = data_override.get("protein") or {}
             with reactive.isolate():
@@ -9604,6 +9699,15 @@ def server(input, output, session):  # type: ignore[override]
                     "main_columns": ptm_data_val.get("main_columns") or ptm_cfg.get("main_columns") or [],
                     "tooltip_columns": ptm_data_val.get("tooltip_columns") or ptm_cfg.get("tooltip_columns") or [],
                 }
+            if include_all_ptms:
+                combined_ptms = combined_ptm_table(_current_ptm_datasets())
+                if combined_ptms:
+                    ptm_cfg = {
+                        **ptm_cfg,
+                        "data_headers": combined_ptms.get("headers") or [],
+                        "data_rows": combined_ptms.get("rows") or [],
+                        "main_columns": combined_ptms.get("main_columns") or [],
+                    }
             prot_headers = prot_cfg.get("data_headers") or []
             prot_rows = prot_cfg.get("data_rows") or []
             prot_row_map: Dict[str, Dict[str, Any]] = {}
@@ -9617,10 +9721,16 @@ def server(input, output, session):  # type: ignore[override]
                 prot_row_map[str(uid).strip()] = row_dict
             ptm_headers = ptm_cfg.get("data_headers") or []
             ptm_rows = ptm_cfg.get("data_rows") or []
-            ptm_main = [col for col, _ in (ptm_cfg.get("main_columns") or [])]
+            ptm_main = comparison_headers(ptm_cfg.get("main_columns") or [])
             prot_main = prot_cfg.get("main_columns") or [h for h in prot_headers if h.startswith("C:")]
-            prot_outline = prot_cfg.get("outline_columns") or _resolve_outline_columns(prot_main, prot_headers)
-            ptm_outline = ptm_cfg.get("outline_columns") or _resolve_outline_columns(ptm_main, ptm_headers)
+            if ptm_headers:
+                ptm_main = aligned_columns(prot_main, ptm_main)
+            prot_outline = _resolve_outline_columns(prot_main, prot_headers)
+            ptm_outline = _resolve_outline_columns(ptm_main, ptm_headers)
+            ptm_measured_indices_by_dataset = {
+                str(dataset.get("dataset_id")): list(dataset.get("measured_comparison_indices") or range(1, len(ptm_main) + 1))
+                for dataset in _current_ptm_datasets() if dataset.get("dataset_id")
+            }
             prot_label_map: Dict[str, str] = {}
             if prot_headers:
                 for uid, row_map in prot_row_map.items():
@@ -9636,6 +9746,7 @@ def server(input, output, session):  # type: ignore[override]
                 "ptm_rows": ptm_rows,
                 "ptm_main_columns": ptm_main,
                 "ptm_outline_columns": ptm_outline,
+                "ptm_measured_indices_by_dataset": ptm_measured_indices_by_dataset,
                 "ptm_tooltips": ptm_cfg.get("tooltip_columns") or [],
                 "ptm_shape": ptm_cfg.get("shape", "Circle"),
                 "ptm_type": ptm_cfg.get("type", "ptm_0"),
@@ -9643,14 +9754,36 @@ def server(input, output, session):  # type: ignore[override]
             }
             with reactive.isolate():
                 ks_data = ks_index.get() or _empty_ks_index()
-            ctx["ptms_by_uniprot"] = ks_data.get("ptms_by_uniprot", {})
+            def ptm_priority(row):
+                return site_priority(row.get(ptm_headers[1], ''), is_regulatory(row.get('PSP: regulatory_site', '')),
+                    maximum_change(row, ptm_main), row.get(ptm_headers[0], ''))[:3] + (str(row.get('T: PTM Tie Token', '')), str(row.get('T: PTM Observation ID', '')))
+            ctx["ptms_by_uniprot"] = {uid: sorted(rows, key=ptm_priority) for uid, rows in (ks_data.get("ptms_by_uniprot", {}) or {}).items()}
+            if include_all_ptms and ptm_headers:
+                # Figure imports use every current PTM dataset, including nonphosphorylation.
+                # A source row may list alternative accessions in one cell, so
+                # index it under each accession as well as retaining the row's
+                # original identifier in its metadata.
+                current_rows = {}
+                for row in ptm_rows:
+                    row_map = dict(zip(ptm_headers, row))
+                    uid = str(row_map.get(ptm_headers[0]) or '').strip()
+                    if uid:
+                        aliases = [
+                            normalize_uniprot(alias)
+                            for alias in re.split(r"[;,|\s]+", uid)
+                            if normalize_uniprot(alias)
+                        ] or [uid]
+                        for alias in aliases:
+                            current_rows.setdefault(alias, []).append(row_map)
+                ctx['ptms_by_uniprot'] = {uid: sorted(rows, key=ptm_priority) for uid, rows in current_rows.items()}
+            ctx["ptm_priority"] = ptm_priority
             ctx["gene_map"] = ks_data.get("prot_gene_map", {})
             ctx["ks_data"] = ks_data
             return ctx
 
         def _prepare_base_payload(settings_override: Dict[str, Any], main_columns: List[str]) -> Dict[str, Any]:
             settings_override = dict(settings_override)
-            settings_override["ptm_max_display"] = max(10, int(settings_override.get("ptm_max_display", 10) or 10))
+            settings_override["ptm_max_display"] = max(0, int(settings_override.get("ptm_max_display", 4)))
             settings_override["main_columns"] = main_columns or settings_override.get("main_columns", [])
             settings_override["show_arrows"] = True
             color_override = _color_override_from_settings(settings_override)
@@ -9726,6 +9859,11 @@ def server(input, output, session):  # type: ignore[override]
             }
             tooltip_plain: List[str] = []
             tooltip_html: List[str] = []
+            ptm_only_protein = PTM_ONLY_PROTEIN_COLUMN in ctx.get("prot_headers", ())
+            if ptm_only_protein:
+                entry["ptm_only_protein"] = True
+                tooltip_plain.append(PTM_ONLY_PROTEIN_STATUS)
+                tooltip_html.append(PTM_ONLY_PROTEIN_STATUS)
             for col in ctx.get("protein_tooltips", []):
                 val = str(protein_row.get(col, "") or "").strip()
                 if not val:
@@ -9754,13 +9892,15 @@ def server(input, output, session):  # type: ignore[override]
                 except (TypeError, ValueError):
                     fc_val = None
                 entry[f"fold_change_{idx}"] = fc_val
-                entry[f"fc_color_{idx}"] = _gradient_color_from_fold(
+                entry[f"fc_color_{idx}"] = [255, 255, 255] if ptm_only_protein else _gradient_color_from_fold(
                     fc_val, neg, pos, max_neg, max_pos, gradient_stops=gradient_stops
                 )
                 outline_col = outline_cols[idx - 1] if idx - 1 < len(outline_cols) else None
                 outline_raw = protein_row.get(outline_col, "") if outline_col else ""
                 try:
                     outline_val = float(outline_raw)
+                    if not math.isfinite(outline_val):
+                        outline_val = None
                 except (TypeError, ValueError):
                     outline_val = None
                 entry[f"outline_fold_change_{idx}"] = outline_val
@@ -9774,7 +9914,7 @@ def server(input, output, session):  # type: ignore[override]
                             pos,
                             max_neg,
                             max_pos,
-                            gradient_stops=gradient_stops,
+                            gradient_stops=_outline_stops_from_settings(settings_override),
                         )
                         if outline_val is not None
                         else [0, 0, 0]
@@ -9782,10 +9922,14 @@ def server(input, output, session):  # type: ignore[override]
                 )
             if not ctx.get("protein_main_columns"):
                 entry["fold_change_1"] = None
-                entry["fc_color_1"] = [128, 128, 128]
+                entry["fc_color_1"] = [255, 255, 255] if ptm_only_protein else [128, 128, 128]
                 entry["outline_fold_change_1"] = None
                 entry["outline_color_1"] = [0, 0, 0]
             return entry
+
+        def _ptm_display_position(index: int, settings: Dict[str, Any]) -> Optional[str]:
+            limit = max(0, int(settings.get("ptm_max_display", 4)))
+            return PTM_POSITION_PRIORITY[index] if index < min(limit, len(PTM_POSITION_PRIORITY)) else None
 
         def _make_ptm_entry(
             row_map: Dict[str, Any],
@@ -9800,7 +9944,10 @@ def server(input, output, session):  # type: ignore[override]
             display_label: Optional[str] = None,
         ) -> Dict[str, Any]:
             spacing = settings_override.get("ptm_circle_spacing", DEFAULT_SETTINGS["ptm_circle_spacing"])
-            shape_x, shape_y = _compute_ptm_position(pos_key, box_x, box_y, box_width, box_height, spacing)
+            shape_x, shape_y = (
+                _compute_ptm_position(pos_key, box_x, box_y, box_width, box_height, spacing)
+                if pos_key else (None, None)
+            )
             label_dx, label_dy, label_center = PTM_LABEL_DEFAULTS.get(pos_key, (0, -6, "center"))
             tooltip_plain: List[str] = []
             tooltip_html: List[str] = []
@@ -9812,13 +9959,40 @@ def server(input, output, session):  # type: ignore[override]
                 tooltip_html.append(f"<strong>{html.escape(col)}:</strong> {html.escape(val)}")
             reg_site_val = str(row_map.get("PSP: regulatory_site", "") or "").strip()
             symbol_class = str(row_map.get("Phosphosite_Classification", "") or "").strip()
+            modification_type = normalize_ptm_type(row_map.get("T: PTM Type", row_map.get("modification_type", "phosphorylation")))
+            if not symbol_class and modification_type == "phosphorylation":
+                classification_input = pd.DataFrame([row_map])
+                symbol_rules = copy.deepcopy(DEFAULT_DATA["ptm"][0].get("ptm_symbol_list") or [])
+                for rule in symbol_rules:
+                    for rule_key, rule_config in rule.items():
+                        if isinstance(rule_config, dict):
+                            rule_config["header_to_search"] = (
+                                "PSP: regulatory_site" if rule_key == "symbol_label_4_dict" else "PSP: ON_FUNCTION"
+                            )
+                if symbol_rules:
+                    classified = classify_phosphosite_function(
+                        classification_input,
+                        ptm_symbol_list=symbol_rules,
+                        reg_site_col="PSP: regulatory_site",
+                        reg_function_col="PSP: ON_FUNCTION",
+                        output_col="Phosphosite_Classification",
+                    )
+                    symbol_class = str(classified.iloc[0].get("Phosphosite_Classification") or "none").strip()
             symbol_text = ""
+            symbol_icon = None
             annotated_flag = ""
-            if reg_site_val:
-                symbol_text = "+"
+            if symbol_class and symbol_class.lower() != "none":
+                symbol_key = f"{symbol_class}_dict"
+                symbol_dict = next((rule.get(symbol_key) for rule in DEFAULT_DATA["ptm"][0].get("ptm_symbol_list", [])
+                                    if isinstance(rule, dict) and isinstance(rule.get(symbol_key), dict)), None)
+                if symbol_dict:
+                    symbol_text = str(symbol_dict.get("symbol") or "")
+                    symbol_icon = _resolve_symbol_icon(symbol_dict)
                 annotated_flag = "+"
-            elif symbol_class and symbol_class.lower() != "none":
-                symbol_text = symbol_class[:3]
+            elif reg_site_val:
+                # Keep regulatory annotation state distinct from its rendered
+                # function symbol. Unknown functions use the generic plus mark.
+                symbol_text = "+"
                 annotated_flag = "+"
             neg = settings_override.get("negative_color", DEFAULT_SETTINGS["negative_color"])
             pos = settings_override.get("positive_color", DEFAULT_SETTINGS["positive_color"])
@@ -9826,6 +10000,11 @@ def server(input, output, session):  # type: ignore[override]
             max_pos = settings_override.get("max_positive", DEFAULT_SETTINGS["max_positive"])
             gradient_stops = _normalize_gradient_stops_with_fallback(settings_override.get("gradient_stops"))
             payload: Dict[str, Any] = {
+                'observation_id': row_map.get('T: PTM Observation ID'),
+                'dataset_id': row_map.get('T: PTM Dataset ID'),
+                'measured_comparison_indices': list(ctx.get('ptm_measured_indices_by_dataset', {}).get(str(row_map.get('T: PTM Dataset ID')), range(1, len(ctx.get('ptm_main_columns', [])) + 1))),
+                'dataset_name': row_map.get('T: PTM Dataset Name'),
+                'modification_type': row_map.get('T: PTM Type', 'phosphorylation'),
                 "ptm_type": ctx.get("ptm_type", "ptm_0"),
                 "uniprot_id": row_map.get(ctx.get("ptm_headers", [None, None])[0] if ctx.get("ptm_headers") else "", ""),
                 "fc_color_1": [128, 128, 128],
@@ -9835,21 +10014,22 @@ def server(input, output, session):  # type: ignore[override]
                 "label_color": [0, 0, 0],
                 "symbol_type": symbol_class,
                 "annotated": annotated_flag,
-                "shape": ctx.get("ptm_shape", "Circle"),
+                "shape": row_map.get('T: PTM Shape') or ctx.get("ptm_shape", "Circle"),
                 "symbol": symbol_text,
+                "symbol_icon": symbol_icon,
                 "symbol_color": [0, 0, 0],
                 "symbol_font": "Arial",
                 "symbol_size": 6,
                 "tooltip": "\n".join(tooltip_plain),
                 "tooltip_html": "<br/>".join(tooltip_html),
                 "ptm_position": pos_key,
-                "shape_x": float(shape_x),
-                "shape_y": float(shape_y),
-                "label_x": float(shape_x + label_dx),
-                "label_y": float(shape_y + label_dy),
+                "shape_x": float(shape_x) if shape_x is not None else None,
+                "shape_y": float(shape_y) if shape_y is not None else None,
+                "label_x": float(shape_x + label_dx) if shape_x is not None else None,
+                "label_y": float(shape_y + label_dy) if shape_y is not None else None,
                 "label_centering": label_center,
-                "symbol_x": float(shape_x),
-                "symbol_y": float(shape_y),
+                "symbol_x": float(shape_x) if shape_x is not None else None,
+                "symbol_y": float(shape_y) if shape_y is not None else None,
             }
             outline_cols = ctx.get("ptm_outline_columns", [])
             for idx, col in enumerate(ctx.get("ptm_main_columns", []), 1):
@@ -9866,6 +10046,8 @@ def server(input, output, session):  # type: ignore[override]
                 outline_raw = row_map.get(outline_col, "") if outline_col else ""
                 try:
                     outline_val = float(outline_raw)
+                    if not math.isfinite(outline_val):
+                        outline_val = None
                 except (TypeError, ValueError):
                     outline_val = None
                 payload[f"outline_fold_change_{idx}"] = outline_val
@@ -9876,11 +10058,15 @@ def server(input, output, session):  # type: ignore[override]
                         pos,
                         max_neg,
                         max_pos,
-                        gradient_stops=gradient_stops,
+                        gradient_stops=_outline_stops_from_settings(settings_override),
                     )
                     if outline_val is not None
                     else [0, 0, 0]
                 )
+            if pos_key is None:
+                # Retain hidden measurements for the PTM menu without a drawn glyph.
+                for key in ("shape_x", "shape_y", "label_x", "label_y", "symbol_x", "symbol_y"):
+                    payload[key] = None
             return payload
 
         def _hydrate_custom_layout_from_current_dataset(payload: Dict[str, Any], ctx: Dict[str, Any], settings_override: Dict[str, Any]) -> Dict[str, int]:
@@ -9933,15 +10119,15 @@ def server(input, output, session):  # type: ignore[override]
                     box_y = float(_coerce_float(pb.get("y")) or 0.0)
                     box_width = float(_coerce_float(pb.get("width")) or 46.0)
                     box_height = float(_coerce_float(pb.get("height")) or 17.0)
-                    for ptm_idx, row_map in enumerate(ptm_rows[:ptm_limit]):
+                    for ptm_idx, row_map in enumerate(ptm_rows):
                         site_label = _clean_site_label(
                             str(row_map.get(ctx.get("ptm_headers", [None, None])[1] if ctx.get("ptm_headers") else "", "") or "")
                         )
-                        ptm_key = f"{dataset_uid}_{site_label or (ptm_idx + 1)}"
+                        ptm_key = str(row_map.get("T: PTM Observation ID") or f"{dataset_uid}_{site_label or (ptm_idx + 1)}")
                         ptm_entries[ptm_key] = _make_ptm_entry(
                             row_map,
                             ptm_key,
-                            PTM_POSITION_PRIORITY[ptm_idx],
+                            _ptm_display_position(ptm_idx, settings_override),
                             box_x,
                             box_y,
                             box_width,
@@ -9960,6 +10146,17 @@ def server(input, output, session):  # type: ignore[override]
                     pb["backup_label"] = primary_entry.get("label") or pb.get("backup_label") or matched_ids[0]
                     pb["tooltip"] = primary_entry.get("tooltip") or pb.get("tooltip") or ""
                     pb["tooltip_html"] = primary_entry.get("tooltip_html") or pb.get("tooltip_html") or ""
+                    stretch = float((payload.get('_box_preview') or {}).get('y_stretch', 1))
+                    slots = ['N1','N3','S1','S3','W1','E1','W2','E2','N2','S2']
+                    if settings_override.get('temporal_mode'):
+                        slots = [slot for slot in slots if slot not in {'N2','S2'}]
+                    positions = {slot: _compute_ptm_position(slot, float(pb.get('x') or 0),
+                        round(float(pb.get('y') or 0)*stretch), float(pb.get('width') or 46),
+                        float(pb.get('height') or 17), settings_override.get('ptm_circle_spacing', 4)) for slot in slots}
+                    pb['ptm_overrides'] = {}
+                    for uid in matched_ids:
+                        apply_ranked_ptm_layout(pb, uid, protein_data[uid]['PTMs'], positions, ptm_limit,
+                            PTM_LABEL_DEFAULTS, stretch, settings_override.get('ptm_circle_radius', 5))
                 elif candidates:
                     pb["proteins"] = candidates
                     pb["selected_uniprot"] = candidates[0]
@@ -10053,9 +10250,19 @@ def server(input, output, session):  # type: ignore[override]
             ctx: Dict[str, Any],
             settings_override: Dict[str, Any],
         ) -> str:
+            # A user can replace a dataset while keeping the same column names.
+            # Include its rows so an older diagram cannot be restored for the
+            # new table from the browser's viewer cache.
+            dataset_digest = hashlib.sha1(
+                json.dumps(
+                    [ctx.get("ptm_rows") or [], ctx.get("prot_rows_by_uniprot") or {}],
+                    sort_keys=True, separators=(",", ":"), default=str,
+                ).encode("utf-8")
+            ).hexdigest()
             token_payload = {
                 "selection": str(selection_value or ""),
                 "mode": str(mode or ""),
+                "dataset_digest": dataset_digest,
                 "layout": _ks_layout_config(),
                 "dataset_kinases_only": _ks_dataset_kinases_only(),
                 "ptm_max_display": int(settings_override.get("ptm_max_display", DEFAULT_SETTINGS["ptm_max_display"]) or DEFAULT_SETTINGS["ptm_max_display"]),
@@ -10173,7 +10380,7 @@ def server(input, output, session):  # type: ignore[override]
             kin_entry = ks_data.get("kinases", {}).get(kinase_id)
             allowed_types = _ks_allowed_types(mode)
             if _ks_dataset_kinases_only() and not _ks_kinase_in_dataset(kinase_id, ctx):
-                state["status"].set("Selected kinase is not present in the uploaded protein dataset.")
+                state["status"].set("The selected kinase is not represented in your data.")
                 return _prepare_base_payload(settings_override, ctx.get("protein_main_columns", []))
             if not kin_entry:
                 state["status"].set(f"No kinase data found for {kinase_id}.")
@@ -10198,11 +10405,17 @@ def server(input, output, session):  # type: ignore[override]
             sub_keys = sorted(sub_keys)
             grouped: Dict[str, List[str]] = {}
             for sk in sub_keys:
-                if ":" in sk:
-                    uid, site_part = sk.split(":", 1)
-                else:
-                    uid, site_part = sk, ""
-                grouped.setdefault(uid, []).append(sk)
+                sub_entry = ks_data.get("substrates", {}).get(sk, {}) or {}
+                uid = str(sub_entry.get("uniprot") or "").strip()
+                if not uid:
+                    # Older indexes used accession:site keys. Current
+                    # dataset-scoped observation IDs are opaque, so resolve
+                    # ownership from the substrate record whenever possible.
+                    uid = sk.split(":", 1)[0].strip()
+                if uid:
+                    grouped.setdefault(uid, []).append(sk)
+            for uid, keys in grouped.items():
+                keys.sort(key=lambda key: ctx["ptm_priority"]((ks_data.get("substrates", {}).get(key) or {}).get("row", {})))
             grouped_items = sorted(grouped.items(), key=lambda kv: kv[0])
             protbox_width = 46
             protbox_height = 17
@@ -10243,9 +10456,9 @@ def server(input, output, session):  # type: ignore[override]
 
             kinase_ptms: Dict[str, Any] = {}
             kinase_ptm_rows = ctx.get("ptms_by_uniprot", {}).get(kinase_id, [])
-            for idx, row_map in enumerate(kinase_ptm_rows[: len(PTM_POSITION_PRIORITY)]):
-                pos_key = PTM_POSITION_PRIORITY[idx]
-                ptm_key = f"{kinase_id}_{str(row_map.get(ctx.get('ptm_headers', [None, None])[1] if ctx.get('ptm_headers') else '', '')).strip()}"
+            for idx, row_map in enumerate(kinase_ptm_rows):
+                pos_key = _ptm_display_position(idx, settings_override)
+                ptm_key = str(row_map.get("T: PTM Observation ID") or f"{kinase_id}_{str(row_map.get(ctx.get('ptm_headers', [None, None])[1] if ctx.get('ptm_headers') else '', '')).strip()}")
                 kinase_ptms[ptm_key] = _make_ptm_entry(
                     row_map,
                     ptm_key,
@@ -10270,13 +10483,14 @@ def server(input, output, session):  # type: ignore[override]
                     "y": kinase_y,
                     "width": protbox_width,
                     "height": protbox_height,
+                    "ptm_data": kinase_ptms,
                     "tooltip": kin_tooltip,
                 }
             )
             for idx, (sub_uid, sub_list) in enumerate(grouped_items):
                 sub_x, sub_y = substrate_positions.get(sub_uid, (center_x - half_w, center_y - half_h))
                 ptm_entries: Dict[str, Any] = {}
-                for ptm_idx, sub_key in enumerate(sub_list[: len(PTM_POSITION_PRIORITY)]):
+                for ptm_idx, sub_key in enumerate(sub_list):
                     row_map = ks_data.get("substrates", {}).get(sub_key, {}).get("row", {}) or {}
                     if not row_map:
                         continue
@@ -10284,8 +10498,8 @@ def server(input, output, session):  # type: ignore[override]
                     site_label = sub_info.get("site_label") or sub_info.get("site") or str(
                         row_map.get(ctx.get("ptm_headers", [None, None])[1] if ctx.get("ptm_headers") else "", "")
                     )
-                    pos_key = PTM_POSITION_PRIORITY[ptm_idx]
-                    ptm_key = f"{sub_uid}_{site_label}"
+                    pos_key = _ptm_display_position(ptm_idx, settings_override)
+                    ptm_key = str(row_map.get("T: PTM Observation ID") or f"{sub_uid}_{site_label}")
                     ptm_entries[ptm_key] = _make_ptm_entry(
                         row_map,
                         ptm_key,
@@ -10299,9 +10513,26 @@ def server(input, output, session):  # type: ignore[override]
                         display_label=site_label,
                     )
                 sub_row = ctx.get("prot_rows_by_uniprot", {}).get(sub_uid, {})
-                protein_data[sub_uid] = _make_protein_entry(sub_uid, sub_row, ctx, settings_override, ptm_entries)
-                sub_label = protein_data[sub_uid].get("label") or ks_data.get("substrates", {}).get(sub_list[0], {}).get("gene") or sub_uid
-                pb_id = f"{prefix}_sub_{idx + 1}"
+                if sub_uid in protein_data:
+                    # The same accession can be both the selected kinase and
+                    # one of its substrates (autophosphorylation). Keep the
+                    # accession-level catalog complete, while each protbox
+                    # below renders its role-specific PTM list.
+                    catalog_ptms = protein_data[sub_uid].setdefault("PTMs", {})
+                    for ptm_key, ptm_entry in ptm_entries.items():
+                        catalog_ptms.setdefault(ptm_key, ptm_entry)
+                else:
+                    protein_data[sub_uid] = _make_protein_entry(sub_uid, sub_row, ctx, settings_override, ptm_entries)
+                sub_info = ks_data.get("substrates", {}).get(sub_list[0], {}) or {}
+                sub_label = _resolve_gene_label(sub_uid, sub_info, ctx)
+                protein_data[sub_uid]["label"] = sub_label
+                protein_data[sub_uid]["gene_symbol"] = sub_label
+                # Evidence filters change both the membership and the order of
+                # the substrate list. An ordinal ID can then be reused for a
+                # different protein, causing saved viewer positions to attach
+                # to the wrong node when the filter changes.
+                stable_sub_id = hashlib.sha1(str(sub_uid).encode("utf-8")).hexdigest()[:12]
+                pb_id = f"{prefix}_sub_{stable_sub_id}"
                 protboxes.append(
                     {
                         "protbox_id": pb_id,
@@ -10311,6 +10542,7 @@ def server(input, output, session):  # type: ignore[override]
                         "y": sub_y,
                         "width": protbox_width,
                         "height": protbox_height,
+                        "ptm_data": ptm_entries,
                     }
                 )
                 if mode_layout == "concentric":
@@ -10334,6 +10566,8 @@ def server(input, output, session):  # type: ignore[override]
                                 "y1": source_y,
                                 "x2": end_x,
                                 "y2": end_y,
+                                "protbox_id_1": kin_pb_id,
+                                "protbox_id_2": pb_id,
                                 "line": "arrow",
                                 "type": "",
                             }
@@ -10420,7 +10654,7 @@ def server(input, output, session):  # type: ignore[override]
             ptm_label = sub_entry.get("site_label") or sub_entry.get("site") or str(
                 ptm_row.get(ctx.get("ptm_headers", [None, None])[1] if ctx.get("ptm_headers") else "", "")
             )
-            ptm_key = f"{sub_entry.get('uniprot', '')}_{ptm_label}"
+            ptm_key = str(ptm_row.get("T: PTM Observation ID") or f"{sub_entry.get('uniprot', '')}_{ptm_label}")
             ptm_entries = {
                 ptm_key: _make_ptm_entry(
                     ptm_row,
@@ -10449,15 +10683,16 @@ def server(input, output, session):  # type: ignore[override]
                     "y": ptm_y,
                     "width": protbox_width,
                     "height": protbox_height,
+                    "ptm_data": ptm_entries,
                 }
             )
             for idx, kin_id in enumerate(kin_ids):
                 kin_x, kin_y = kinase_positions.get(kin_id, (center_x - half_w, center_y - half_h))
                 kin_ptms: Dict[str, Any] = {}
                 kin_ptm_rows = ctx.get("ptms_by_uniprot", {}).get(kin_id, [])
-                for ptm_idx, row_map in enumerate(kin_ptm_rows[: len(PTM_POSITION_PRIORITY)]):
-                    pos_key = PTM_POSITION_PRIORITY[ptm_idx]
-                    kin_ptm_key = f"{kin_id}_{str(row_map.get(ctx.get('ptm_headers', [None, None])[1] if ctx.get('ptm_headers') else '', '')).strip()}"
+                for ptm_idx, row_map in enumerate(kin_ptm_rows):
+                    pos_key = _ptm_display_position(ptm_idx, settings_override)
+                    kin_ptm_key = str(row_map.get("T: PTM Observation ID") or f"{kin_id}_{str(row_map.get(ctx.get('ptm_headers', [None, None])[1] if ctx.get('ptm_headers') else '', '')).strip()}")
                     kin_ptms[kin_ptm_key] = _make_ptm_entry(
                         row_map,
                         kin_ptm_key,
@@ -10470,7 +10705,12 @@ def server(input, output, session):  # type: ignore[override]
                         settings_override,
                     )
                 kin_row = ctx.get("prot_rows_by_uniprot", {}).get(kin_id, {})
-                protein_data[kin_id] = _make_protein_entry(kin_id, kin_row, ctx, settings_override, kin_ptms)
+                if kin_id in protein_data:
+                    catalog_ptms = protein_data[kin_id].setdefault("PTMs", {})
+                    for ptm_key, ptm_entry in kin_ptms.items():
+                        catalog_ptms.setdefault(ptm_key, ptm_entry)
+                else:
+                    protein_data[kin_id] = _make_protein_entry(kin_id, kin_row, ctx, settings_override, kin_ptms)
                 kin_label = protein_data[kin_id].get("label") or ks_data.get("kinases", {}).get(kin_id, {}).get("gene") or kin_id
                 kin_pb_id = f"{prefix}_kin_{idx + 1}"
                 protboxes.append(
@@ -10482,6 +10722,7 @@ def server(input, output, session):  # type: ignore[override]
                         "y": kin_y,
                         "width": protbox_width,
                         "height": protbox_height,
+                        "ptm_data": kin_ptms,
                     }
                 )
                 if mode_layout == "concentric":
@@ -10505,6 +10746,8 @@ def server(input, output, session):  # type: ignore[override]
                                 "y1": source_y,
                                 "x2": end_x,
                                 "y2": end_y,
+                                "protbox_id_1": kin_pb_id,
+                                "protbox_id_2": ptm_pb_id,
                                 "line": "arrow",
                                 "type": "",
                             }
@@ -10532,8 +10775,23 @@ def server(input, output, session):  # type: ignore[override]
             )
             return payload
 
-        def build_json():
-            settings_override = collect_settings(input, cfg)
+        def build_json(apply_pending=False):
+            settings_override = collect_viewer_settings(cfg)
+            with reactive.isolate():
+                previous = state["json"].get() or {}
+                pending_index = state["fc_index"].get() or 1
+            applied = previous.get("_applied_comparison_settings") or {}
+            if not apply_pending and applied:
+                settings_override.update(applied)
+            else:
+                settings_override["active_fc_index"] = pending_index
+            run_scope = {key: settings_override[key] for key in
+                         ("active_fc_index", "temporal_mode", "displayed_comparison_columns") if key in settings_override}
+            def publish(payload):
+                payload["_active_fc_index"] = run_scope.get("active_fc_index", 1)
+                payload["_applied_comparison_settings"] = dict(run_scope)
+                payload.setdefault("general_data", {}).setdefault("settings", {}).update(run_scope)
+                state["json"].set(payload)
             settings_override["session_workspace_dir"] = str(_current_session_workspace())
             if DEBUG_FILE_OUTPUT_ENABLED:
                 try:
@@ -10568,21 +10826,25 @@ def server(input, output, session):  # type: ignore[override]
                     settings_override["pathway_source"] = selected_source
                 current_id = str(settings_override.get("pathway_id") or "").strip()
                 if not selected_id or not current_id or selected_id.strip().lower() != current_id.lower():
-                    state["json"].set(None)
+                    pass  # Preserve the last completed pathway on failure.
                     state["status"].set("Select a pathway from the table, then click Load Pathway.")
                     return
+                selected_label = str(web_selected_label.get() or "")
+                if " | " in selected_label:
+                    settings_override["pathway_title"] = selected_label.split(" | ", 1)[1].strip()
                 if str(settings_override.get("pathway_source") or "").strip().lower() == "cst":
                     with reactive.isolate():
-                        prot_data = protein_dataset.get()
+                        prot_data = _pathway_proteins()
                         metabolite_data = metabolite_dataset.get()
                         ptm_data = ptm_dataset.get()
                     cst_state_path = _get_cst_session_state_path(selected_id)
                     cst_payload = load_cst_pathway_payload(
                         selected_id,
                         Path(BASE_DIR),
+                        species_code=settings_override.get("species_code"),
                         protein_dataset=prot_data,
                         metabolite_dataset=metabolite_data,
-                        ptm_dataset=ptm_data,
+                        ptm_datasets=_current_ptm_datasets(),
                         ptm_settings={
                             "ptm_max_display": settings_override.get("ptm_max_display", DEFAULT_SETTINGS["ptm_max_display"]),
                             "ptm_label_font": settings_override.get("ptm_label_font", DEFAULT_SETTINGS["ptm_label_font"]),
@@ -10598,25 +10860,44 @@ def server(input, output, session):  # type: ignore[override]
                         max_negative=settings_override.get("max_negative", DEFAULT_SETTINGS["max_negative"]),
                         max_positive=settings_override.get("max_positive", DEFAULT_SETTINGS["max_positive"]),
                         gradient_stops=settings_override.get("gradient_stops"),
+                        outline_gradient_stops=_outline_stops_from_settings(settings_override),
                         prot_outline_width=settings_override.get("prot_outline_width", DEFAULT_SETTINGS["prot_outline_width"]),
                         use_black_protein_outlines=bool(settings_override.get("use_black_protein_outlines", DEFAULT_SETTINGS.get("use_black_protein_outlines", False))),
                         simple_kegg_mode=bool(settings_override.get("simple_kegg_mode", True)),
                         temporal_mode=bool(settings_override.get("temporal_mode", DEFAULT_SETTINGS.get("temporal_mode", False))),
                         overlay_state_path=cst_state_path,
+                        selection_settings=run_scope,
                     )
                     if not cst_payload:
-                        state["json"].set(None)
+                        pass  # Preserve the last completed pathway on failure.
                         state["status"].set("The selected CST pathway file could not be loaded.")
                         return
-                    colored_count = len(cst_payload.get("overlay_nodes") or [])
+                    nodes = cst_payload.get("initial_editable_nodes") or cst_payload.get("overlay_nodes") or []
+                    colored_count = sum(
+                        bool(node.get("hasDatasetMatch") or node.get("has_dataset_match"))
+                        or any(member.get("has_dataset_match") for member in
+                               (node.get("complexDisplayMembers") or node.get("complex_display_members") or ()))
+                        for node in nodes
+                    )
                     payload = {
                         "_viewer_kind": "cst_pdf",
                         "_cst_payload": cst_payload,
                         "_bookmark_key": cfg["key"],
                         "_persist_token": time.time(),
                     }
-                    state["json"].set(payload)
-                    if colored_count:
+                    _apply_color_metadata(payload, _color_override_from_settings(settings_override))
+                    publish(payload)
+                    if _metabolite_only_run():
+                        compound_matches = sum(bool(node.get("isCompoundNode") and node.get("hasDatasetMatch"))
+                                               for node in nodes)
+                        details = (f"Matched {compound_matches} metabolite {'node' if compound_matches == 1 else 'nodes'}."
+                                   if compound_matches else "No metabolite measurements matched the saved compound nodes.")
+                        state["status"].set(f"Loaded CST pathway: {cst_payload.get('name', selected_id)}. {details}")
+                    elif cst_payload.get("ortholog_species") and not cst_payload.get("has_embedded_orthologs"):
+                        state["status"].set(
+                            f"{cst_payload.get('name', selected_id)} has no stored {cst_payload['ortholog_species']} orthologs."
+                        )
+                    elif colored_count:
                         state["status"].set(
                             f"Loaded CST pathway: {cst_payload.get('name', selected_id)}. Applied protein fold-change colors to {colored_count} CST nodes."
                         )
@@ -10626,7 +10907,7 @@ def server(input, output, session):  # type: ignore[override]
                         )
                     return
             if settings_override.get("pathway_source") == "wikipathways" and not settings_override.get("pathway_id"):
-                state["json"].set(None)
+                pass  # Preserve the last completed pathway on failure.
                 state["status"].set("Select a WikiPathways entry, then click Load Pathway.")
                 return
             if is_ks_bookmark:
@@ -10644,6 +10925,7 @@ def server(input, output, session):  # type: ignore[override]
 
                 def _set_ks_payload(next_payload: Dict[str, Any]) -> None:
                     payload_with_token = dict(next_payload or {})
+                    _apply_color_metadata(payload_with_token, _color_override_from_settings(settings_override))
                     payload_with_token["_bookmark_key"] = cfg.get("key", prefix)
                     payload_with_token["_persist_token"] = _ks_stable_persist_token(
                         selection_str,
@@ -10652,12 +10934,12 @@ def server(input, output, session):  # type: ignore[override]
                         settings_override,
                     )
                     payload_with_token["_ks_selection"] = selection_str
-                    state["json"].set(payload_with_token)
+                    publish(payload_with_token)
 
                 if not ctx.get("prot_headers") or not ctx.get("ptm_headers"):
                     payload = _prepare_base_payload(settings_override, ctx.get("protein_main_columns", []))
                     _set_ks_payload(payload)
-                    state["status"].set("Upload protein and PTM datasets to use Kinase-Substrate.")
+                    state["status"].set("Upload a phosphorylation PTM dataset to use Kinase-Substrate.")
                     return
                 if not selection:
                     payload = _prepare_base_payload(settings_override, ctx.get("protein_main_columns", []))
@@ -10679,23 +10961,23 @@ def server(input, output, session):  # type: ignore[override]
                 if protein_cfg.get("main_columns"):
                     settings_override["main_columns"] = list(protein_cfg["main_columns"])
                 with reactive.isolate():
-                    prot_data = protein_dataset.get()
+                    prot_data = _pathway_proteins()
                 prot_headers = list(prot_data.get("headers") or []) if prot_data else []
                 if len(prot_headers) >= 2:
                     settings_override["prot_uniprot_column"] = prot_headers[0]
                     settings_override["gene_name_column"] = prot_headers[1]
                     tooltip_cols = [prot_headers[1], prot_headers[0]]
-                    tooltip_cols.extend([h for h in prot_headers if h.startswith("T:")])
+                    tooltip_cols.extend([h for h in prot_headers if h.startswith("T:") and not h.startswith("T:__MK_SIGNIFICANCE_")])
                     settings_override["protein_tooltip_columns"] = tooltip_cols
                     # Set ID column for matching based on source: KEGG uses KEGG_Gene_ID; others use UniProt (first column)
                     if settings_override.get("pathway_source", "").lower() == "kegg":
                         settings_override["hsa_id_column"] = "KEGG_Gene_ID"
                     else:
                         settings_override["hsa_id_column"] = prot_headers[0]
-            # Align column names in settings with the uploaded datasets when in User mode
-            if data_override and (_get_input_value(input, "input_mode") or "user") == "user":
+            # Uploaded tables and bundled examples use the same mapped columns.
+            if data_override:
                 with reactive.isolate():
-                    prot_data = protein_dataset.get()
+                    prot_data = _pathway_proteins()
                 if prot_data:
                     headers = prot_data.get("headers") or []
                     if len(headers) >= 2:
@@ -10782,12 +11064,13 @@ def server(input, output, session):  # type: ignore[override]
                 if layout_override:
                     _apply_custom_layout(payload, layout_override, include_missing=(cfg["key"] == "figure"))
                     if cfg["key"] == "figure":
-                        match_stats = _hydrate_custom_layout_from_current_dataset(payload, _ks_context(), settings_override)
+                        match_stats = _hydrate_custom_layout_from_current_dataset(payload, _ks_context(include_all_ptms=True), settings_override)
                         payload["_custom_layout_dataset_match_stats"] = match_stats
+                        _apply_color_metadata(payload, color_override)
                     payload["_custom_layout_applied"] = True
                 else:
                     payload["_custom_layout_applied"] = False
-                state["json"].set(payload)
+                publish(payload)
                 state["status"].set("Blank canvas ready. Use the viewer to add protboxes and elements.")
                 return
             try:
@@ -10832,13 +11115,14 @@ def server(input, output, session):  # type: ignore[override]
                 if layout_override:
                     _apply_custom_layout(payload, layout_override, include_missing=(cfg["key"] == "figure"))
                     if cfg["key"] == "figure":
-                        match_stats = _hydrate_custom_layout_from_current_dataset(payload, _ks_context(), settings_override)
+                        match_stats = _hydrate_custom_layout_from_current_dataset(payload, _ks_context(include_all_ptms=True), settings_override)
                         payload["_custom_layout_dataset_match_stats"] = match_stats
+                        _apply_color_metadata(payload, color_override)
                     payload["_custom_layout_applied"] = True
                 else:
                     payload["_custom_layout_applied"] = False
                 _write_session_preview_json(payload)
-                state["json"].set(payload)
+                publish(payload)
                 if prefix == "web":
                     _set_load_feedback("")
                 state["status"].set(f"{cfg['label']} pathway generated.")
@@ -11182,7 +11466,7 @@ def server(input, output, session):  # type: ignore[override]
                 if not kin_ids:
                     state["status"].set("No known kinases for this substrate.")
                     return
-                settings_override = collect_settings(input, cfg)
+                settings_override = collect_viewer_settings(cfg)
                 if ctx.get("protein_main_columns"):
                     settings_override["main_columns"] = list(ctx.get("protein_main_columns", []))
                 if ctx.get("protein_tooltips"):
@@ -11231,10 +11515,10 @@ def server(input, output, session):  # type: ignore[override]
                     if not kin_pb:
                         kin_ptms: Dict[str, Any] = {}
                         kin_ptm_rows = ctx.get("ptms_by_uniprot", {}).get(kin_id, [])
-                        for ptm_idx, row_map in enumerate(kin_ptm_rows[: len(PTM_POSITION_PRIORITY)]):
-                            pos_key = PTM_POSITION_PRIORITY[ptm_idx]
+                        for ptm_idx, row_map in enumerate(kin_ptm_rows):
+                            pos_key = _ptm_display_position(ptm_idx, settings_override)
                             site_val = str(row_map.get(ptm_headers[1] if len(ptm_headers) > 1 else "", "")).strip()
-                            kin_ptm_key = f"{kin_id}_{site_val}"
+                            kin_ptm_key = str(row_map.get("T: PTM Observation ID") or f"{kin_id}_{site_val}")
                             kin_ptms[kin_ptm_key] = _make_ptm_entry(
                                 row_map,
                                 kin_ptm_key,
@@ -11299,7 +11583,7 @@ def server(input, output, session):  # type: ignore[override]
                 query = (str(_get_input_value(input, _prefixed_id(prefix, "pathway_id"))) or "").strip()
                 matches: List[Dict[str, str]] = []
                 if cfg.get("key") == "web":
-                    species_key, species_info = _resolve_species(_get_input_value(input, "input_species"))
+                    species_key, species_info = _resolve_species(input_species_selection())
                     species_label = species_info.get("label") or species_key
                     species_full = species_info.get("species") or species_label
                     wp_options = _load_wikipathways_catalog(species_label, fallback=species_full)
@@ -11335,7 +11619,7 @@ def server(input, output, session):  # type: ignore[override]
                         msg = f"No pathways matched your search for {species_label or 'selection'}."
                         return ui.div({"class": "pathway-search-empty"}, msg)
                 else:
-                    species_key, species_info = _resolve_species(_get_input_value(input, "input_species"))
+                    species_key, species_info = _resolve_species(input_species_selection())
                     species_code = species_info["code"]
                     kegg_options = _get_kegg_pathway_options_for_species(species_code)
                     if not kegg_options:
@@ -11503,61 +11787,20 @@ def server(input, output, session):  # type: ignore[override]
                     )
 
             if cfg.get("key") == "web":
-                @reactive.Effect
-                @reactive.event(getattr(input, _prefixed_id(prefix, "run_fisher_test")))
-                def _handle_run_fisher_test():
-                    fc_choices = _fc_choices()
-                    fc_idx = state["fc_index"].get() or 1
-                    if fc_idx < 1 or fc_idx > len(fc_choices):
-                        fc_idx = 1
-                    selected_fc = fc_choices[fc_idx - 1] if fc_choices and fc_idx >= 1 else None
-                    _refresh_pathway_scores(selected_fc)
-
-            if cfg.get("key") == "web":
                 @output(id=_prefixed_id(prefix, "fisher_run_state"))
                 @render.ui
                 def fisher_run_state():
-                    score_cache = pathway_score_cache.get() or {}
-                    _ = score_cache.get("updated_at")
-                    return ui.tags.script(
-                        f"""
-                        (function(){{
-                            const runBtn = document.getElementById('{_prefixed_id(prefix, "run_fisher_test")}');
-                            const progress = document.getElementById('{_prefixed_id(prefix, "fisher_run_progress")}');
-                            if (runBtn) runBtn.disabled = false;
-                            if (progress) progress.classList.remove('active');
-                        }})();
-                        """
+                    score_state = pathway_score_cache.get() or {}
+                    running = score_state.get("state") == "running"
+                    metabolite_only = _metabolite_only_run()
+                    return ui.TagList(ui.tags.script(f"""(() => {{
+                        const progress=document.getElementById('{_prefixed_id(prefix, 'fisher_run_progress')}');
+                        if(progress)progress.classList.toggle('active',{str(running).lower()});
+                        const download=document.getElementById('{_prefixed_id(prefix, 'download_pathway_table')}');
+                        if(download)download.disabled={str(metabolite_only).lower()};
+                    }})();"""),
+                        ui.div(score_state["status"], class_="pathway-catalogue-context") if metabolite_only else None,
                     )
-
-            if cfg.get("key") == "web":
-                @reactive.Effect
-                @reactive.event(
-                    getattr(input, _prefixed_id(prefix, "fisher_sig_mode")),
-                    getattr(input, _prefixed_id(prefix, "fisher_sig_pos")),
-                    getattr(input, _prefixed_id(prefix, "fisher_sig_neg")),
-                )
-                def _mark_fisher_scores_stale():
-                    with reactive.isolate():
-                        protein_ok = bool(protein_validation.get().get("valid"))
-                        score_cache = pathway_score_cache.get() or {}
-                    if protein_ok:
-                        cached_results = score_cache.get("results_by_fc", {}) if isinstance(score_cache, dict) else {}
-                        if not cached_results:
-                            return
-                        cached_mode = str(score_cache.get("significance_mode") or "both").strip().lower()
-                        cached_pos = abs(_to_float(score_cache.get("positive_cutoff"), 1.5))
-                        cached_neg = -abs(_to_float(score_cache.get("negative_cutoff"), -1.5))
-                        current_mode = str(_get_input_value(input, _prefixed_id(prefix, "fisher_sig_mode")) or "both").strip().lower()
-                        current_pos = abs(_to_float(_get_input_value(input, _prefixed_id(prefix, "fisher_sig_pos")), 1.5))
-                        current_neg = -abs(_to_float(_get_input_value(input, _prefixed_id(prefix, "fisher_sig_neg")), -1.5))
-                        if (
-                            current_mode == cached_mode
-                            and abs(current_pos - cached_pos) < 1e-9
-                            and abs(current_neg - cached_neg) < 1e-9
-                        ):
-                            return
-                        _mark_pathway_scores_pending("Fisher settings changed. Run Fisher's Exact Test to refresh pathway scores.")
 
             if cfg.get("key") == "web":
                 @reactive.Effect
@@ -11565,18 +11808,15 @@ def server(input, output, session):  # type: ignore[override]
                 def _handle_web_sort():
                     payload = _get_input_value(input, _prefixed_id(prefix, "pathway_table_sort")) or {}
                     col = str(payload.get("col") or "").lower()
-                    if col not in {
-                        "source",
-                        "pathway",
-                        "prot_fisher_p",
-                        "phos_fisher_p",
-                    }:
-                        return
-                    numeric_cols = {
-                        "prot_fisher_p",
-                        "phos_fisher_p",
+                    numeric_cols = ({"prot_nes"} if protein_dataset.get() else set()) | {
+                        f"ptm_nes_{i}" for i in range(len(processed_ptm_datasets.get()))
                     }
+                    if col not in {"source", "pathway"} | numeric_cols:
+                        return
                     current_col = web_sort_col.get()
+                    if current_col not in {"source", "pathway"} | numeric_cols:
+                        current_col = "prot_nes" if "prot_nes" in numeric_cols else "ptm_nes_0" if numeric_cols else "pathway"
+                        web_sort_col.set(current_col)
                     current_dir = web_sort_dir.get()
                     if col == current_col:
                         web_sort_dir.set("desc" if current_dir == "asc" else "asc")
@@ -11656,6 +11896,18 @@ def server(input, output, session):  # type: ignore[override]
                         web_page.set(1)
 
             if cfg.get("key") == "web":
+                @output(id=_prefixed_id(prefix, "pathway_catalogue_context"))
+                @render.ui
+                def pathway_catalogue_context():
+                    fc_choices = _fc_choices()
+                    fc_idx = state["fc_index"].get() or 1
+                    if fc_idx < 1 or fc_idx > len(fc_choices):
+                        fc_idx = 1
+                    selected_fc = fc_choices[fc_idx - 1] if fc_choices else ""
+                    multi = bool(collect_viewer_settings(cfg).get("temporal_mode"))
+                    label = "Multi-Comparison" if multi else selected_fc.removeprefix("C:")
+                    return ui.tags.span(label) if label else None
+
                 @output(id=_prefixed_id(prefix, "pathway_table"))
                 @render.ui
                 def pathway_table():
@@ -11668,27 +11920,33 @@ def server(input, output, session):  # type: ignore[override]
                         fc_idx = 1
                     selected_fc = fc_choices[fc_idx - 1] if fc_choices and fc_idx >= 1 else ""
                     score_cache = pathway_score_cache.get() or {}
-                    results_by_fc = score_cache.get("results_by_fc", {}) if isinstance(score_cache, dict) else {}
-                    selected_score_bundle = results_by_fc.get(selected_fc, {}) if isinstance(results_by_fc, dict) else {}
-                    if not selected_score_bundle and isinstance(results_by_fc, dict):
-                        # Fallback to first available scoring result
-                        for _, value in results_by_fc.items():
-                            if isinstance(value, dict):
-                                selected_score_bundle = value
-                                break
-                    source_score_maps: Dict[str, Dict[str, Dict[str, Any]]] = {"kegg": {}, "wikipathways": {}, "cst": {}}
-                    if isinstance(selected_score_bundle, dict):
-                        for source_key in ("kegg", "wikipathways", "cst"):
-                            source_obj = selected_score_bundle.get(source_key)
-                            if isinstance(source_obj, dict):
-                                source_score_maps[source_key] = source_obj
-                        # Backward compatibility: legacy flat KEGG-only map.
-                        if not source_score_maps["kegg"] and not source_score_maps["wikipathways"] and not source_score_maps["cst"]:
-                            maybe_pathway_id = next(iter(selected_score_bundle.keys()), "")
-                            maybe_row = selected_score_bundle.get(maybe_pathway_id) if maybe_pathway_id else None
-                            if isinstance(maybe_row, dict) and "final_score" in maybe_row:
-                                source_score_maps["kegg"] = selected_score_bundle
-                    species_key, species_info = _resolve_species(_get_input_value(input, "input_species"))
+                    enrichment_settings = collect_viewer_settings(cfg)
+                    enrichment_settings['active_fc_index'] = fc_idx
+                    multi = bool(enrichment_settings.get('temporal_mode'))
+                    displayed = representative_columns(fc_choices, enrichment_settings)
+                    protein_option = protein_dataset.get()
+                    ptm_options = processed_ptm_datasets.get()
+                    selected_comparisons = set(displayed if multi else [selected_fc])
+
+                    def has_selected_comparison(dataset):
+                        columns = [name for name in dataset["headers"] if name.startswith("C:")]
+                        measured = dataset.get("measured_comparison_indices", range(1, len(columns) + 1))
+                        return any(name in selected_comparisons and index in measured
+                                   for index, name in enumerate(columns, 1))
+
+                    protein_comparison = bool(protein_option and has_selected_comparison(protein_option))
+                    ptm_comparisons = [has_selected_comparison(dataset) for dataset in ptm_options]
+                    source_score_maps, _ = cached_view(score_cache, selected_fc, multi, displayed)
+                    source_score_maps = copy.deepcopy(source_score_maps)
+                    for ptm_index, ptm_source in enumerate(ptm_options):
+                        dataset_maps, _ = cached_view(score_cache, selected_fc, multi, displayed, ptm_source['dataset_id'])
+                        for source_key, pathway_scores in dataset_maps.items():
+                            for pathway_key, dataset_score in pathway_scores.items():
+                                entry = source_score_maps.setdefault(source_key, {}).setdefault(pathway_key, dict(dataset_score))
+                                entry[f'ptm_nes_{ptm_index}'] = dataset_score.get('phos_nes')
+                                entry[f'ptm_comparison_{ptm_index}'] = dataset_score.get('phos_comparison')
+                                entry[f'ptm_result_{ptm_index}'] = dataset_score.get('phos_result')
+                    species_key, species_info = _resolve_species(input_species_selection())
                     species_label = species_info.get("label") or species_key
                     species_full = species_info.get("species") or species_label
                     options = _load_wikipathways_catalog(species_label, fallback=species_full)
@@ -11703,8 +11961,8 @@ def server(input, output, session):  # type: ignore[override]
                                 "id": species_id,
                                 "pathway": opt["name"],
                                 "source": "KEGG",
-                                "prot_fisher_p": None,
-                                "phos_fisher_p": None,
+                                "prot_nes": None,
+                                "phos_nes": None,
                             }
                         )
                     wp_rows: List[Dict[str, str]] = []
@@ -11718,8 +11976,8 @@ def server(input, output, session):  # type: ignore[override]
                                 "pathway": str(opt.get("name") or "").strip(),
                                 "source": "WikiPathways",
                                 "species": str(opt.get("species") or ""),
-                                "prot_fisher_p": None,
-                                "phos_fisher_p": None,
+                                "prot_nes": None,
+                                "phos_nes": None,
                             }
                             for opt in options
                             if opt.get("id") and opt.get("name")
@@ -11732,8 +11990,8 @@ def server(input, output, session):  # type: ignore[override]
                             "has_save_file": bool(opt.get("has_save_file")),
                             "has_saved_edges": bool(opt.get("has_saved_edges")),
                             "has_saved_textboxes": bool(opt.get("has_saved_textboxes")),
-                            "prot_fisher_p": None,
-                            "phos_fisher_p": None,
+                            "prot_nes": None,
+                            "phos_nes": None,
                         }
                         for opt in cst_options
                         if opt.get("id") and opt.get("name")
@@ -11794,27 +12052,26 @@ def server(input, output, session):  # type: ignore[override]
                             score_entry = source_map.get(pid) if isinstance(source_map, dict) else None
                             if not isinstance(score_entry, dict):
                                 continue
-                            row["prot_fisher_p"] = score_entry.get("prot_fisher_p")
-                            row["phos_fisher_p"] = score_entry.get("phos_fisher_p")
+                            row.update(score_entry)
                     if not combined_rows:
                         return ui.div({"class": "pathway-search-empty"}, "No pathways matched your search.")
-                    sort_col = (web_sort_col.get() or "prot_fisher_p") if web_sort_col else "prot_fisher_p"
-                    sort_dir = (web_sort_dir.get() or "asc") if web_sort_dir else "asc"
-                    sort_field_map = {
-                        "source": "source",
-                        "pathway": "pathway",
-                        "prot_fisher_p": "prot_fisher_p",
-                        "phos_fisher_p": "phos_fisher_p",
-                    }
-                    field = sort_field_map.get(sort_col, "pathway")
-                    numeric_fields = {
-                        "prot_fisher_p",
-                        "phos_fisher_p",
-                    }
+                    sort_col = (web_sort_col.get() or "prot_nes") if web_sort_col else "prot_nes"
+                    sort_dir = (web_sort_dir.get() or "desc") if web_sort_dir else "desc"
+                    numeric_fields = (["prot_nes"] if protein_option else []) + [
+                        f"ptm_nes_{i}" for i in range(len(ptm_options))
+                    ]
+                    if sort_col not in {"source", "pathway", *numeric_fields}:
+                        sort_col, sort_dir = (numeric_fields[0], "desc") if numeric_fields else ("pathway", "asc")
+                    field = sort_col
+                    def _pathway_name_sort_key(row: Dict[str, Any]) -> Tuple[int, str]:
+                        pathway_name = str(row.get("pathway", "")).strip().lower()
+                        starts_with_number = bool(pathway_name) and pathway_name[0].isdigit()
+                        return (1 if starts_with_number else 0, pathway_name)
+
                     if field in numeric_fields:
                         ascending = sort_dir == "asc"
 
-                        def _numeric_sort_key(row: Dict[str, Any]) -> Tuple[int, float, str]:
+                        def _numeric_sort_key(row: Dict[str, Any]) -> Tuple[int, float, float, Tuple[int, str]]:
                             raw_val = row.get(field)
                             parsed_val: Optional[float] = None
                             if raw_val not in (None, ""):
@@ -11828,8 +12085,9 @@ def server(input, output, session):  # type: ignore[override]
                                 sort_val = 0.0
                             else:
                                 missing_rank = 0
-                                sort_val = parsed_val if ascending else -parsed_val
-                            return (missing_rank, sort_val, str(row.get("pathway", "")).lower())
+                                sort_val = abs(parsed_val) if ascending else -abs(parsed_val)
+                            secondary = 0.0
+                            return (missing_rank, sort_val, secondary, _pathway_name_sort_key(row))
 
                         combined_rows.sort(key=_numeric_sort_key)
                     else:
@@ -11837,7 +12095,7 @@ def server(input, output, session):  # type: ignore[override]
                         combined_rows.sort(
                             key=lambda r: (
                                 str(r.get(field, "")).lower(),
-                                str(r.get("pathway", "")).lower(),
+                                _pathway_name_sort_key(r),
                             ),
                             reverse=reverse,
                         )
@@ -11849,7 +12107,11 @@ def server(input, output, session):  # type: ignore[override]
                     page_start = (current_page - 1) * rows_per_page
                     page_end = page_start + rows_per_page
                     page_rows = combined_rows[page_start:page_end]
-                    active_value = ""
+                    # Row clicks update the highlight locally. Use the saved choice
+                    # on table rebuilds without resetting scroll on every click.
+                    with reactive.isolate():
+                        active_value = str(web_selected_id.get() or "").strip().lower()
+                        active_source = str(web_selected_source.get() or "").strip().lower()
                     def _fmt_metric(raw: Any, digits: int = 4) -> str:
                         if raw is None or raw == "":
                             return ""
@@ -11859,25 +12121,40 @@ def server(input, output, session):  # type: ignore[override]
                             return str(raw)
 
                     table_rows: List[Any] = []
-                    def _metric_title(entry: Dict[str, Any], prefix_name: str) -> str:
-                        label = "Protein" if prefix_name == "prot" else "Phospho"
-                        fisher_val = entry.get(f"{prefix_name}_fisher_p")
-                        dataset_total = entry.get(f"{prefix_name}_dataset_total")
-                        pathway_total = entry.get(f"{prefix_name}_pathway_total")
-                        sig_total = entry.get(f"{prefix_name}_significant_total")
-                        sig_path = entry.get(f"{prefix_name}_significant_in_pathway")
-                        return (
-                            f"{label} Fisher p: {_fmt_metric(fisher_val, 6) or 'NA'}\n"
-                            f"Dataset total: {dataset_total if dataset_total is not None else 'NA'}\n"
-                            f"In pathway: {pathway_total if pathway_total is not None else 'NA'}\n"
-                            f"Significant total: {sig_total if sig_total is not None else 'NA'}\n"
-                            f"Significant in pathway: {sig_path if sig_path is not None else 'NA'}"
-                        )
+                    def _metric_title(entry, prefix_name, label, comparison_available):
+                        score_key = prefix_name + '_nes' if prefix_name == 'prot' else 'ptm_nes_' + prefix_name.removeprefix('ptm_')
+                        comparison_key = prefix_name + '_comparison' if prefix_name == 'prot' else 'ptm_comparison_' + prefix_name.removeprefix('ptm_')
+                        result_key = prefix_name + '_result' if prefix_name == 'prot' else 'ptm_result_' + prefix_name.removeprefix('ptm_')
+                        detail = entry.get(result_key) or {}
+                        if not comparison_available:
+                            status = "The dataset does not measure the selected comparison."
+                        elif not detail and entry.get("source") == "CST" and score_cache.get("state") == "complete":
+                            status = "No stored CST protein mappings for the selected species."
+                        else:
+                            status = {
+                                "scored": "Scored",
+                                "insufficient_measured_genes": "Fewer than 10 distinct measured pathway genes.",
+                                "no_valid_measurements": "No usable measurements mapped to genes for this comparison.",
+                                "undefined_raw_ES": "Enrichment could not be calculated from these measurements and background.",
+                                "insufficient_bootstrap_support": "Insufficient resampling support for a normalized score.",
+                                "undefined_normalization_denominator": "A normalization factor could not be calculated.",
+                                "undefined_NES": "A normalized score could not be calculated.",
+                            }.get(detail.get("status"), (
+                                "No enrichment result for this pathway."
+                                if score_cache.get("state") == "complete"
+                                else score_cache.get("status") or "Unavailable"
+                            ))
+                        return (f"Native NES: {_fmt_metric(entry.get(score_key), 6) or 'Unavailable'}\n"
+                                f"Dataset: {label}\n"
+                                f"Comparison: {entry.get(comparison_key) or ('Multi-Comparison' if multi else selected_fc)}\n"
+                                f"Measured genes: {detail.get('measured_genes', 'NA')}\n"
+                                f"Measured PTMs: {detail.get('measured_PTMs', 'NA')}\n"
+                                f"Status: {status}\n"
+                                "Exploratory ranking; NES sign is not activation/inhibition.")
 
                     for entry in page_rows:
-                        classes = []
-                        if active_value and active_value == entry["id"]:
-                            classes.append("table-active")
+                        selected = bool(active_value and active_value == str(entry["id"]).strip().lower()
+                                        and active_source == str(entry.get("source", "")).strip().lower())
                         table_rows.append(
                             ui.tags.tr(
                                 {
@@ -11885,13 +12162,15 @@ def server(input, output, session):  # type: ignore[override]
                                     "data-source": entry.get("source", ""),
                                     "data-name": entry.get("pathway", ""),
                                     "data-pathway-full-name": entry.get("pathway", ""),
-                                    "class": " ".join(classes),
+                                    "class": "table-active" if selected else "",
+                                    "aria-selected": "true" if selected else "false",
                                     "onclick": (
                                         "(() => {"
                                         "const row=this;"
                                         "const table=row.closest('table');"
-                                        "if(table){table.querySelectorAll('tbody tr.table-active').forEach((el)=>el.classList.remove('table-active'));}"
+                                        "if(table){table.querySelectorAll('tbody tr.table-active').forEach((el)=>{el.classList.remove('table-active');el.setAttribute('aria-selected','false');});}"
                                         "row.classList.add('table-active');"
+                                        "row.setAttribute('aria-selected','true');"
                                         "const data={value:this.dataset.value,source:this.dataset.source||'wikipathways',name:this.dataset.name||''};"
                                         f"Shiny.setInputValue('{_prefixed_id(prefix, 'pathway_id_choice')}', data, {{priority:'event'}});"
                                         f"Shiny.setInputValue('{_prefixed_id(prefix, 'pathway_source_choice')}', data.source, {{priority:'event'}});"
@@ -11906,14 +12185,17 @@ def server(input, output, session):  # type: ignore[override]
                                     ),
                                     ui.tags.small({"style": "color:#6b7280;"}, entry["id"]),
                                 ),
-                                ui.tags.td({"title": _metric_title(entry, "prot")}, _fmt_metric(entry.get("prot_fisher_p"), 5)),
-                                ui.tags.td({"title": _metric_title(entry, "phos")}, _fmt_metric(entry.get("phos_fisher_p"), 5)),
+                                ui.tags.td(_fmt_metric(entry.get("prot_nes"), 5),
+                                           title=_metric_title(entry, "prot", "Protein abundance", protein_comparison))
+                                if protein_option else None,
+                                *(ui.tags.td(_fmt_metric(entry.get(f"ptm_nes_{i}"), 5),
+                                             title=_metric_title(entry, f"ptm_{i}", d['name'], ptm_comparisons[i]))
+                                  for i, d in enumerate(ptm_options)),
                             )
                         )
                     source_arrow = "▲" if sort_col == "source" and sort_dir == "asc" else ("▼" if sort_col == "source" else "")
                     pathway_arrow = "▲" if sort_col == "pathway" and sort_dir == "asc" else ("▼" if sort_col == "pathway" else "")
-                    prot_arrow = "▲" if sort_col == "prot_fisher_p" and sort_dir == "asc" else ("▼" if sort_col == "prot_fisher_p" else "")
-                    phos_arrow = "▲" if sort_col == "phos_fisher_p" and sort_dir == "asc" else ("▼" if sort_col == "phos_fisher_p" else "")
+                    prot_q_arrow = "▲" if sort_col == "prot_nes" and sort_dir == "asc" else ("▼" if sort_col == "prot_nes" else "")
                     page_nav_input_id = _prefixed_id(prefix, "pathway_table_page_nav")
                     table_id = _prefixed_id(prefix, "pathway_table_element")
 
@@ -11959,7 +12241,11 @@ def server(input, output, session):  # type: ignore[override]
                         )
 
                     table = ui.tags.table(
-                        {"id": table_id, "class": "table table-sm table-hover pathway-table"},
+                        {
+                            "id": table_id,
+                            "class": "table table-sm table-hover pathway-table",
+                            "style": f"--pathway-nes-columns: {len(numeric_fields)};",
+                        },
                         ui.tags.thead(
                             ui.tags.tr(
                                 ui.tags.th(
@@ -11975,28 +12261,32 @@ def server(input, output, session):  # type: ignore[override]
                                 ui.tags.th(
                                     {
                                         "style": "cursor:pointer;",
-                                        "title": "Fisher exact test p-value for protein-level pathway enrichment.",
-                                        "onclick": f"Shiny.setInputValue('{_prefixed_id(prefix, 'pathway_table_sort')}', {{col:'prot_fisher_p', ts:Date.now()}}, {{priority:'event'}});",
+                                        "title": "Protein native NES (normalized enrichment score). Sorted by absolute magnitude.",
+                                        "onclick": f"Shiny.setInputValue('{_prefixed_id(prefix, 'pathway_table_sort')}', {{col:'prot_nes', ts:Date.now()}}, {{priority:'event'}});",
+                                        "aria-sort": "ascending" if sort_col == "prot_nes" and sort_dir == "asc" else ("descending" if sort_col == "prot_nes" else "none"),
                                     },
-                                    ui.tags.span("Prot p-value"),
-                                    ui.tags.span(f" {prot_arrow}" if prot_arrow else ""),
-                                ),
-                                ui.tags.th(
-                                    {
-                                        "style": "cursor:pointer;",
-                                        "title": "Fisher exact test p-value for phosphosite-level pathway enrichment.",
-                                        "onclick": f"Shiny.setInputValue('{_prefixed_id(prefix, 'pathway_table_sort')}', {{col:'phos_fisher_p', ts:Date.now()}}, {{priority:'event'}});",
-                                    },
-                                    ui.tags.span("PTM p-value"),
-                                    ui.tags.span(f" {phos_arrow}" if phos_arrow else ""),
-                                ),
+                                    ui.tags.span("Protein NES"),
+                                    ui.tags.span(f" {prot_q_arrow}" if prot_q_arrow else ""),
+                                ) if protein_option else None,
+                                *(ui.tags.th({"style":"cursor:pointer;", "title":f"{d['name']} native NES (normalized enrichment score). Sorted by absolute magnitude.",
+                                    "onclick":f"Shiny.setInputValue('{_prefixed_id(prefix, 'pathway_table_sort')}', {{col:'ptm_nes_{i}', ts:Date.now()}}, {{priority:'event'}});",
+                                    "aria-sort":"ascending" if sort_col==f"ptm_nes_{i}" and sort_dir=="asc" else ("descending" if sort_col==f"ptm_nes_{i}" else "none")},
+                                    ui.tags.span(f"{d['name']} NES"),
+                                    ui.tags.span(" ▲" if sort_dir=="asc" else " ▼") if sort_col==f"ptm_nes_{i}" else None)
+                                  for i,d in enumerate(ptm_options)),
                             )
                         ),
                         ui.tags.tbody(*table_rows),
                     )
                     return ui.TagList(
                         _pagination_controls("top"),
-                        table,
+                        ui.div(
+                            table,
+                            class_="pathway-table-scroll",
+                            role="region",
+                            tabindex="0",
+                            **{"aria-label": "Pathway catalogue table"},
+                        ),
                         _pagination_controls("bottom"),
                         ui.tags.script(
                             f"""
@@ -12052,9 +12342,6 @@ def server(input, output, session):  # type: ignore[override]
                                 table.addEventListener('click', (ev) => {{
                                     const row = ev.target.closest('tr');
                                     if(!row || !row.dataset.value) return;
-                                    const rows = table.querySelectorAll('tr');
-                                    rows.forEach(r => r.classList.remove('table-active'));
-                                    row.classList.add('table-active');
                                     hideTooltip();
                                 }});
                                 table.addEventListener('mousemove', (ev) => {{
@@ -12085,38 +12372,41 @@ def server(input, output, session):  # type: ignore[override]
                 @reactive.Effect
                 @reactive.event(getattr(input, _prefixed_id(prefix, "download_pathway_table")))
                 def _download_pathway_table():
+                    if _metabolite_only_run():
+                        return
                     fc_choices = _fc_choices()
                     fc_idx = state["fc_index"].get() or 1
                     if fc_idx < 1 or fc_idx > len(fc_choices):
                         fc_idx = 1
                     selected_fc = fc_choices[fc_idx - 1] if fc_choices and fc_idx >= 1 else ""
                     score_cache = pathway_score_cache.get() or {}
-                    download_rows_by_fc = score_cache.get("download_rows_by_fc", {}) if isinstance(score_cache, dict) else {}
-                    rows = download_rows_by_fc.get(selected_fc, []) if isinstance(download_rows_by_fc, dict) else []
-                    if not rows and isinstance(download_rows_by_fc, dict):
-                        for value in download_rows_by_fc.values():
-                            if isinstance(value, list) and value:
-                                rows = value
-                                break
-                    columns = [
-                        "pathway_source",
-                        "pathway_id",
-                        "name",
-                        "comparison_column",
-                        "significance_mode",
-                        "positive_cutoff",
-                        "negative_cutoff",
-                        "prot_dataset_total",
-                        "prot_pathway_total",
-                        "prot_significant_total",
-                        "prot_significant_in_pathway",
-                        "prot_fisher_p",
-                        "phos_dataset_total",
-                        "phos_pathway_total",
-                        "phos_significant_total",
-                        "phos_significant_in_pathway",
-                        "phos_fisher_p",
-                    ]
+                    enrichment_settings = collect_viewer_settings(cfg)
+                    enrichment_settings['active_fc_index'] = fc_idx
+                    multi = bool(enrichment_settings.get('temporal_mode'))
+                    displayed = representative_columns(fc_choices, enrichment_settings)
+                    ptm_options = score_cache.get('ptm_datasets', [])
+                    _, entries = cached_view(score_cache, selected_fc, multi, displayed)
+                    rows_by_path = {(e['pathway_source'],e['pathway_id']):{
+                        'pathway_source':e['pathway_source'],'pathway_id':e['pathway_id'],'name':e['name'],
+                        'summary_kind':'maximum_absolute_individual_NES' if multi else 'individual_NES',
+                        'prot_nes':e.get('prot_nes'),'prot_comparison':e.get('prot_comparison'),
+                        'prot_status':(e.get('prot_result') or {}).get('status'),
+                        'prot_measured_genes':(e.get('prot_result') or {}).get('measured_genes')}
+                        for e in entries}
+                    columns = ['pathway_source','pathway_id','name','summary_kind','prot_nes','prot_comparison','prot_status','prot_measured_genes']
+                    for i,dataset in enumerate(ptm_options):
+                        _, ptm_entries = cached_view(score_cache, selected_fc, multi, displayed, dataset['id'])
+                        stem=f'ptm_{i}'
+                        columns.extend([stem+'_dataset_id',stem+'_dataset_name',stem+'_nes',stem+'_comparison',stem+'_status',stem+'_measured_genes',stem+'_measured_PTMs'])
+                        for entry in ptm_entries:
+                            key=(entry['pathway_source'],entry['pathway_id'])
+                            row=rows_by_path.setdefault(key,dict(pathway_source=key[0],pathway_id=key[1],name=entry['name'],summary_kind='maximum_absolute_individual_NES' if multi else 'individual_NES'))
+                            detail=entry.get('phos_result') or {}
+                            row.update({stem+'_dataset_id':dataset['id'],stem+'_dataset_name':dataset['name'],
+                                stem+'_nes':entry.get('phos_nes'),stem+'_comparison':entry.get('phos_comparison'),
+                                stem+'_status':detail.get('status'),stem+'_measured_genes':detail.get('measured_genes'),
+                                stem+'_measured_PTMs':detail.get('measured_PTMs')})
+                    rows=list(rows_by_path.values())
                     buffer = io.StringIO()
                     writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
                     writer.writeheader()
@@ -12166,7 +12456,9 @@ def server(input, output, session):  # type: ignore[override]
             choices = _fc_choices()
             if not choices:
                 return ui.div({"style": "font-size:12px; color:#666;"}, "No comparison columns available yet.")
-            current_idx = state["fc_index"].get() or 1
+            # A selection updates the pending comparison without rebuilding its input control.
+            with reactive.isolate():
+                current_idx = state["fc_index"].get() or 1
             if current_idx > len(choices):
                 current_idx = 1
                 state["fc_index"].set(current_idx)
@@ -12191,44 +12483,49 @@ def server(input, output, session):  # type: ignore[override]
                 idx = 1
             idx = max(1, min(idx, len(choices)))
             state["fc_index"].set(idx)
-            # Keep the existing persist token so client-side edits remain cached.
-            # Only update the active fold-change index when it actually changes.
-            current = state["json"].get()
-            if current:
-                current_active_idx = current.get("_active_fc_index")
-                try:
-                    current_active_idx = int(current_active_idx)
-                except Exception:
-                    current_active_idx = None
-                if current_active_idx != idx:
-                    updated = dict(current)
-                    updated["_active_fc_index"] = idx
-                    state["json"].set(updated)
-            if (
-                cfg.get("key") == "web"
-                and bool(pipeline_ready.get())
-                and choices
-            ):
-                selected_fc = choices[idx - 1]
-                score_cache = pathway_score_cache.get() or {}
-                cached_results = score_cache.get("results_by_fc", {}) if isinstance(score_cache, dict) else {}
-                if selected_fc not in cached_results:
-                    _refresh_pathway_scores(selected_fc)
 
-        @reactive.Effect
-        @reactive.event(
-            input.settings_negative_color,
-            input.settings_positive_color,
-            input.settings_max_negative,
-            input.settings_max_positive,
-            input.settings_gradient_stops_json,
-        )
-        def _sync_colors_from_settings():
+        def _save_colors_from_settings(outline=False):
             current = state["json"].get()
             if not current:
                 return
             try:
-                settings_override = collect_settings(input, cfg)
+                settings_override = collect_viewer_settings(cfg)
+                action_id = "settings_apply_outline_gradient" if outline else "settings_apply_gradient"
+                action = _get_input_value(input, action_id)
+                rows = _normalize_gradient_stop_entries(action.get("rows") if isinstance(action, dict) else None)
+                if len(rows) < 2:
+                    return
+                current_settings = (current.get("general_data") or {}).get("settings") or {}
+                if outline:
+                    settings_override["outline_gradient_stops"] = rows
+                    settings_override["outline_use_node_gradient"] = _to_bool(
+                        _get_input_value(input, "settings_outline_use_node_gradient"),
+                        bool(current_settings.get("outline_use_node_gradient", True)),
+                    )
+                    # Keep the saved node gradient intact while committing only
+                    # the outline draft from this button.
+                    saved_node_stops = _normalize_gradient_stops_with_fallback(current_settings.get("gradient_stops"))
+                    settings_override["gradient_stops"] = saved_node_stops
+                    settings_override["negative_color"] = tuple(saved_node_stops[0]["color"])
+                    settings_override["positive_color"] = tuple(saved_node_stops[-1]["color"])
+                    settings_override["max_negative"] = float(saved_node_stops[0]["value"])
+                    settings_override["max_positive"] = float(saved_node_stops[-1]["value"])
+                    settings_override["use_black_protein_outlines"] = (
+                        bool(current_settings.get("use_black_protein_outlines", False))
+                        if settings_override["outline_use_node_gradient"] else False
+                    )
+                else:
+                    settings_override["gradient_stops"] = rows
+                    settings_override["negative_color"] = tuple(rows[0]["color"])
+                    settings_override["positive_color"] = tuple(rows[-1]["color"])
+                    settings_override["max_negative"] = float(rows[0]["value"])
+                    settings_override["max_positive"] = float(rows[-1]["value"])
+                    # The node button must not commit unsaved outline edits.
+                    settings_override["outline_use_node_gradient"] = bool(current_settings.get("outline_use_node_gradient", True))
+                    settings_override["outline_gradient_stops"] = _normalize_gradient_stops_with_fallback(
+                        current_settings.get("outline_gradient_stops")
+                    )
+                    settings_override["use_black_protein_outlines"] = bool(current_settings.get("use_black_protein_outlines", False))
                 color_override = _color_override_from_settings(settings_override)
                 payload = copy.deepcopy(current)
                 _apply_color_metadata(payload, color_override)
@@ -12241,8 +12538,32 @@ def server(input, output, session):  # type: ignore[override]
                 else:
                     payload["_persist_token"] = time.time()
                 state["json"].set(payload)
+                if outline:
+                    session.send_input_message(
+                        "settings_outline_gradient_stops_json",
+                        {"value": json.dumps({"rows": rows})},
+                    )
+                    session.send_input_message(
+                        "settings_outline_use_node_gradient_saved",
+                        {"value": bool(settings_override["outline_use_node_gradient"])},
+                    )
+                else:
+                    session.send_input_message(
+                        "settings_gradient_stops_json",
+                        {"value": json.dumps({"rows": rows})},
+                    )
             except Exception as exc:
-                print(f"Warning: failed to sync colors from settings for bookmark {prefix}: {exc}")
+                print(f"Warning: failed to apply gradient settings for bookmark {prefix}: {exc}")
+
+        @reactive.Effect
+        @reactive.event(input.settings_apply_gradient)
+        def _apply_node_gradient_settings():
+            _save_colors_from_settings(outline=False)
+
+        @reactive.Effect
+        @reactive.event(input.settings_apply_outline_gradient)
+        def _apply_outline_gradient_settings():
+            _save_colors_from_settings(outline=True)
 
         if DEBUG_UI_ENABLED:
             @reactive.Effect
@@ -12257,7 +12578,7 @@ def server(input, output, session):  # type: ignore[override]
                     general_settings = payload.setdefault("general_data", {}).setdefault("settings", {})
                     general_settings["debug_mode"] = debug_mode
                     if is_ks_bookmark:
-                        settings_override = collect_settings(input, cfg)
+                        settings_override = collect_viewer_settings(cfg)
                         ctx = _ks_context()
                         mode = _ks_mode_value()
                         selection = str(_get_input_value(input, _prefixed_id(prefix, "ks_choice")) or "")
@@ -12275,12 +12596,22 @@ def server(input, output, session):  # type: ignore[override]
             if cfg.get("key") != "figure":
                 return
             raw = _get_input_value(input, _prefixed_id(prefix, "spawn_protboxes_ids")) or ""
-            ids: List[str] = []
+            requests: List[Dict[str, Any]] = []
             for part in re.split(r"[,\n]+", str(raw)):
                 cleaned = part.strip()
                 if cleaned:
-                    ids.append(cleaned)
-            if not ids:
+                    accession_field, separator, site_field = cleaned.rpartition("_")
+                    if separator:
+                        sites = parse_site_positions(site_field)
+                        accessions = [value.strip() for value in accession_field.split(";") if value.strip()]
+                        if not sites or not accessions:
+                            state["status"].set(f"Invalid UniProt/PTM entry: {cleaned}")
+                            return
+                        requests.append({"accessions": accessions, "sites": sites})
+                    else:
+                        accessions = [value.strip() for value in cleaned.split(";") if value.strip()]
+                        requests.append({"accessions": accessions, "sites": None})
+            if not requests:
                 state["status"].set("No Uniprot IDs provided.")
                 return
             current = state["json"].get()
@@ -12289,9 +12620,22 @@ def server(input, output, session):  # type: ignore[override]
                 return
             payload = copy.deepcopy(current)
             prot_data = payload.setdefault("protein_data", {})
-            protboxes = payload.setdefault("protbox_data", [])
+            # Imported or restored pathways may store these collections as tuples.
+            # Add Objects mutates them, so give this payload its own mutable lists.
+            protboxes = list(payload.get("protbox_data") or [])
+            payload["protbox_data"] = protboxes
+            arrows = list(payload.get("arrows") or [])
+            payload["arrows"] = arrows
             existing_ids = {str(pb.get("protbox_id")) for pb in protboxes}
             catalog_info = payload.get("_global_protein_catalog") or _current_global_catalog_info()
+            current_ctx = _ks_context(include_all_ptms=True)
+            current_settings = collect_viewer_settings(cfg)
+            protein_rows_by_uniprot = {
+                normalize_uniprot(uid): (uid, row)
+                for uid, row in (current_ctx.get("prot_rows_by_uniprot") or {}).items()
+                if normalize_uniprot(uid)
+            }
+            ptm_rows_by_uniprot = current_ctx.get("ptms_by_uniprot") or {}
 
             def _catalog_lookup(uniprot: str) -> Dict[str, Any]:
                 if not isinstance(catalog_info, dict):
@@ -12321,7 +12665,10 @@ def server(input, output, session):  # type: ignore[override]
                 elif isinstance(cat_entry, dict) and cat_entry:
                     base_entry = copy.deepcopy(cat_entry)
                 if not base_entry:
-                    base_entry = {"label": uniprot, "gene_symbol": uniprot, "PTMs": {}}
+                    if PTM_ONLY_PROTEIN_COLUMN in current_ctx["prot_headers"]:
+                        base_entry = _make_protein_entry(uniprot, {}, current_ctx, current_settings, {})
+                    else:
+                        base_entry = {"label": uniprot, "gene_symbol": uniprot, "PTMs": {}}
                 else:
                     # If existing PTMs are empty but catalog has them, merge them in
                     base_ptms = base_entry.get("PTMs") if isinstance(base_entry, dict) else {}
@@ -12336,28 +12683,113 @@ def server(input, output, session):  # type: ignore[override]
             grid_step_y = _to_float(_get_input_value(input, _prefixed_id(prefix, "spawn_grid_y")), 45) or 45
             grid_max_per_row = max(1, int(_to_float(_get_input_value(input, _prefixed_id(prefix, "spawn_grid_row")), 5) or 5))
             added = 0
-            general_settings = payload.get("general_data", {}).get("settings", {}) if isinstance(payload, dict) else {}
-            ptm_max_display = int(general_settings.get("ptm_max_display", DEFAULT_SETTINGS["ptm_max_display"]) or DEFAULT_SETTINGS["ptm_max_display"])
+            available_ptm_total = 0
+            selected_ptm_total = 0
             # Layout helpers
-            def _append_protbox(uni: str, idx: int, x: float, y: float) -> None:
-                nonlocal added
+            def _append_protbox(request: Dict[str, Any], idx: int, x: float, y: float) -> None:
+                nonlocal added, available_ptm_total, selected_ptm_total
                 pb_id = f"user_pb_{len(protboxes) + added + 1}"
                 while pb_id in existing_ids:
                     added += 1
                     pb_id = f"user_pb_{len(protboxes) + added + 1}"
-                prot_entry = _resolve_protein_entry(uni)
+                accessions = list(request.get("accessions") or [])
+                resolved_entries = [(uni, _resolve_protein_entry(uni)) for uni in accessions]
+                requested_sites = set(request.get("sites") or [])
+                def matching_ptms(entry):
+                    ptms = entry.get("PTMs") if isinstance(entry, dict) else {}
+                    if not isinstance(ptms, dict):
+                        return {}
+                    if not requested_sites:
+                        return ptms
+                    return {
+                        key: ptm for key, ptm in ptms.items()
+                        if isinstance(ptm, dict) and requested_sites.intersection(
+                            set(ptm.get("site_positions") or parse_site_positions(ptm.get("label") or key))
+                        )
+                    }
+                def rows_for_accession(uniprot):
+                    match = protein_rows_by_uniprot.get(normalize_uniprot(uniprot))
+                    dataset_uid = match[0] if match else uniprot
+                    rows = ptm_rows_by_uniprot.get(normalize_uniprot(uniprot)) or ptm_rows_by_uniprot.get(normalize_uniprot(dataset_uid)) or []
+                    if not rows:
+                        ptm_headers = current_ctx.get("ptm_headers") or []
+                        ptm_id_column = ptm_headers[0] if ptm_headers else None
+                        wanted = normalize_uniprot(uniprot)
+                        if ptm_id_column and wanted:
+                            for raw_row in current_ctx.get("ptm_rows") or []:
+                                row = dict(zip(ptm_headers, raw_row))
+                                source_id = str(row.get(ptm_id_column) or "")
+                                source_aliases = {
+                                    normalize_uniprot(value)
+                                    for value in re.split(r"[;,|\s]+", source_id)
+                                    if normalize_uniprot(value)
+                                }
+                                if wanted in source_aliases:
+                                    rows.append(row)
+                    return match, list(rows)
+
+                resolved_entries.sort(
+                    key=lambda pair: (
+                        not bool(rows_for_accession(pair[0])[0]),
+                        not any(
+                            requested_sites.intersection(parse_site_positions(row.get(current_ctx.get("ptm_headers", [None, None])[1], "")))
+                            for row in rows_for_accession(pair[0])[1]
+                        ),
+                        accessions.index(pair[0]),
+                    ) if requested_sites else (False, accessions.index(pair[0]))
+                )
+                uni, prot_entry = resolved_entries[0] if resolved_entries else ("", {})
+                if not uni:
+                    return
+                selected_accession = uni
+                merged_ptms: Dict[str, Any] = {}
+                for _candidate, candidate_entry in resolved_entries:
+                    candidate_ptms = candidate_entry.get("PTMs") if isinstance(candidate_entry, dict) else {}
+                    if isinstance(candidate_ptms, dict):
+                        for key, ptm in candidate_ptms.items():
+                            merged_ptms.setdefault(key, copy.deepcopy(ptm))
+                box_x = float(x)
+                box_y = float(y)
+                box_width = 46.0
+                box_height = 17.0
+                for candidate in accessions:
+                    resolved_protein, source_rows = rows_for_accession(candidate)
+                    dataset_uid = resolved_protein[0] if resolved_protein else candidate
+                    if resolved_protein and normalize_uniprot(candidate) == normalize_uniprot(selected_accession):
+                        protein_row = resolved_protein[1]
+                        uni = dataset_uid
+                        prot_entry = _make_protein_entry(dataset_uid, protein_row, current_ctx, current_settings, merged_ptms)
+                    for ptm_idx, row_map in enumerate(source_rows):
+                        site_col = current_ctx.get("ptm_headers", [None, None])[1]
+                        site_label = _clean_site_label(str(row_map.get(site_col, "") or "")) if site_col else ""
+                        ptm_key = str(row_map.get("T: PTM Observation ID") or f"{dataset_uid}_{site_label or (ptm_idx + 1)}")
+                        merged_ptms.setdefault(
+                            ptm_key,
+                            _make_ptm_entry(
+                                row_map,
+                                ptm_key,
+                                _ptm_display_position(len(merged_ptms), current_settings),
+                                box_x,
+                                box_y,
+                                box_width,
+                                box_height,
+                                current_ctx,
+                                current_settings,
+                                display_label=site_label or None,
+                            ),
+                        )
+                prot_entry = copy.deepcopy(prot_entry)
+                prot_entry["PTMs"] = merged_ptms
+                available_ptm_total += len(merged_ptms)
                 gene = prot_entry.get("gene_symbol") or prot_entry.get("label") or uni
-                ptms_map = prot_entry.get("PTMs") if isinstance(prot_entry, dict) else None
-                if isinstance(ptms_map, dict):
-                    ordered_ptms = list(ptms_map.items())
-                    if ptm_max_display > 0:
-                        ordered_ptms = ordered_ptms[:ptm_max_display]
-                    prot_entry["PTMs"] = {k: v for k, v in ordered_ptms}
-                else:
-                    prot_entry["PTMs"] = {}
                 prot_data[uni] = prot_entry
-                protboxes.append(
-                    {
+                selected_ptm_keys = list(matching_ptms({"PTMs": merged_ptms}).keys()) if requested_sites else []
+                spawn_limit = max(0, int(current_settings.get("ptm_max_display", DEFAULT_SETTINGS["ptm_max_display"]) or 0))
+                selected_ptm_total += len(selected_ptm_keys) if requested_sites else (
+                    min(len(merged_ptms), spawn_limit) if spawn_limit else len(merged_ptms)
+                )
+                request["resolved_uniprot"] = uni
+                protbox_entry = {
                         "protbox_id": pb_id,
                         "proteins": [uni],
                         "backup_label": gene,
@@ -12366,21 +12798,24 @@ def server(input, output, session):  # type: ignore[override]
                         "width": 46,
                         "height": 17,
                     }
-                )
+                if requested_sites:
+                    protbox_entry["explicit_ptm_selection"] = True
+                    protbox_entry["requested_ptm_keys"] = selected_ptm_keys
+                protboxes.append(protbox_entry)
                 existing_ids.add(pb_id)
                 added += 1
 
-            if layout_mode == "concentric" and ids:
-                center_id = ids[0]
-                ring_ids = ids[1:]
+            if layout_mode == "concentric" and requests:
+                center_request = requests[0]
+                ring_requests = requests[1:]
                 center_x, center_y = start_x, start_y
                 pb_w, pb_h = 46, 17
-                _append_protbox(center_id, 0, center_x - pb_w * 0.5, center_y - pb_h * 0.5)
+                _append_protbox(center_request, 0, center_x - pb_w * 0.5, center_y - pb_h * 0.5)
                 # Determine ring ids from tooltip if requested
                 use_tooltip = bool(_get_input_value(input, _prefixed_id(prefix, "spawn_conc_use_tooltip")))
                 tooltip_col = _get_input_value(input, _prefixed_id(prefix, "spawn_conc_tooltip_col")) or ""
                 if use_tooltip and tooltip_col:
-                    center_entry = prot_data.get(center_id) or _resolve_protein_entry(center_id)
+                    center_entry = prot_data.get(center_request.get("resolved_uniprot")) or _resolve_protein_entry(center_request["accessions"][0])
                     tooltip_val = ""
                     if isinstance(center_entry, dict):
                         tooltip_val = center_entry.get(tooltip_col) or center_entry.get("annotations", "")
@@ -12391,8 +12826,8 @@ def server(input, output, session):  # type: ignore[override]
                             if part:
                                 extracted.append(part)
                     if extracted:
-                        ring_ids = extracted
-                count = len(ring_ids)
+                        ring_requests = [{"accessions": [value], "sites": None} for value in extracted]
+                count = len(ring_requests)
                 if count:
                     add_arrows = bool(_get_input_value(input, _prefixed_id(prefix, "spawn_conc_arrows")))
                     radius_mode = str(_get_input_value(input, _prefixed_id(prefix, "spawn_conc_radius_mode")) or "auto").lower()
@@ -12402,13 +12837,13 @@ def server(input, output, session):  # type: ignore[override]
                         space = _to_float(_get_input_value(input, _prefixed_id(prefix, "spawn_conc_space")), 70) or 70.0
                         radius = max(60.0, (count * space) / (2 * math.pi) * 2.0)
                     arrow_stop = _to_float(_get_input_value(input, _prefixed_id(prefix, "spawn_conc_arrow_stop")), 24.0) or 0.0
-                    for i, uni in enumerate(ring_ids):
+                    for i, request in enumerate(ring_requests):
                         angle = (2 * math.pi * i) / max(1, count)
                         cx = center_x + radius * math.cos(angle)
                         cy = center_y + radius * math.sin(angle)
                         x = cx - pb_w * 0.5
                         y = cy - pb_h * 0.5
-                        _append_protbox(uni, i + 1, x, y)
+                        _append_protbox(request, i + 1, x, y)
                         if add_arrows:
                             start_cx = x + pb_w * 0.5
                             start_cy = y + pb_h * 0.5
@@ -12418,7 +12853,6 @@ def server(input, output, session):  # type: ignore[override]
                             stop_r = max(0.0, arrow_stop)
                             end_x = center_x - (vx / dist) * stop_r if stop_r else center_x
                             end_y = center_y - (vy / dist) * stop_r if stop_r else center_y
-                            arrows = payload.setdefault("arrows", [])
                             arrows.append(
                                 {
                                     "x1": start_cx,
@@ -12430,26 +12864,31 @@ def server(input, output, session):  # type: ignore[override]
                                 }
                             )
             else:
-                for idx, uni in enumerate(ids):
+                for idx, request in enumerate(requests):
                     row = idx // grid_max_per_row
                     col = idx % grid_max_per_row
                     x = start_x + col * grid_step_x
                     y = start_y + row * grid_step_y
-                    _append_protbox(uni, idx, x, y)
+                    _append_protbox(request, idx, x, y)
             if not added:
                 state["status"].set("No new protboxes added (possibly duplicates).")
                 return
             payload["_persist_token"] = time.time()
             state["json"].set(payload)
-            state["status"].set(f"Added {added} protbox(es).")
+            status = f"Added {added} protbox(es) with {available_ptm_total} PTM record(s) available."
+            if any(request.get("sites") for request in requests):
+                status += f" {selected_ptm_total} PTM record(s) matched the requested site(s)."
+            if available_ptm_total == 0:
+                status += " No uploaded PTMs matched these IDs; check that the PTM datasets are loaded and the Input species matches them."
+            elif selected_ptm_total == 0:
+                status += " No PTMs matched the requested site suffix."
+            state["status"].set(status)
 
         @output(id=_prefixed_id(prefix, "pathway_preview"))
         @render.ui
         def pathway_preview():
-            if _active_bookmark() != prefix:
-                return ui.div({"class": "alert alert-info"}, "Select this tab to view its pathway.")
-            fc_idx = state["fc_index"].get()
             data = state["json"].get()
+            fc_idx = (data or {}).get("_active_fc_index", 1)
             if not data:
                 if cfg.get("start_blank"):
                     prompt = "Click Reset Canvas to start building a pathway." if cfg.get("key") == "figure" else "Click Create Blank Canvas to start building a pathway."
@@ -12458,7 +12897,15 @@ def server(input, output, session):  # type: ignore[override]
             if data.get("_viewer_kind") == "cst_pdf":
                 cst_payload = dict(data.get("_cst_payload") or {})
                 cst_payload["_active_fc_index"] = fc_idx or 1
+                cst_payload["_show_multi_protein_indicator"] = bool(
+                    (data.get("general_data", {}).get("settings", {}) or {}).get("show_multi_protein_indicator", True)
+                )
+                appearance_overrides = (data.get("general_data", {}).get("settings", {}) or {}).get("appearance_overrides", {})
+                cst_payload["_appearance_settings"] = _sanitize_appearance_settings(
+                    appearance_overrides.get(prefix, {}) if isinstance(appearance_overrides, dict) else {}
+                )
                 return ui.TagList(
+                    _download_citation_metadata(data),
                     ui.tags.script(
                         f"""
                         (function(){{
@@ -12476,6 +12923,7 @@ def server(input, output, session):  # type: ignore[override]
                         cst_payload,
                         save_input_id=_prefixed_id(prefix, "cst_save_state"),
                         export_key=prefix,
+                        persist_token=data.get("_persist_token"),
                     ),
                 )
             hide_cst_script = ui.tags.script(
@@ -12496,6 +12944,7 @@ def server(input, output, session):  # type: ignore[override]
             data_with_fc["_active_fc_index"] = fc_idx
             return ui.TagList(
                 hide_cst_script,
+                _download_citation_metadata(data),
                 create_pathway_svg(data_with_fc, show_kegg_bg=show_bg),
             )
 
@@ -12561,16 +13010,19 @@ def server(input, output, session):  # type: ignore[override]
                 return
 
             with reactive.isolate():
-                prot_data = protein_dataset.get()
+                prot_data = _pathway_proteins()
                 metabolite_data = metabolite_dataset.get()
                 ptm_data = ptm_dataset.get()
-            settings_override = collect_settings(input, cfg)
+            settings_override = collect_viewer_settings(cfg)
+            current_json = dict(state["json"].get() or {})
+            settings_override.update(current_json.get("_applied_comparison_settings") or {})
             refreshed = load_cst_pathway_payload(
                 pathway_id,
                 Path(BASE_DIR),
+                species_code=(current_json.get("_cst_payload") or {}).get("species_code", settings_override.get("species_code")),
                 protein_dataset=prot_data,
                 metabolite_dataset=metabolite_data,
-                ptm_dataset=ptm_data,
+                ptm_datasets=_current_ptm_datasets(),
                 ptm_settings={
                     "ptm_max_display": settings_override.get("ptm_max_display", DEFAULT_SETTINGS["ptm_max_display"]),
                     "ptm_label_font": settings_override.get("ptm_label_font", DEFAULT_SETTINGS["ptm_label_font"]),
@@ -12586,13 +13038,14 @@ def server(input, output, session):  # type: ignore[override]
                 max_negative=settings_override.get("max_negative", DEFAULT_SETTINGS["max_negative"]),
                 max_positive=settings_override.get("max_positive", DEFAULT_SETTINGS["max_positive"]),
                 gradient_stops=settings_override.get("gradient_stops"),
+                outline_gradient_stops=_outline_stops_from_settings(settings_override),
                 prot_outline_width=settings_override.get("prot_outline_width", DEFAULT_SETTINGS["prot_outline_width"]),
                 use_black_protein_outlines=bool(settings_override.get("use_black_protein_outlines", DEFAULT_SETTINGS.get("use_black_protein_outlines", False))),
                 simple_kegg_mode=bool(settings_override.get("simple_kegg_mode", True)),
                 temporal_mode=bool(settings_override.get("temporal_mode", DEFAULT_SETTINGS.get("temporal_mode", False))),
                 overlay_state_path=session_state_path,
+                selection_settings=settings_override,
             )
-            current_json = dict(state["json"].get() or {})
             if (
                 refreshed
                 and current_json.get("_viewer_kind") == "cst_pdf"
@@ -12676,7 +13129,10 @@ def server(input, output, session):  # type: ignore[override]
             state["loading"].set(True)
             try:
                 state["status"].set("Generating pathway...")
-                build_json()
+                build_json(apply_pending=True)
+            except Exception as exc:
+                print(f"Warning: pathway Run failed for {prefix}: {exc}")
+                state["status"].set("Pathway generation failed. The previous completed pathway is retained.")
             finally:
                 state["loading"].set(False)
 
@@ -12686,12 +13142,12 @@ def server(input, output, session):  # type: ignore[override]
             upload = _get_input_value(input, _prefixed_id(prefix, "upload_custom_pathway"))
             if not upload:
                 return
-            file_info = upload[0]
-            upload_temp_path = _extract_upload_datapath(file_info)
+            file_info = upload[0] if isinstance(upload, list) else None
             try:
-                upload_validation = validate_uploaded_file(file_info, expected_role="custom_pathway", session_id=_safe_session_id())
+                upload_validation = validate_session_upload(
+                    file_info, session=session, expected_role="custom_pathway", session_id=_safe_session_id()
+                )
             except Exception:
-                _cleanup_upload_temp_file(upload_temp_path, "custom pathway import validation exception")
                 state["status"].set("Invalid custom pathway import: file could not be validated.")
                 return
             if not upload_validation.valid:
@@ -12771,6 +13227,12 @@ def server(input, output, session):  # type: ignore[override]
 app = App(
     app_ui,
     server,
+    static_assets={
+        "/layout-images": Path(CURRENT_DIR) / "icons" / "layout" / "layout_pngs",
+        "/info-images": Path(CURRENT_DIR) / "icons" / "info",
+        "/viewer-help-images": Path(ICONS_DIR) / "mk_viewersettings_screenshots",
+        "/viewer-help-assets": Path(ICONS_DIR),
+    },
     debug=(not IS_PRODUCTION_MODE and env_truthy("MAPKINASE_APP_DEBUG", False)),
 )
 

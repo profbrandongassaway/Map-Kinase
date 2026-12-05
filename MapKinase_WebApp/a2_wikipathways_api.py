@@ -277,6 +277,10 @@ class WikiPathwaysAPI(BasePathwayAPI):
             print(f"Error downloading image for {pathway_id}: {e}")
             return None
 
+    def find_cached_pathway_svg(self, pathway_id):
+        """Return a local vector background when the synced asset includes one."""
+        return _find_cached_wikipathways_file(pathway_id, ".svg")
+
     def parse_pathway(self, file_path):
         try:
             tree = ET.parse(file_path)
@@ -297,6 +301,14 @@ class WikiPathwaysAPI(BasePathwayAPI):
                 if not v.startswith("#") and len(v) in {6, 8}:
                     v = f"#{v}"
                 return v
+
+            def set_uniprot_identifier(entry, accession):
+                entry.setdefault("xref", {})["UniProt"] = accession
+                entry["uniprot_id"] = accession
+                entry.setdefault("label", entry.get("name", ""))
+                entry.setdefault("backup_label", entry.get("name", ""))
+                entry["name"] = accession
+                entry["first_name"] = entry.get("backup_label") or entry.get("label") or entry.get("first_name") or accession
 
             # Parse DataNode elements
             datanodes = root.findall(f".//gpml:DataNode", namespaces=ns)
@@ -352,6 +364,11 @@ class WikiPathwaysAPI(BasePathwayAPI):
                 }
                 # Apply manual offset for metabolites to better align downstream
                 if entry_type == 'compound':
+                    entry['compound_graphics'] = {
+                        'shape': graphics_type.lower(), 'label': text_label,
+                        'label_size': graphics.get('FontSize'), 'label_font': graphics.get('FontName'),
+                        'center_x': float(center_x), 'center_y': float(center_y),
+                    }
                     entry["x"] -= 15
                     entry["y"] -= 10
 
@@ -368,6 +385,8 @@ class WikiPathwaysAPI(BasePathwayAPI):
                         "Database": db,
                         "ID": xid
                     }
+                    if "uniprot" in db.lower() and xid.strip():
+                        set_uniprot_identifier(entry, xid.strip())
 
                 entries.append(entry)
                 print(f"Parsed DataNode {graph_id}: {entry}")
@@ -718,14 +737,7 @@ class WikiPathwaysAPI(BasePathwayAPI):
                         uni = _lookup_uniprot_from_table(mapping, db, xid)
                         if not uni:
                             continue
-                        entry.setdefault("xref", {})["UniProt"] = uni
-                        entry["uniprot_id"] = uni
-                        # Normalize the primary identifier to UniProt to align with KEGG-style processing
-                        entry.setdefault("label", entry.get("name", ""))
-                        entry.setdefault("backup_label", entry.get("name", ""))
-                        entry["name"] = uni
-                        # Keep display-friendly first_name for fallback labels
-                        entry["first_name"] = entry.get("backup_label") or entry.get("label") or entry.get("first_name") or uni
+                        set_uniprot_identifier(entry, uni)
                 except Exception as map_exc:
                     print(f"Warning: failed to map IDs via mapping table: {map_exc}")
             elif entrez_ids or ensembl_ids:
@@ -755,14 +767,7 @@ class WikiPathwaysAPI(BasePathwayAPI):
                             xid = str(xref.get("ID", "")).strip()
                             if xid and xid in id_to_uniprot and ((db == id_db_map.get(xid)) or (db in {"entrez gene", "ensembl"})):
                                 uni = id_to_uniprot[xid]
-                                entry.setdefault("xref", {})["UniProt"] = uni
-                                entry["uniprot_id"] = uni
-                                # Normalize the primary identifier to UniProt to align with KEGG-style processing
-                                entry.setdefault("label", entry.get("name", ""))
-                                entry.setdefault("backup_label", entry.get("name", ""))
-                                entry["name"] = uni
-                                # Keep display-friendly first_name for fallback labels
-                                entry["first_name"] = entry.get("backup_label") or entry.get("label") or entry.get("first_name") or uni
+                                set_uniprot_identifier(entry, uni)
                 except Exception as map_exc:
                     print(f"Warning: failed to map IDs to UniProt: {map_exc}")
 

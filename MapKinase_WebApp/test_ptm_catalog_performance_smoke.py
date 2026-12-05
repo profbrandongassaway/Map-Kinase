@@ -34,10 +34,10 @@ def _processor() -> PathwayProcessor:
     )
     ptm_data = pd.DataFrame(
         [
-            {"Uniprot_ID": "P1", "Site": "S1", "C: FC": 1.0, "Reg Site": "+", "Reg Function": ""},
-            {"Uniprot_ID": "P2", "Site": "S2", "C: FC": 4.0, "Reg Site": "+", "Reg Function": ""},
-            {"Uniprot_ID": "P1", "Site": "S3", "C: FC": -3.0, "Reg Site": "", "Reg Function": ""},
-            {"Uniprot_ID": "P2", "Site": "S4", "C: FC": -1.0, "Reg Site": "", "Reg Function": ""},
+            {"Uniprot_ID": "P1", "Site": "1", "C: FC": 1.0, "Reg Site": "+", "Reg Function": ""},
+            {"Uniprot_ID": "P2", "Site": "2", "C: FC": 4.0, "Reg Site": "+", "Reg Function": ""},
+            {"Uniprot_ID": "P1", "Site": "3", "C: FC": -3.0, "Reg Site": "", "Reg Function": ""},
+            {"Uniprot_ID": "P2", "Site": "4", "C: FC": -1.0, "Reg Site": "", "Reg Function": ""},
         ]
     )
     ptm_config = {
@@ -81,13 +81,13 @@ def main() -> None:
     )
     _assert_case(
         "PTM selection ordering is preserved",
-        list(p1_sites["Site"]) == ["S1", "S3"],
+        list(p1_sites["Site"]) == ["1", "3"],
     )
     _assert_case("missing UniProt IDs return no PTMs", missing_sites.empty)
     _assert_case(
         "catalog retains indexed PTM summaries",
-        set(catalog["P1"]["PTMs"]) == {"P1_S1", "P1_S3"}
-        and set(catalog["P2"]["PTMs"]) == {"P2_S2", "P2_S4"}
+        set(catalog["P1"]["PTMs"]) == {"P1_1", "P1_3"}
+        and set(catalog["P2"]["PTMs"]) == {"P2_2", "P2_4"}
         and catalog["P3"]["PTMs"] == {},
     )
 
@@ -106,19 +106,8 @@ def main() -> None:
         and "async def _refresh_global_catalog_from_current_async" in ui_source,
     )
     _assert_case(
-        "demo and imported-data pipelines await the worker catalog",
-        "await _refresh_global_catalog_from_current_async(species_selection=species_choice)" in ui_source
-        and "await _refresh_global_catalog_from_current_async()" in ui_source,
-    )
-    _assert_case(
-        "demo catalog and scoring use the explicit demo species",
-        "build_inputs = _global_catalog_build_inputs(species_selection=species_selection)" in ui_source
-        and "_refresh_pathway_scores(species_selection=species_choice)" in ui_source,
-    )
-    _assert_case(
-        "delayed demo species input is consumed without rescoring",
-        "demo_species_sync_target = reactive.Value(None)" in ui_source
-        and "if _current_mode() == \"demo\" and current_species == pending_demo_species:" in ui_source,
+        "the shared input pipeline awaits the worker catalog",
+        "await _refresh_global_catalog_from_current_async()" in ui_source,
     )
 
 

@@ -1,0 +1,37 @@
+{
+  "case": {
+    "kind": "awasthi",
+    "case_id": "awasthi/no_protein_normalization/lung/EGF_MEKi_vs_EGF",
+    "dataset": "no_protein_normalization",
+    "tissue": "lung",
+    "comparison": "EGF_MEKi_vs_EGF"
+  },
+  "correl": "z.score",
+  "weight": 0.75,
+  "sample_norm": "rank",
+  "draws": 1000,
+  "minimum_unique_genes": 10,
+  "native_bootstrap_minimum_rows": 10,
+  "native": {
+    "seconds": 2.2325225000968203,
+    "rejected_first_attempts": 1420,
+    "exhausted_replicates": 0,
+    "nonfinite_replicates": 0,
+    "draws": 1000,
+    "seed": 3158456304
+  },
+  "gene_size": {
+    "seconds": 0.5309341999236494,
+    "draws": 1000,
+    "seed": 3158456305,
+    "failed": 0
+  },
+  "input_sha256": "63ff6ded7d881c9a1d11036de21f9abb7b1d0b38a7e4b89648bebce7bfc6496d",
+  "source": {
+    "site_effects_sha256": "aa1b87e8046f279f40c9546c8b1bddcad60b9595af0fd38871e0a98281ccab3b",
+    "identifier_audit_sha256": "3de5df5ffc0e2e22df5ec86cf6cd38fad7b69c3791d6cdc921362d13b4cbab38",
+    "expected_pathways_sha256": "3aa4a561983b37ecb361eebf11657333439546a378f0afa0525b28dbf0ca0f2c"
+  },
+  "seconds": 3.1077713000122458,
+  "targets": {}
+}
