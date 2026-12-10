@@ -5,6 +5,7 @@ datas = [('MapKinase_WebApp\\annotation_files', 'MapKinase_WebApp\\annotation_fi
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('shiny')
+datas += [('MapKinase_WebApp\\comparison_dividers.js', 'MapKinase_WebApp')]
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]

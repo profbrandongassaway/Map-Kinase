@@ -4,6 +4,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Dict, Tuple, Any, List, Optional
+from MapKinase_WebApp.mk_ptm_types import normalize_ptm_type
 
 PSP_KINASE_COLUMNS = [
     "PSP: in_vivo_kinases",
@@ -28,11 +29,16 @@ def load_kinase_substrate_map(base_dir: str, compressed_file: str = "Kinase_Subs
     Returns mapping: (SUB_ACC_ID, site_number, sub_organism_lower) -> list of entries.
     """
     base_path = Path(base_dir)
-    candidates = [base_path / "annotation_files" / "phosphositeplus_files"]
+    candidates = [
+        base_path / "annotation_files" / "phosphositeplus_files",
+        base_path / "annotation_files",
+    ]
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         candidates.extend([
             Path(sys._MEIPASS) / "MapKinase_WebApp" / "annotation_files" / "phosphositeplus_files",
+            Path(sys._MEIPASS) / "MapKinase_WebApp" / "annotation_files",
             Path(sys._MEIPASS) / "annotation_files" / "phosphositeplus_files",
+            Path(sys._MEIPASS) / "annotation_files",
         ])
     full_path = None
     for folder in candidates:
@@ -72,12 +78,13 @@ def load_kinase_substrate_map(base_dir: str, compressed_file: str = "Kinase_Subs
     return data
 
 
-def annotate_ptm_dataset_with_kinases(dataset: Dict[str, Any], species: str, ks_map: Dict[Tuple[str, str, str], List[Dict[str, str]]]) -> Dict[str, Any]:
+def annotate_ptm_dataset_with_kinases(dataset: Dict[str, Any], species: str, ks_map: Dict[Tuple[str, str, str], List[Dict[str, str]]], modification_type: str = "phosphorylation") -> Dict[str, Any]:
     """
     Annotate PTM dataset with PSP kinase-substrate associations.
     Adds PSP: in_vivo_kinases, PSP: in_vitro_kinases, PSP: uniprot_in_vivo_kinases, PSP: uniprot_in_vitro_kinases.
     """
     species_key = (species or "").strip().lower()
+    modification_type = normalize_ptm_type(modification_type)
     if species_key not in {"human", "mouse", "rat"}:
         return dataset
     headers: List[str] = list(dataset.get("headers") or [])
@@ -100,7 +107,7 @@ def annotate_ptm_dataset_with_kinases(dataset: Dict[str, Any], species: str, ks_
         vitro_kin = []
         vivo_uni = []
         vitro_uni = []
-        if uniprot and site_num:
+        if uniprot and site_num and modification_type == "phosphorylation":
             matches = ks_map.get((uniprot, site_num, species_key), [])
             for hit in matches:
                 kinase = (hit.get("KINASE") or "").strip()

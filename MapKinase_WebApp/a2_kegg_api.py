@@ -91,15 +91,23 @@ class KeggAPI(BasePathwayAPI):
                 rel_type = ''
                 compound_id = None
                 is_binding = False
+                # The subtype name that set the drawn edge type (e.g. "activation",
+                # "indirect effect"), shown by the pathway edge-type legend sticker.
+                keyword = ''
+                fallback_keyword = ''
                 for subtype in relation.findall('subtype'):
                     value = subtype.get('value')
                     name_raw = subtype.get('name') or ''
                     name = name_raw.lower()
+                    if name and value in ('-->', '--|', '..>', '.>', '...>', '---', '-o', '-/-'):  # same subtype that set 'line'
+                        keyword = name
+                    elif name and name != 'compound' and not fallback_keyword:
+                        fallback_keyword = name
                     if value == '-->':
                         line = 'arrow'
                     elif value == '--|':
                         line = 'inhibition'
-                    elif value == '.>' or value == '...>':
+                    elif value in ('..>', '.>', '...>'):  # '..>' is KEGG's indirect effect
                         line = 'dashed_arrow'
                     elif value == '---':
                         line = 'dashed_arrow'
@@ -125,12 +133,19 @@ class KeggAPI(BasePathwayAPI):
                     # Add more modification types as needed
                 entry1 = relation.get('entry1')
                 entry2 = relation.get('entry2')
+                if is_binding:
+                    keyword = 'binding/association'
+                # Relations through a compound (enzyme to enzyme) are named for the legend key only.
+                keyword = keyword or fallback_keyword or ('compound (Catalysis)' if compound_id else '')
+                # None (not '') when KEGG names nothing, so the legend lists the edge under its type's name.
+                keyword = (keyword[:1].upper() + keyword[1:]) or None
                 if is_binding and entry1 and entry2:
                     arrows.append({
                         'entry1': entry1,
                         'entry2': entry2,
                         'line': 'line',
                         'type': rel_type,
+                        'keyword': keyword,
                         'binding': True
                     })
                     continue
@@ -140,21 +155,24 @@ class KeggAPI(BasePathwayAPI):
                             'entry1': entry1,
                             'entry2': compound_id,
                             'line': line,
-                            'type': rel_type
+                            'type': rel_type,
+                            'keyword': keyword
                         })
                     if compound_id and entry2:
                         arrows.append({
                             'entry1': compound_id,
                             'entry2': entry2,
                             'line': line,
-                            'type': rel_type
+                            'type': rel_type,
+                            'keyword': keyword
                         })
                 else:
                     arrows.append({
                         'entry1': entry1,
                         'entry2': entry2,
                         'line': line,
-                        'type': rel_type
+                        'type': rel_type,
+                        'keyword': keyword
                     })
 
             return entries, groups, arrows

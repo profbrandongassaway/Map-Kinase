@@ -1,6 +1,7 @@
 import csv
 import io
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from MapKinase_WebApp.mk_security_limits import MAX_UPLOAD_SIZE_BYTES, MAX_UPLOAD_SIZE_MB
+from MapKinase_WebApp.mk_selection_rules import parse_site_positions
 
 # Analysis dataset uploads are intentionally narrow to reduce attack surface.
 # Custom pathway JSON imports are handled in a dedicated, separate handler.
@@ -18,6 +20,14 @@ _MAX_VALIDATION_LINES = 120
 _FILENAME_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _SAFE_TEXT_BYTES = set(range(32, 127)) | {9, 10, 13}
 _UPLOAD_VALIDATION_LOGGER = logging.getLogger("mapkinase.upload_validation")
+
+
+def is_finite_measurement_value(value: Any) -> bool:
+    """Return whether an input measurement is numeric and finite."""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 if not _UPLOAD_VALIDATION_LOGGER.handlers:
     _handler = logging.StreamHandler()
@@ -260,6 +270,20 @@ def validate_uploaded_file(file_info: Any, expected_role: Optional[str] = None, 
     )
 
 
+def validate_session_upload(file_info: Any, *, session: Any, expected_role: str, session_id: Optional[str] = None) -> UploadValidationResult:
+    """Check ownership before the upload validator accesses the file."""
+    from MapKinase_WebApp.mk_session_workspace import resolve_session_upload_path
+
+    filename, datapath = _extract_upload_fields(file_info)
+    owned_path = resolve_session_upload_path(session, datapath)
+    if owned_path is None:
+        _log_upload_rejection("", "file outside the session upload directory", expected_role, session_id=session_id)
+        return UploadValidationResult(False, "Invalid upload: the file is not available in this session.", "", "", "")
+    return validate_uploaded_file(
+        {"name": filename, "datapath": str(owned_path)}, expected_role=expected_role, session_id=session_id
+    )
+
+
 def _clean_header(header: str, idx: int) -> str:
     h = header or ""
     if idx == 0:
@@ -297,17 +321,18 @@ def _detect_delimiter(file_path: str) -> str:
     return "\t"
 
 
-def validate_protein_file(file_path: str) -> ProteinValidationResult:
+def validate_protein_file(file_path: str, *, comparison_start_index: Optional[int] = None) -> ProteinValidationResult:
     """
     Validate a protein data file according to the expected schema.
     Rules:
       - Col0: protein identifier, normally UniProt ID (required values)
       - Col1: gene symbol/label (blank values are auto-filled from Col0)
-      - Col2+: Comparison columns must start with "C:" (at least one required)
+      - Col2+: Comparison columns must start with "C:" (at least one required),
+        unless comparison_start_index explicitly assigns positional comparison columns
       - Optional outline comparison columns start with "O:" and must match a "C:" header
       - Optional tooltip columns start with "T:"
-      - Comparison cells must be numeric (float/int) and non-empty
-      - Outline comparison cells must be numeric (float/int) or "NA"
+      - Comparison cells must be finite numbers, "NA", or "NaN" and non-empty
+      - Outline comparison cells must be finite numbers, "NA", or "NaN"
       - Identifier/Comparison cells required on every row
       - Only .txt (tab-delimited) or .csv files are allowed
     Returns a ProteinValidationResult with validity, errors, and summary counts.
@@ -324,6 +349,7 @@ def validate_protein_file(file_path: str) -> ProteinValidationResult:
     outline_col_indexes: List[int] = []
     tooltip_col_indexes: List[int] = []
     row_count = 0
+    accession_rows: Dict[str, List[int]] = {}
 
     try:
         with open(file_path, newline="", encoding="utf-8") as fh:
@@ -336,12 +362,23 @@ def validate_protein_file(file_path: str) -> ProteinValidationResult:
             if len(headers) < 3:
                 errors.append("Header must contain at least 3 columns (protein ID, gene symbol/label, and one Comparison column).")
                 return ProteinValidationResult(False, errors, {"rows": row_count, "comparisons": 0, "tooltips": 0}, [])
+            if comparison_start_index is not None and (
+                type(comparison_start_index) is not int
+                or comparison_start_index < 2
+                or comparison_start_index >= len(headers)
+            ):
+                errors.append("Explicit comparison start index must select at least one column after the protein ID and gene columns.")
+                return ProteinValidationResult(False, errors, {"rows": row_count, "comparisons": 0, "tooltips": 0}, [])
 
             for idx, header in enumerate(headers):
                 header_clean = _clean_header(header, idx)
                 if idx == 0 or idx == 1:
                     continue
-                if header_clean.lower().startswith("c:"):
+                if comparison_start_index is not None and idx >= comparison_start_index:
+                    comparison_col_indexes.append(idx)
+                elif comparison_start_index is not None:
+                    errors.append(f"Column {idx + 1} is not assigned by the explicit comparison-column layout.")
+                elif header_clean.lower().startswith("c:"):
                     comparison_col_indexes.append(idx)
                 elif header_clean.lower().startswith("o:"):
                     outline_col_indexes.append(idx)
@@ -374,6 +411,8 @@ def validate_protein_file(file_path: str) -> ProteinValidationResult:
                 gene_symbol = (row[1] or "").strip()
                 if not uniprot:
                     errors.append(f"Row {row_idx}, Column 1 (protein ID) is empty.")
+                else:
+                    accession_rows.setdefault(uniprot, []).append(row_idx)
                 if not gene_symbol and uniprot:
                     # Allow blank gene symbols by falling back to UniProt ID.
                     row[1] = uniprot
@@ -382,23 +421,36 @@ def validate_protein_file(file_path: str) -> ProteinValidationResult:
                     if not cell:
                         errors.append(f"Row {row_idx}, Column {c_idx + 1} (Comparison) is empty.")
                         continue
-                    try:
-                        float(cell)
-                    except ValueError:
-                        errors.append(f"Row {row_idx}, Column {c_idx + 1} (Comparison) must be numeric. Found '{cell}'.")
-                for o_idx in outline_col_indexes:
-                    cell = (row[o_idx] or "").strip()
-                    if not cell or cell.strip().lower() == "na":
+                    if cell.lower() in {"na", "nan"}:
                         continue
                     try:
-                        float(cell)
+                        if not is_finite_measurement_value(cell):
+                            raise ValueError
                     except ValueError:
-                        errors.append(f"Row {row_idx}, Column {o_idx + 1} (Outline) must be numeric or NA. Found '{cell}'.")
+                        errors.append(f"Row {row_idx}, Column {c_idx + 1} (Comparison) must be a finite number, NA, or NaN. Found '{cell}'.")
+                for o_idx in outline_col_indexes:
+                    cell = (row[o_idx] or "").strip()
+                    if not cell or cell.lower() in {"na", "nan"}:
+                        continue
+                    try:
+                        if not is_finite_measurement_value(cell):
+                            raise ValueError
+                    except ValueError:
+                        errors.append(f"Row {row_idx}, Column {o_idx + 1} (Outline) must be a finite number, NA, or NaN. Found '{cell}'.")
                 # Tooltip columns: values optional, no validation needed
 
                 if len(errors) >= 200:
                     errors.append("Stopped after 200 errors; fix these issues and retry.")
                     break
+
+            duplicate_rows = [
+                (accession, rows) for accession, rows in accession_rows.items() if len(rows) > 1
+            ]
+            for accession, rows in duplicate_rows:
+                errors.append(
+                    f"Duplicate UniProt ID '{accession}' occurs on rows {', '.join(map(str, rows))}. "
+                    "Protein datasets must contain one row per UniProt ID; remove or resolve duplicate rows before running."
+                )
 
     except UnicodeDecodeError:
         errors.append("File could not be decoded as UTF-8. Please provide UTF-8 encoded text.")
@@ -415,21 +467,23 @@ def validate_protein_file(file_path: str) -> ProteinValidationResult:
     return ProteinValidationResult(valid, errors, summary, comparison_headers)
 
 
-def validate_ptm_file(file_path: str, required_comparisons: List[str]) -> PTMValidationResult:
+def validate_ptm_file(file_path: str, required_comparisons: List[str], *, comparison_start_index: Optional[int] = None) -> PTMValidationResult:
     """
     Validate a PTM data file.
     Rules:
       - Col0: protein identifier, normally UniProt ID (required values)
-      - Col1: site position (required, positive int)
-      - Col2+: Comparison columns must start with "C:" (at least one required)
+      - Col1: one or more positive site positions (required; semicolon-delimited for explicit multi-site peptides)
+      - Col2+: Comparison columns must start with "C:" (at least one required),
+        unless comparison_start_index explicitly assigns positional comparison columns
       - Optional outline comparison columns start with "O:" and must match a "C:" header
       - Optional tooltip columns start with "T:"
-      - Comparison cells must be numeric (float/int) and non-empty
-      - Outline comparison cells must be numeric (float/int) or "NA"
-      - Site position must be an integer > 0
+      - Comparison cells must be finite numbers, "NA", or "NaN" and non-empty
+      - Outline comparison cells must be finite numbers, "NA", or "NaN"
+      - Each semicolon-delimited site position must contain one positive integer,
+        optionally surrounded by amino-acid or modification letters
       - Identifier/Site/Comparison cells required on every row
       - File must be .txt (tab) or .csv
-      - All required_comparisons (from protein file) must exist in PTM headers (case-sensitive exact match)
+      - All required_comparisons from the alignment must exist in PTM headers (case-sensitive exact match)
     """
     if not os.path.isfile(file_path):
         return PTMValidationResult(False, [f"File not found: {file_path}"], {}, [])
@@ -455,12 +509,23 @@ def validate_ptm_file(file_path: str, required_comparisons: List[str]) -> PTMVal
             if len(headers) < 3:
                 errors.append("Header must contain at least 3 columns (protein ID, site position, and one Comparison column).")
                 return PTMValidationResult(False, errors, {"rows": row_count, "comparisons": 0, "tooltips": 0}, [])
+            if comparison_start_index is not None and (
+                type(comparison_start_index) is not int
+                or comparison_start_index < 2
+                or comparison_start_index >= len(headers)
+            ):
+                errors.append("Explicit comparison start index must select at least one column after the protein ID and site columns.")
+                return PTMValidationResult(False, errors, {"rows": row_count, "comparisons": 0, "tooltips": 0}, [])
 
             for idx, header in enumerate(headers):
                 header_clean = _clean_header(header, idx)
                 if idx == 0 or idx == 1:
                     continue
-                if header_clean.lower().startswith("c:"):
+                if comparison_start_index is not None and idx >= comparison_start_index:
+                    comparison_col_indexes.append(idx)
+                elif comparison_start_index is not None:
+                    errors.append(f"Column {idx + 1} is not assigned by the explicit comparison-column layout.")
+                elif header_clean.lower().startswith("c:"):
                     comparison_col_indexes.append(idx)
                 elif header_clean.lower().startswith("o:"):
                     outline_col_indexes.append(idx)
@@ -477,7 +542,7 @@ def validate_ptm_file(file_path: str, required_comparisons: List[str]) -> PTMVal
 
             missing = [c for c in required_comparisons if c not in [_clean_header(headers[idx], idx) for idx in comparison_col_indexes]]
             if missing:
-                errors.append(f"Missing Comparison columns present in protein file: {', '.join(missing)}.")
+                errors.append(f"Missing comparison columns from the alignment: {', '.join(missing)}.")
             comparison_headers = [_clean_header(headers[idx], idx) for idx in comparison_col_indexes]
             comparison_suffixes = {_normalize_fc_suffix(h) for h in comparison_headers if _normalize_fc_suffix(h)}
             for idx in outline_col_indexes:
@@ -499,29 +564,32 @@ def validate_ptm_file(file_path: str, required_comparisons: List[str]) -> PTMVal
                 if not site:
                     errors.append(f"Row {row_idx}, Column 2 (Site Position) is empty.")
                 else:
-                    try:
-                        site_val = int(site)
-                        if site_val <= 0:
-                            errors.append(f"Row {row_idx}, Column 2 (Site Position) must be a positive integer. Found '{site}'.")
-                    except ValueError:
-                        errors.append(f"Row {row_idx}, Column 2 (Site Position) must be an integer. Found '{site}'.")
+                    site_positions = parse_site_positions(site)
+                    if not site_positions:
+                        errors.append(
+                            f"Row {row_idx}, Column 2 (Site Position) must contain one or more positive integer positions, optionally with letters around each number, separated by semicolons. Found '{site}'."
+                        )
                 for c_idx in comparison_col_indexes:
                     cell = (row[c_idx] or "").strip()
                     if not cell:
                         errors.append(f"Row {row_idx}, Column {c_idx + 1} (Comparison) is empty.")
                         continue
-                    try:
-                        float(cell)
-                    except ValueError:
-                        errors.append(f"Row {row_idx}, Column {c_idx + 1} (Comparison) must be numeric. Found '{cell}'.")
-                for o_idx in outline_col_indexes:
-                    cell = (row[o_idx] or "").strip()
-                    if not cell or cell.strip().lower() == "na":
+                    if cell.lower() in {"na", "nan"}:
                         continue
                     try:
-                        float(cell)
+                        if not is_finite_measurement_value(cell):
+                            raise ValueError
                     except ValueError:
-                        errors.append(f"Row {row_idx}, Column {o_idx + 1} (Outline) must be numeric or NA. Found '{cell}'.")
+                        errors.append(f"Row {row_idx}, Column {c_idx + 1} (Comparison) must be a finite number, NA, or NaN. Found '{cell}'.")
+                for o_idx in outline_col_indexes:
+                    cell = (row[o_idx] or "").strip()
+                    if not cell or cell.lower() in {"na", "nan"}:
+                        continue
+                    try:
+                        if not is_finite_measurement_value(cell):
+                            raise ValueError
+                    except ValueError:
+                        errors.append(f"Row {row_idx}, Column {o_idx + 1} (Outline) must be a finite number, NA, or NaN. Found '{cell}'.")
                 if len(errors) >= 200:
                     errors.append("Stopped after 200 errors; fix these issues and retry.")
                     break

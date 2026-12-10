@@ -115,6 +115,42 @@ def safe_session_path(session: Any, filename_or_subpath: str) -> Path:
     return candidate
 
 
+def resolve_session_upload_path(session: Any, path: str) -> Optional[Path]:
+    """Accept only regular files in this Shiny session's own upload directory."""
+    root_scope = getattr(session, "root_scope", None)
+    if not callable(root_scope) or not path:
+        return None
+    # Shiny creates one FileUploadManager per root session. Its directory comes
+    # from the server, whereas the file input's path can arrive in a client event.
+    manager = getattr(root_scope(), "_file_upload_manager", None)
+    upload_directory = getattr(manager, "_basedir", None)
+    if not upload_directory:
+        return None
+    try:
+        root = Path(upload_directory)
+        candidate = Path(path)
+        if not candidate.is_absolute() or ".." in candidate.parts:
+            return None
+        resolved_root = root.resolve(strict=True)
+        parent = root if root in candidate.parents else resolved_root
+        if parent not in candidate.parents:
+            return None
+        resolved_path = candidate.resolve(strict=True)
+        # Reject links under the upload directory, including links into a
+        # different session on the same server.
+        relative = candidate.relative_to(parent)
+        if resolved_path != resolved_root / relative or not resolved_path.is_file():
+            return None
+        return resolved_path
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def delete_session_upload(session: Any, path: str, *, reason: str = "") -> bool:
+    owned_path = resolve_session_upload_path(session, path)
+    return owned_path is not None and safely_delete_temp_file(owned_path, reason=reason)
+
+
 def cleanup_session_workspace(session: Any) -> bool:
     workspace = _get_existing_session_workspace(session)
     if workspace is None:

@@ -1,0 +1,25 @@
+{
+  "dataset": "Fig2_Gassaway_mouse",
+  "pathway": "cst_mapk_erk_in_growth_and_differentation",
+  "reference_policy": {
+    "protein_identity": "UniProtKB reviewed mouse entry",
+    "pathway_membership": "KEGG mouse entry/pathway",
+    "ptm_annotation": "UniProtKB or PhosphoSitePlus; absence of a retrieved record is unavailable, not negative"
+  },
+  "proteins": [
+    {"display_label": "Srf", "accession": "Q9JM73", "gene": "Srf", "species": "Mus musculus", "uniprot_url": "https://www.uniprot.org/uniprotkb/Q9JM73/entry", "status": "verified_identity"},
+    {"display_label": "Ets1", "accession": "P27577", "gene": "Ets1", "species": "Mus musculus", "kegg_gene": "mmu:23871", "uniprot_url": "https://www.uniprot.org/uniprotkb/P27577/entry", "status": "verified_identity_and_kegg_cross_reference"},
+    {"display_label": "Creb1", "accession": "Q01147-1", "gene": "Creb1", "species": "Mus musculus", "uniprot_url": "https://www.uniprot.org/uniprotkb/Q01147-2", "status": "verified_identity"},
+    {"display_label": "Fos", "accession": "P01101", "gene": "Fos", "species": "Mus musculus", "uniprot_url": "https://www.uniprot.org/uniprotkb/P01101/entry", "status": "source_page_required"}
+  ],
+  "sites": [
+    {"accession": "Q9JM73", "position": 220, "input_site_label": "220", "status": "position_present_annotation_unavailable", "source_url": "https://www.uniprot.org/uniprotkb/Q9JM73/entry"},
+    {"accession": "P27577", "position": 282, "input_site_label": "282", "status": "position_present_annotation_context_only", "source_url": "https://www.uniprot.org/uniprotkb/P27577/entry", "source_note": "UniProt displays a 282-285 mutagenesis feature discussing phosphorylation/autoinhibition; this is not evidence that the measured site is a phosphorylated residue."}
+  ],
+  "expected_rules": [
+    "The displayed accession must equal the independent accession for a selected ledger protein.",
+    "The displayed label must agree with the independent gene label for that accession.",
+    "The input site position must be preserved as a numeric site label.",
+    "A missing independent PTM record remains unavailable and cannot be treated as a negative annotation."
+  ]
+}

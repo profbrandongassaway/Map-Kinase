@@ -1,0 +1,37 @@
+{
+  "case": {
+    "kind": "awasthi",
+    "case_id": "awasthi/protein_normalized/kidney/EGF_vs_vehicle",
+    "dataset": "protein_normalized",
+    "tissue": "kidney",
+    "comparison": "EGF_vs_vehicle"
+  },
+  "correl": "z.score",
+  "weight": 0.75,
+  "sample_norm": "rank",
+  "draws": 1000,
+  "minimum_unique_genes": 10,
+  "native_bootstrap_minimum_rows": 10,
+  "native": {
+    "seconds": 1.4777882000198588,
+    "rejected_first_attempts": 745,
+    "exhausted_replicates": 0,
+    "nonfinite_replicates": 0,
+    "draws": 1000,
+    "seed": 1833008617
+  },
+  "gene_size": {
+    "seconds": 0.5408643999835476,
+    "draws": 1000,
+    "seed": 1833008618,
+    "failed": 0
+  },
+  "input_sha256": "ff466d0608ad19c26a8fac18c398ec44963f73b2405acfc810bf428666cf6b32",
+  "source": {
+    "site_effects_sha256": "783a63c4ffd66112cf2d5db5870c7008bfd47425add77b4ab5a6dc42fa4d86a8",
+    "identifier_audit_sha256": "c3fe08f2843e2b1f26332dca75a21d864f47e6e3885ac444e793de89dcff93d0",
+    "expected_pathways_sha256": "3aa4a561983b37ecb361eebf11657333439546a378f0afa0525b28dbf0ca0f2c"
+  },
+  "seconds": 2.4385073999874294,
+  "targets": {}
+}

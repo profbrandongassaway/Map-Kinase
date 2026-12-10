@@ -1,0 +1,15 @@
+{
+  "inputs":{"protein":"fixtures/protein.csv","ptm":"fixtures/ptm.csv"},
+  "species":"human",
+  "pathway":{"backend":"kegg","identifier":"hsa00000","file":"fixtures/web/synthetic.kgml"},
+  "kegg_mapping":"fixtures/web/kegg_mapping.json",
+  "metabolite_reference":"fixtures/web/no_metabolites.csv",
+  "comparisons":["C:A","C:B"],
+  "display":{
+    "temporal_mode":true,
+    "gradient_stops":[{"value":-10,"color":[0,0,200]},{"value":0,"color":[200,200,200]},{"value":10,"color":[200,0,0]}],
+    "ptm":{"ptm_max_display":4,"ptm_circle_radius":10,"ptm_label_size":10}
+  },
+  "browser":{"enabled":true,"channel":"chrome"},
+  "output_directory":"../validation_artifacts/example-kegg"
+}

@@ -1,0 +1,106 @@
+{
+  "note": "Hand-authored semantic ledger. Synthetic accession strings make no biological claim. No production selection or map was used to derive expectations.",
+  "alignment": {
+    "C:A": {
+      "protein_fill": 1,
+      "protein_outline": 0.25,
+      "ptm_fill": -4,
+      "ptm_outline": -0.5
+    },
+    "C:B": {
+      "protein_fill": -2,
+      "protein_outline": -0.75,
+      "ptm_fill": 3,
+      "ptm_outline": 0.5
+    }
+  },
+  "metabolite_manual_add": {
+    "hmdb_id": "HMDB9999999",
+    "display_label": "HMDB9999999",
+    "comparisons": [
+      {"name": "C:A", "value": -3, "fill": "rgb(140, 140, 200)"},
+      {"name": "C:B", "value": 7, "fill": "rgb(200, 60, 60)"}
+    ]
+  },
+  "identity": {
+    "Alpha": {
+      "accession": "P00001",
+      "C:A": {
+        "fill": 1,
+        "outline": 0.1
+      },
+      "C:B": {
+        "fill": 4,
+        "outline": 0.4
+      }
+    },
+    "Beta": {
+      "accession": "P00002",
+      "C:A": {
+        "fill": 3,
+        "outline": 0.3
+      },
+      "C:B": {
+        "fill": 2,
+        "outline": 0.2
+      }
+    }
+  },
+  "coherent_identity": {
+    "Alpha": {
+      "accession": "P00001",
+      "C:A": {
+        "fill": 4,
+        "outline": 0.4
+      },
+      "C:B": {
+        "fill": 5,
+        "outline": 0.5
+      }
+    },
+    "Beta": {
+      "accession": "P00002",
+      "C:A": {
+        "fill": 2,
+        "outline": 0.2
+      },
+      "C:B": {
+        "fill": 1,
+        "outline": 0.1
+      }
+    }
+  },
+  "sites": {
+    "all": [
+      "10",
+      "20",
+      "30",
+      "40",
+      "50"
+    ],
+    "first_comparison_regulatory_priority": [
+      "30",
+      "20",
+      "50",
+      "10",
+      "40"
+    ],
+    "max_across_comparisons_regulatory_priority": [
+      "50",
+      "20",
+      "30",
+      "40",
+      "10"
+    ],
+    "approved_priority": [
+      "50",
+      "20",
+      "30",
+      "40",
+      "10"
+    ]
+  },
+  "status_of_priority_policy": "Approved: regulatory first; maximum absolute change across configured displayed comparisons; numeric site position then available type/dataset identity for ties. No display counter.",
+  "representative_policy": "Maximum absolute finite protein change across configured displayed comparisons; ascending source accession for ties; no PTM substitution."
+}
+

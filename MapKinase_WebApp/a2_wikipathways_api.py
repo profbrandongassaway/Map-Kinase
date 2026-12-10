@@ -16,6 +16,20 @@ def _normalize_species_folder(species: str) -> str:
     return cleaned.strip("_") or "unknown"
 
 
+def _wiki_edge_keyword(arrow_head: str) -> str:
+    """Readable name of a GPML ArrowHead for the pathway edge-type legend sticker."""
+    head = str(arrow_head or "").strip()
+    lowered = head.lower()
+    if lowered in {"", "arrow", "line"}:
+        return "Interaction"  # plain GPML arrows and interactions without an arrowhead
+    if lowered in {"tbar", "mim-inhibition"}:
+        return "Inhibition"
+    if lowered == "mim-transcription-translation":
+        return "Transcription/translation"
+    name = re.sub(r"^mim-", "", head, flags=re.IGNORECASE).replace("-", " ").replace("_", " ").strip()
+    return name[:1].upper() + name[1:].lower() if name else "Interaction"
+
+
 def _extract_species_from_gpml(gpml_content: str) -> str:
     try:
         root = ET.fromstring(gpml_content)
@@ -277,6 +291,10 @@ class WikiPathwaysAPI(BasePathwayAPI):
             print(f"Error downloading image for {pathway_id}: {e}")
             return None
 
+    def find_cached_pathway_svg(self, pathway_id):
+        """Return a local vector background when the synced asset includes one."""
+        return _find_cached_wikipathways_file(pathway_id, ".svg")
+
     def parse_pathway(self, file_path):
         try:
             tree = ET.parse(file_path)
@@ -297,6 +315,14 @@ class WikiPathwaysAPI(BasePathwayAPI):
                 if not v.startswith("#") and len(v) in {6, 8}:
                     v = f"#{v}"
                 return v
+
+            def set_uniprot_identifier(entry, accession):
+                entry.setdefault("xref", {})["UniProt"] = accession
+                entry["uniprot_id"] = accession
+                entry.setdefault("label", entry.get("name", ""))
+                entry.setdefault("backup_label", entry.get("name", ""))
+                entry["name"] = accession
+                entry["first_name"] = entry.get("backup_label") or entry.get("label") or entry.get("first_name") or accession
 
             # Parse DataNode elements
             datanodes = root.findall(f".//gpml:DataNode", namespaces=ns)
@@ -352,6 +378,11 @@ class WikiPathwaysAPI(BasePathwayAPI):
                 }
                 # Apply manual offset for metabolites to better align downstream
                 if entry_type == 'compound':
+                    entry['compound_graphics'] = {
+                        'shape': graphics_type.lower(), 'label': text_label,
+                        'label_size': graphics.get('FontSize'), 'label_font': graphics.get('FontName'),
+                        'center_x': float(center_x), 'center_y': float(center_y),
+                    }
                     entry["x"] -= 15
                     entry["y"] -= 10
 
@@ -368,6 +399,8 @@ class WikiPathwaysAPI(BasePathwayAPI):
                         "Database": db,
                         "ID": xid
                     }
+                    if "uniprot" in db.lower() and xid.strip():
+                        set_uniprot_identifier(entry, xid.strip())
 
                 entries.append(entry)
                 print(f"Parsed DataNode {graph_id}: {entry}")
@@ -468,8 +501,15 @@ class WikiPathwaysAPI(BasePathwayAPI):
                                 x1 = y1 = x2 = y2 = None
                             arrow_head = p_end.get("ArrowHead", "") or p_start.get("ArrowHead", "")
                             line_style = force_line or "arrow"
-                            if not force_line and arrow_head.lower() == "tbar":
+                            if not force_line and arrow_head.lower() in {"tbar", "mim-inhibition"}:
                                 line_style = "inhibition"
+                            elif not force_line and arrow_head.lower() == "mim-catalysis":
+                                # MIM catalysis: a line ending in an open circle.
+                                line_style = "circle"
+                            elif not force_line and arrow_head.lower() == "mim-binding":
+                                line_style = "binding"  # notched arrowhead
+                            elif not force_line and arrow_head.lower() == "mim-cleavage":
+                                line_style = "cleavage"  # tick-and-slash cut mark
                             arrow = {
                                 "entry1": p_start.get("GraphRef"),
                                 "entry2": p_end.get("GraphRef"),
@@ -481,12 +521,17 @@ class WikiPathwaysAPI(BasePathwayAPI):
                                 "y2": y2,
                                 "connector_type": connector_type,
                                 "control_points": [],
+                                # GPML arrowhead name for the edge-type legend sticker; the plain
+                                # line half of an elbow connector is not an interaction of its own.
+                                "keyword": "" if force_line else _wiki_edge_keyword(arrow_head),
                             }
                             if line_style_attr == "broken":
                                 if arrow["line"] == "arrow":
                                     arrow["line"] = "dashed_arrow"
                                 elif arrow["line"] == "inhibition":
                                     arrow["line"] = "dashed_inhibition"
+                                elif arrow["line"] in {"circle", "binding", "cleavage"}:
+                                    arrow["line"] = "dashed_" + arrow["line"]
                                 else:
                                     arrow["line"] = "dashed_line"
                             return arrow
@@ -494,7 +539,7 @@ class WikiPathwaysAPI(BasePathwayAPI):
                         if connector_type == "elbow":
                             if len(points) >= 3:
                                 # Use provided three points: first->middle, middle->end
-                                arrow_on_start = (points[0].get("ArrowHead", "") or "").lower() in {"tbar", "arrow"}
+                                arrow_on_start = (points[0].get("ArrowHead", "") or "").lower() in {"tbar", "mim-inhibition", "arrow", "mim-catalysis", "mim-binding", "mim-cleavage"}
                                 if arrow_on_start:
                                     arrow_seg = _build_arrow(points[0], points[1])
                                     line_seg = _build_arrow(points[1], points[2], force_line="line")
@@ -718,14 +763,7 @@ class WikiPathwaysAPI(BasePathwayAPI):
                         uni = _lookup_uniprot_from_table(mapping, db, xid)
                         if not uni:
                             continue
-                        entry.setdefault("xref", {})["UniProt"] = uni
-                        entry["uniprot_id"] = uni
-                        # Normalize the primary identifier to UniProt to align with KEGG-style processing
-                        entry.setdefault("label", entry.get("name", ""))
-                        entry.setdefault("backup_label", entry.get("name", ""))
-                        entry["name"] = uni
-                        # Keep display-friendly first_name for fallback labels
-                        entry["first_name"] = entry.get("backup_label") or entry.get("label") or entry.get("first_name") or uni
+                        set_uniprot_identifier(entry, uni)
                 except Exception as map_exc:
                     print(f"Warning: failed to map IDs via mapping table: {map_exc}")
             elif entrez_ids or ensembl_ids:
@@ -755,14 +793,7 @@ class WikiPathwaysAPI(BasePathwayAPI):
                             xid = str(xref.get("ID", "")).strip()
                             if xid and xid in id_to_uniprot and ((db == id_db_map.get(xid)) or (db in {"entrez gene", "ensembl"})):
                                 uni = id_to_uniprot[xid]
-                                entry.setdefault("xref", {})["UniProt"] = uni
-                                entry["uniprot_id"] = uni
-                                # Normalize the primary identifier to UniProt to align with KEGG-style processing
-                                entry.setdefault("label", entry.get("name", ""))
-                                entry.setdefault("backup_label", entry.get("name", ""))
-                                entry["name"] = uni
-                                # Keep display-friendly first_name for fallback labels
-                                entry["first_name"] = entry.get("backup_label") or entry.get("label") or entry.get("first_name") or uni
+                                set_uniprot_identifier(entry, uni)
                 except Exception as map_exc:
                     print(f"Warning: failed to map IDs to UniProt: {map_exc}")
 

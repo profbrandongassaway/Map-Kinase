@@ -1,0 +1,43 @@
+{
+  "status": "passed",
+  "python": "3.14.3 (tags/v3.14.3:323c59a, Feb  3 2026, 16:04:56) [MSC v.1944 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "packages": {
+    "numpy": "2.4.0",
+    "pandas": "2.3.3",
+    "scipy": "1.16.3"
+  },
+  "production_sources": {
+    "MapKinase_WebApp\\enrichment\\kernel.py": "2fc3b92d9bdc0ae38eb1b8ffcbce50a91091a53b0327708d086f17ea48a02fb2",
+    "MapKinase_WebApp\\enrichment\\LICENSE.ssGSEA3": "14344c8a18b937817f8e1584ba99283e51c7424fdf6eb0fc7e6cc775ed2b9269",
+    "MapKinase_WebApp\\enrichment\\mapping.py": "98c49ec96b4981522c22565078575709789e2b5f83917a4595d4fd4690216189",
+    "MapKinase_WebApp\\enrichment\\pathways.py": "2fed89d964b6fc7ca9e8fbafa690d1586264a387f158aa9c0134febcd4f44bb4",
+    "MapKinase_WebApp\\enrichment\\README.md": "b654902c6602af39af52ae901dbcaee30bd4af47e522c2161f0589320a269d90",
+    "MapKinase_WebApp\\enrichment\\service.py": "f7ff06594b10bf85b0b7472d8c6396626474a38df06902af6f7c0eb3ca6d9996",
+    "MapKinase_WebApp\\enrichment\\_human_mapping.py": "9d232061de6a80565d529f562cdc1f796c747440cbe636d1d979f9c608cfce3f",
+    "MapKinase_WebApp\\enrichment\\__init__.py": "737fe99d6fc68ea2125506fde12cdc44b10d980a3947a9a8395f2abc066345b5"
+  },
+  "requirements_sha256": "6cbd778bdfaefa222c3984b1828a31d2386b213f7a8b7104a9dd65baac4fd223",
+  "validation_sources": {
+    "validation\\check_pathway_enrichment.py": "8114cf853cd311c69e86c132abc702c9c2d0989af9a86a53bec746b4e9743a95",
+    "validation\\benchmark_pathway_enrichment.py": "02c231a7a0439c43bb47d547fc35f7f5663da71817818aba4a5dc41e60d45402"
+  },
+  "awasthi_comparisons": 16,
+  "maximum_ES_error": 4.547473508864641e-13,
+  "maximum_NES_error": 8.881784197001252e-16,
+  "ranks_and_eligibility": "exact",
+  "tests": {
+    "new_backend": 16,
+    "existing_inventory_and_backend": 30,
+    "existing_browser": 5,
+    "total": 51
+  },
+  "import_isolation": "No experiments, shiny, viewer or environment mutation on production import",
+  "real_protein_limitation": "Protein export scale/provenance unverified; deterministic signed protein fixtures used instead.",
+  "timing_scope": "API with prebuilt synthetic membership/resources, two comparisons; tracemalloc enabled. Independent process peak working set includes interpreter and fixture construction. Excludes local annotation-loading time.",
+  "logs": {
+    "final_backend_tests.log": "278ea6b081b539eaf84e9b83fa4d974bb7e2c4c86d691078076ab44f04a700b0",
+    "backend_regression_tests.log": "77b5bc16ced2c44fd9eabe87f5a8a9e5eed082f5ba8d388c0c6934637a90eaae",
+    "browser_regression_tests.log": "6b29f93d1a170edc8a17725de3e99c9bd747231123e6f03801ac857fc8648ab3"
+  }
+}

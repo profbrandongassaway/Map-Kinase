@@ -1,0 +1,153 @@
+{
+  "format": "map-kinase-input-settings",
+  "version": 4,
+  "datasets": {
+    "protein": {
+      "columns": {
+        "uniprot": {
+          "header": "T: UniprotID",
+          "occurrence": 0
+        },
+        "gene": {
+          "header": "T: Gene Symbol",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "kidney_egf_x-y_kidney_veh",
+            "occurrence": 0
+          },
+          {
+            "header": "kidney_meki_x-y_kidney_veh",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [],
+        "significance": [
+          {
+            "header": "C: kid_egf-veh_sig",
+            "occurrence": 0
+          },
+          {
+            "header": "C: kid_meki-veh_sig",
+            "occurrence": 0
+          }
+        ],
+        "tooltip": []
+      }
+    },
+    "ptm": {
+      "columns": {
+        "uniprot": {
+          "header": "T: UniprotID",
+          "occurrence": 0
+        },
+        "site": {
+          "header": "T: Site Position",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "kidney_egf_x-y_kidney_veh",
+            "occurrence": 0
+          },
+          {
+            "header": "kidney_meki_x-y_kidney_veh",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [],
+        "significance": [
+          {
+            "header": "C: kid_egf-veh_sig",
+            "occurrence": 0
+          },
+          {
+            "header": "C: kid_meki-veh_sig",
+            "occurrence": 0
+          }
+        ],
+        "tooltip": []
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "label": "kidney_egf_x-y_kidney_veh",
+      "protein": {
+        "header": "kidney_egf_x-y_kidney_veh",
+        "occurrence": 0
+      },
+      "protein_outline": null,
+      "protein_significance": {
+        "header": "C: kid_egf-veh_sig",
+        "occurrence": 0
+      },
+      "ptm_fill": {
+        "header": "kidney_egf_x-y_kidney_veh",
+        "occurrence": 0
+      },
+      "ptm_outline": null,
+      "ptm_significance": {
+        "header": "C: kid_egf-veh_sig",
+        "occurrence": 0
+      },
+      "ptm2_fill": null,
+      "ptm2_outline": null,
+      "ptm2_significance": null,
+      "ptm3_fill": null,
+      "ptm3_outline": null,
+      "ptm3_significance": null,
+      "metabolite_fill": null,
+      "metabolite_outline": null,
+      "metabolite_significance": null
+    },
+    {
+      "label": "kidney_meki_x-y_kidney_veh",
+      "protein": {
+        "header": "kidney_meki_x-y_kidney_veh",
+        "occurrence": 0
+      },
+      "protein_outline": null,
+      "protein_significance": {
+        "header": "C: kid_meki-veh_sig",
+        "occurrence": 0
+      },
+      "ptm_fill": {
+        "header": "kidney_meki_x-y_kidney_veh",
+        "occurrence": 0
+      },
+      "ptm_outline": null,
+      "ptm_significance": {
+        "header": "C: kid_meki-veh_sig",
+        "occurrence": 0
+      },
+      "ptm2_fill": null,
+      "ptm2_outline": null,
+      "ptm2_significance": null,
+      "ptm3_fill": null,
+      "ptm3_outline": null,
+      "ptm3_significance": null,
+      "metabolite_fill": null,
+      "metabolite_outline": null,
+      "metabolite_significance": null
+    }
+  ],
+  "layout_options": {
+    "layout": "outline_significance",
+    "significance_source": "plus",
+    "threshold": 0.05,
+    "multi_comparison": false
+  },
+  "species": "mouse",
+  "ptm_type": "phosphorylation",
+  "ptm_settings": {
+    "ptm": {
+      "name": "PTM 1",
+      "type": "phosphorylation",
+      "shape": "circle"
+    }
+  }
+}

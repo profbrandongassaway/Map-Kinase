@@ -1,0 +1,37 @@
+{
+  "case": {
+    "kind": "awasthi",
+    "case_id": "awasthi/no_protein_normalization/liver/EGF_MEKi_vs_EGF",
+    "dataset": "no_protein_normalization",
+    "tissue": "liver",
+    "comparison": "EGF_MEKi_vs_EGF"
+  },
+  "correl": "z.score",
+  "weight": 0.75,
+  "sample_norm": "rank",
+  "draws": 1000,
+  "minimum_unique_genes": 10,
+  "native_bootstrap_minimum_rows": 10,
+  "native": {
+    "seconds": 2.019391499925405,
+    "rejected_first_attempts": 878,
+    "exhausted_replicates": 0,
+    "nonfinite_replicates": 0,
+    "draws": 1000,
+    "seed": 730656086
+  },
+  "gene_size": {
+    "seconds": 0.6653263999614865,
+    "draws": 1000,
+    "seed": 730656087,
+    "failed": 0
+  },
+  "input_sha256": "d7b473aef0cfbad82440b4d5831da3c3fd5549fa9a3f7475d4d0f5655a69d1fe",
+  "source": {
+    "site_effects_sha256": "c04e06a23d7d1d4c09fbc66236c371834a21a5a7bbb2e4065fd718d4770590f8",
+    "identifier_audit_sha256": "3de5df5ffc0e2e22df5ec86cf6cd38fad7b69c3791d6cdc921362d13b4cbab38",
+    "expected_pathways_sha256": "3aa4a561983b37ecb361eebf11657333439546a378f0afa0525b28dbf0ca0f2c"
+  },
+  "seconds": 3.034065300016664,
+  "targets": {}
+}

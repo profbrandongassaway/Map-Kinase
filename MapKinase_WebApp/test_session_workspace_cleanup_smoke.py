@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -99,7 +100,10 @@ def main() -> None:
         )
         _assert_case(
             "user-derived global catalog uses in-memory/session flow",
-            "build_global_protein_catalog(" in m5_source and "ensure_global_protein_catalog(force=True" not in m5_source,
+            (
+                "build_global_protein_catalog(" in m5_source
+                or re.search(r"asyncio\.to_thread\(\s*build_global_protein_catalog\s*,", m5_source) is not None
+            ) and "ensure_global_protein_catalog(force=True" not in m5_source,
         )
 
         debug_file = safe_session_path(session, "debug/user_protein_dataset_debug.txt")

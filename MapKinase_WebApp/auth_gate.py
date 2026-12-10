@@ -43,6 +43,12 @@ def _build_html_page(title: str, body: str) -> bytes:
     page = f"""<!doctype html>
 <html lang="en">
 <head>
+  <!-- TrustArc Cookie Consent Banner Code -->
+  <script async type="text/javascript" src="https://consent.trustarc.com/v2/notice/3p3tmg?pcookie"></script>
+  <script type="text/javascript" src="https://consent.trustarc.com/v2/autoblockasset/core.min.js?cmId=3p3tmg"></script>
+  <script type="text/javascript" src="https://consent.trustarc.com/v2/autoblock?cmId=3p3tmg"></script>
+  <!-- End TrustArc Cookie Consent Banner Code -->
+
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{html.escape(title)}</title>
@@ -129,6 +135,9 @@ def _build_html_page(title: str, body: str) -> bytes:
 </head>
 <body>
   {body}
+  <!-- TrustArc Cookie Consent Banner -->
+  <div id="consent-banner" lang="en"></div>
+  <!-- End TrustArc Cookie Consent Banner -->
 </body>
 </html>
 """

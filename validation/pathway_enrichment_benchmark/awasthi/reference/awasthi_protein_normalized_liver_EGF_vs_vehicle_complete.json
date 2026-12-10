@@ -1,0 +1,37 @@
+{
+  "case": {
+    "kind": "awasthi",
+    "case_id": "awasthi/protein_normalized/liver/EGF_vs_vehicle",
+    "dataset": "protein_normalized",
+    "tissue": "liver",
+    "comparison": "EGF_vs_vehicle"
+  },
+  "correl": "z.score",
+  "weight": 0.75,
+  "sample_norm": "rank",
+  "draws": 1000,
+  "minimum_unique_genes": 10,
+  "native_bootstrap_minimum_rows": 10,
+  "native": {
+    "seconds": 2.0681195000652224,
+    "rejected_first_attempts": 1754,
+    "exhausted_replicates": 0,
+    "nonfinite_replicates": 0,
+    "draws": 1000,
+    "seed": 634624490
+  },
+  "gene_size": {
+    "seconds": 0.4296183999394998,
+    "draws": 1000,
+    "seed": 634624491,
+    "failed": 0
+  },
+  "input_sha256": "19e6f347878c0866a493de36838fecc21c93a33f05b8f8c080fe30479f80419e",
+  "source": {
+    "site_effects_sha256": "9b6665453b8edb0cc17b8e877747b9b99564e0f47125ef54f74c22930bc58d36",
+    "identifier_audit_sha256": "c3fe08f2843e2b1f26332dca75a21d864f47e6e3885ac444e793de89dcff93d0",
+    "expected_pathways_sha256": "3aa4a561983b37ecb361eebf11657333439546a378f0afa0525b28dbf0ca0f2c"
+  },
+  "seconds": 2.837822899920866,
+  "targets": {}
+}

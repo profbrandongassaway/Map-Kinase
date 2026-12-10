@@ -1,0 +1,37 @@
+{
+  "case": {
+    "kind": "awasthi",
+    "case_id": "awasthi/protein_normalized/lung/EGF_vs_vehicle",
+    "dataset": "protein_normalized",
+    "tissue": "lung",
+    "comparison": "EGF_vs_vehicle"
+  },
+  "correl": "z.score",
+  "weight": 0.75,
+  "sample_norm": "rank",
+  "draws": 1000,
+  "minimum_unique_genes": 10,
+  "native_bootstrap_minimum_rows": 10,
+  "native": {
+    "seconds": 2.882891000015661,
+    "rejected_first_attempts": 1634,
+    "exhausted_replicates": 0,
+    "nonfinite_replicates": 0,
+    "draws": 1000,
+    "seed": 2020487139
+  },
+  "gene_size": {
+    "seconds": 0.5288823998998851,
+    "draws": 1000,
+    "seed": 2020487140,
+    "failed": 0
+  },
+  "input_sha256": "32a11985961aa0d6ed657a292cae39838c013c95b9e4a0b8f4b4a3f8bd2da2ed",
+  "source": {
+    "site_effects_sha256": "44ca9b9bd2db36134c2abf04a1c19929dab1f7d4b63452d595e6b6205c7f06e7",
+    "identifier_audit_sha256": "c3fe08f2843e2b1f26332dca75a21d864f47e6e3885ac444e793de89dcff93d0",
+    "expected_pathways_sha256": "3aa4a561983b37ecb361eebf11657333439546a378f0afa0525b28dbf0ca0f2c"
+  },
+  "seconds": 3.813413199968636,
+  "targets": {}
+}

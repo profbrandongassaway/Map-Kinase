@@ -4,9 +4,11 @@ import pandas as pd
 import numpy as np
 import os
 import re
+import warnings
 import math
 from datetime import datetime
-from collections import defaultdict
+from collections import Counter, defaultdict
+from copy import deepcopy
 import json
 import html
 import sys
@@ -14,6 +16,11 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from MapKinase_WebApp.a1_factory import get_pathway_api
+from MapKinase_WebApp.mk_selection_rules import (PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, PTM_SUPPLEMENT_PROTEIN_STATUS, is_ptm_supplement_row, aligned_columns, comparison_headers, decode_site_annotations, finite_value, is_regulatory, maximum_change, parse_site_positions, representative_columns, representative_row, site_annotation_tooltip_html, site_priority)
+from MapKinase_WebApp.mk_ptm_datasets import (
+    build_ptm_inventory_index, normalize_ptm_dataset, ptm_observation_metadata, single_ptm_accession,
+    top_ptm_priorities,
+)
 
 
 def _safe_debug_print(*parts):
@@ -258,6 +265,12 @@ def _split_metabolite_values(value):
 @lru_cache(maxsize=1)
 def _load_hmdb_metabolite_reference():
     if not HMDB_METABOLITES_PARSED_FILE.exists():
+        warnings.warn(
+            f"HMDB metabolite reference is unavailable: {HMDB_METABOLITES_PARSED_FILE}. "
+            "Metabolite pathway matching will be incomplete until the resource is installed.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
         return pd.DataFrame(), {}
     try:
         df = pd.read_csv(HMDB_METABOLITES_PARSED_FILE, dtype=str).fillna("")
@@ -401,6 +414,65 @@ def parse_exceptions_file(file_path='exceptions_file.txt'):
     except (IOError, PermissionError) as e:
         print(f"Error reading exceptions file {full_path}: {str(e)}")
         return exceptions
+
+def _protein_box_geometry(entry, is_kegg, use_original_size):
+    center_x = entry['x'] if is_kegg else entry['x'] + entry['width'] / 2
+    center_y = entry['y'] if is_kegg else entry['y'] + entry['height'] / 2
+    width, height = (entry['width'], entry['height']) if use_original_size else (46, 17)
+    return center_x - width / 2, center_y - height / 2, width, height
+
+
+def _ptm_slot_centers(x, y, width, height, spacing):
+    return {
+        'N1': (x + width * 0.2, y - spacing),
+        'N2': (x + width * 0.5, y - spacing),
+        'N3': (x + width * 0.8, y - spacing),
+        'S1': (x + width * 0.2, y + height + spacing),
+        'S2': (x + width * 0.5, y + height + spacing),
+        'S3': (x + width * 0.8, y + height + spacing),
+        'W1': (x - spacing, y + height * 0.33),
+        'W2': (x - spacing, y + height * 0.66),
+        'E1': (x + width + spacing, y + height * 0.33),
+        'E2': (x + width + spacing, y + height * 0.66),
+    }
+
+
+def _original_wiki_compound(entry):
+    graphics = entry.get('compound_graphics')
+    if not graphics:
+        return None
+    shape = graphics['shape']
+    # Rectangles (GPML's default shape) are drawn as pills so metabolites are not
+    # mistaken for protein boxes.
+    if shape not in {'oval', 'roundedrectangle', 'hexagon', 'pentagon', 'none'}:
+        shape = 'roundedrectangle'
+    return dict(original_wiki_shape=shape, x=graphics['center_x'], y=graphics['center_y'],
+                width=entry['width'], height=entry['height'])
+
+
+def _blocked_ptm_slots(boxes, spacing, radius, obstacles=()):
+    clearance = radius + 2  # Allow room for the PTM outline and rounding.
+    reach = spacing + clearance
+    blocked = {}
+    neighbors = list(boxes.items())
+    neighbors.extend((None, obstacle) for obstacle in obstacles)
+    for node_id, box in boxes.items():
+        x0, y0, w0, h0 = box
+        slots = _ptm_slot_centers(*box, spacing)
+        for other_id, neighbor in neighbors:
+            if other_id is not None and (node_id == other_id or neighbor == box):
+                continue
+            left, top, width, height = neighbor
+            if (left > x0 + w0 + reach or left + width < x0 - reach
+                    or top > y0 + h0 + reach or top + height < y0 - reach):
+                continue
+            hits = [key for key, (x, y) in slots.items()
+                    if left - clearance < x < left + width + clearance
+                    and top - clearance < y < top + height + clearance]
+            if hits:
+                blocked.setdefault(node_id, set()).update(hits)
+    return blocked
+
 
 def calculate_proximities(genes, proteomic_data):
     protein_coords = {}
@@ -554,27 +626,55 @@ def classify_phosphosite_function(phospho_data, ptm_symbol_list, reg_site_col='C
 class PathwayProcessor:
     def __init__(self, entries, proteomic_data, ptm_datasets, settings, metabolite_data=None, metabolite_config=None):
         self.proteomic_data = proteomic_data
-        self.ptm_datasets = {f"ptm_{i}": dataset for i, dataset in enumerate(ptm_datasets)}
+        self.ptm_only = PTM_ONLY_PROTEIN_COLUMN in proteomic_data.columns
+        canonical = comparison_headers(settings.get("main_columns") or [c for c in proteomic_data.columns if str(c).startswith("C:")])
+        self._legacy_ptm_keys = len(ptm_datasets) == 1 and not ptm_datasets[0].get('dataset_id')
+        self.ptm_datasets = {}
+        self._ptm_observations = {}
+        self._ptm_source_rows = {}
+        normalized_datasets = []
         self._ptm_row_indices = {}
         self._indexed_ptm_row_count = 0
         self.protein_data_map = {}  # Initialize protein_data_map
         self.current_proteins = {}  # Initialize current_proteins
-        for dataset_id, dataset in self.ptm_datasets.items():
+        for source_dataset in ptm_datasets:
+            dataset = deepcopy(source_dataset)
             if 'dataframe' in dataset and isinstance(dataset['dataframe'], pd.DataFrame):
                 dataset['data'] = dataset['dataframe'].copy()
             else:
                 dataset['data'] = pd.read_csv(dataset['file_path'], sep="\t")
-            _safe_debug_print(f"PTM dataset {dataset_id}: {len(dataset['data'])} rows, columns: {dataset['data'].columns.tolist()}")
             main_cols = []
             for col in dataset.get('main_columns', []):
                 if isinstance(col, (list, tuple)) and len(col) > 1:
                     main_cols.append(str(col[1]))
                 else:
                     main_cols.append(str(col))
+            main_cols = aligned_columns(canonical, main_cols or [c for c in dataset['data'].columns if str(c).startswith('C:')])
+            dataset['main_columns'] = [(name, name) for name in main_cols]
             dataset['outline_columns'] = _resolve_outline_columns(main_cols, dataset['data'].columns)
+            normalization_input = {
+                **{key: value for key, value in dataset.items() if key not in {'dataframe', 'data', 'data_headers', 'data_rows'}},
+                'headers': list(dataset['data'].columns),
+                'rows': list(dataset['data'].itertuples(index=False, name=None)),
+                'tooltip_columns': [col for col in dataset.get('tooltip_columns', []) if col in dataset['data'].columns],
+            }
+            normalized = normalize_ptm_dataset(normalization_input, canonical)
+            dataset_id = 'ptm_0' if self._legacy_ptm_keys else normalized.dataset_id
+            if dataset_id in self.ptm_datasets:
+                raise ValueError('Independent PTM datasets require distinct dataset IDs.')
+            dataset.update(dataset_id=normalized.dataset_id, name=normalized.name,
+                           type=normalized.modification_type.title(), shape=normalized.shape,
+                           source_revision=normalized.source_revision,
+                           source_row_ids=[item.source_row_id for item in normalized.observations],
+                           source_row_numbers=[item.source_row_number for item in normalized.observations])
+            self.ptm_datasets[dataset_id] = dataset
+            normalized_datasets.append(normalized)
+            _safe_debug_print(f"PTM dataset {dataset_id}: {len(dataset['data'])} rows, columns: {dataset['data'].columns.tolist()}")
             symbol_list = dataset.get('ptm_symbol_list', [])
+            if normalized.modification_type == 'other':
+                symbol_list = []
             reg_site_col = dataset.get('modulation_column', 'C: Regulatory site')
-            reg_function_col = dataset.get('tooltip_columns', ['C: Regulatory site function'])[0]
+            reg_function_col = next(iter(dataset.get('tooltip_columns') or []), 'C: Regulatory site function')
             _safe_debug_print("Calling classify_phosphosite_function with:")
             _safe_debug_print(f"  ptm_symbol_list: {symbol_list}")
             _safe_debug_print(f"  reg_site_col: {reg_site_col}")
@@ -592,6 +692,14 @@ class PathwayProcessor:
                 reg_function_col=reg_function_col,
                 output_col='Phosphosite_Classification'
             )
+            for observation, source_row in zip(normalized.observations, dataset['data'].to_dict(orient='records')):
+                self._ptm_observations[observation.observation_id] = observation
+                self._ptm_source_rows[observation.observation_id] = {
+                    **source_row, 'dataset_id': dataset_id,
+                    '_mk_observation_id': observation.observation_id,
+                    'is_phospho': observation.modification_type == 'phosphorylation',
+                    'is_modulating': observation.is_regulatory,
+                }
             uniprot_col = dataset.get('uniprot_column')
             if uniprot_col in dataset['data'].columns:
                 grouped_rows = dataset['data'].groupby(
@@ -603,19 +711,29 @@ class PathwayProcessor:
                 self._indexed_ptm_row_count += len(dataset['data'])
             else:
                 self._ptm_row_indices[dataset_id] = {}
-        self.settings = settings
+        self._ptm_inventory_index = build_ptm_inventory_index(
+            normalized_datasets, accession_key=single_ptm_accession if self.ptm_only else None,
+        )
+        # Every run ranks PTMs per protein: proteins without a protein value are
+        # still shown when they have PTMs, ranked by their top PTM.
+        self._ptm_priorities = top_ptm_priorities(self._ptm_inventory_index)
+        self._ptm_site_counts = Counter((item.matched_accession, item.site_label)
+                                        for model in normalized_datasets for item in model.observations)
+        self.settings = dict(settings)
+        self.settings['protein_match_mode'] = 'uniprot_id'
+        self.settings['use_original_protbox_size'] = True
         self.protein_selection_option = settings.get('protein_selection_option', 2)
         self.ptm_selection_option = settings.get('ptm_selection_option', 2)
-        self.fold_change_columns = settings.get('main_columns', ['ER+_Est-_x-y_TNBC'])
+        self.fold_change_columns = canonical
+        self.representative_columns = representative_columns(canonical, self.settings)
         self.outline_columns = _resolve_outline_columns(self.fold_change_columns, self.proteomic_data.columns)
         self.hsa_id_column = settings.get('hsa_id_column', 'KEGG_hsa')
         self.prot_uniprot_column = settings.get('prot_uniprot_column', 'Uniprot_ID')
         self.gene_name_column = settings.get('gene_name_column', 'Gene Symbol')
-        protein_match_mode = str(settings.get('protein_match_mode', 'uniprot_id') or 'uniprot_id').strip().lower()
-        self.protein_match_mode = protein_match_mode if protein_match_mode in {'uniprot_id', 'gene_symbol'} else 'uniprot_id'
+        self.protein_match_mode = 'uniprot_id'
         self.protein_tooltip_columns = settings.get('protein_tooltip_columns', ['Gene Symbol', 'Uniprot_ID'])
-        self.negative_color = settings.get('negative_color', (255, 0, 0))
-        self.positive_color = settings.get('positive_color', (0, 0, 255))
+        self.negative_color = settings.get('negative_color', (2, 81, 150))
+        self.positive_color = settings.get('positive_color', (253, 179, 56))
         self.max_negative = settings.get('max_negative', -2)
         self.max_positive = settings.get('max_positive', 2)
         self.gradient_stops = self._normalize_gradient_stops(settings.get('gradient_stops'))
@@ -627,6 +745,9 @@ class PathwayProcessor:
                     {'value': float(self.max_positive), 'color': list(self.positive_color)},
                 ]
             )
+        self.outline_gradient_stops = self._normalize_gradient_stops(settings.get('outline_gradient_stops'))
+        if settings.get('outline_use_node_gradient', True) or len(self.outline_gradient_stops) < 2:
+            self.outline_gradient_stops = self.gradient_stops
         if len(self.gradient_stops) >= 2:
             self.max_negative = float(self.gradient_stops[0]['value'])
             self.max_positive = float(self.gradient_stops[-1]['value'])
@@ -635,6 +756,7 @@ class PathwayProcessor:
         self.ptm_label_color = settings.get('ptm_label_color', (0, 0, 0))
         self.ptm_circle_radius = settings.get('ptm_circle_radius', 5)
         self.ptm_circle_spacing = settings.get('ptm_circle_spacing', 4)
+        self._blocked_ptm_slots = {}
         self.display_types = settings.get('display_types', ['prot_box'])
         default_workers = os.cpu_count() or 4
         self._ptm_worker_count = max(1, min(settings.get('ptm_worker_count', default_workers), 16))
@@ -642,14 +764,19 @@ class PathwayProcessor:
         self.metabolite_data = metabolite_data.copy() if isinstance(metabolite_data, pd.DataFrame) else pd.DataFrame()
         self.metabolite_config = dict(metabolite_config or {})
         self.metabolite_main_columns = list(self.metabolite_config.get('main_columns') or [])
+        if not self.metabolite_data.empty:
+            self.metabolite_main_columns = aligned_columns(canonical, self.metabolite_main_columns or [c for c in self.metabolite_data.columns if str(c).startswith('C:')])
+            self.metabolite_config['main_columns'] = self.metabolite_main_columns
         self.metabolite_tooltip_columns = list(self.metabolite_config.get('tooltip_columns') or [])
+        self.metabolite_outline_columns = _resolve_outline_columns(self.metabolite_main_columns, self.metabolite_data.columns)
         self.metabolite_hmdb_column = self.metabolite_config.get('hmdb_column') or (self.metabolite_data.columns[0] if not self.metabolite_data.empty else 'HMDB_ID')
         self.pathway_source = str(self.settings.get('pathway_source', 'kegg') or 'kegg').lower()
         self.metabolite_reference_df, self.hmdb_reference_map = _load_hmdb_metabolite_reference()
         self.metabolite_index = self._build_metabolite_index()
         self.reference_metabolite_index = _build_cached_reference_metabolite_index(self.pathway_source)
         self._protein_id_index = self._build_protein_match_index(self.hsa_id_column)
-        self._protein_gene_index = self._build_protein_match_index(self.gene_name_column)
+        self._protein_gene_index = {} if self.ptm_only else self._build_protein_match_index(self.gene_name_column)
+        self._protein_exact_uniprot_index = self._build_protein_match_index(self.prot_uniprot_column) if self.ptm_only else {}
         self._protein_uniprot_index = self._build_protein_match_index(self.prot_uniprot_column, normalize_uniprot_values=True)
 
     def _normalize_gradient_stops(self, gradient_stops):
@@ -690,10 +817,11 @@ class PathwayProcessor:
             dedup[float(value)] = list(color)
         return [{'value': float(v), 'color': list(c)} for v, c in sorted(dedup.items(), key=lambda kv: kv[0])]
 
-    def _color_from_gradient_stops(self, fold_change):
+    def _color_from_gradient_stops(self, fold_change, gradient_stops=None):
+        stops = self.gradient_stops if gradient_stops is None else gradient_stops
         if pd.isna(fold_change):
             return [128, 128, 128]
-        if not self.gradient_stops or len(self.gradient_stops) < 2:
+        if not stops or len(stops) < 2:
             return None
         try:
             fold = float(fold_change)
@@ -701,13 +829,13 @@ class PathwayProcessor:
             return [128, 128, 128]
         if not math.isfinite(fold):
             return [128, 128, 128]
-        if fold <= float(self.gradient_stops[0]['value']):
-            return list(self.gradient_stops[0]['color'])
-        if fold >= float(self.gradient_stops[-1]['value']):
-            return list(self.gradient_stops[-1]['color'])
-        for idx in range(len(self.gradient_stops) - 1):
-            left = self.gradient_stops[idx]
-            right = self.gradient_stops[idx + 1]
+        if fold <= float(stops[0]['value']):
+            return list(stops[0]['color'])
+        if fold >= float(stops[-1]['value']):
+            return list(stops[-1]['color'])
+        for idx in range(len(stops) - 1):
+            left = stops[idx]
+            right = stops[idx + 1]
             left_v = float(left['value'])
             right_v = float(right['value'])
             if fold < left_v or fold > right_v:
@@ -719,7 +847,7 @@ class PathwayProcessor:
                 int(max(0, min(255, round((1 - t) * left['color'][c_idx] + t * right['color'][c_idx]))))
                 for c_idx in range(3)
             ]
-        return list(self.gradient_stops[-1]['color'])
+        return list(stops[-1]['color'])
 
     def _build_protein_match_index(self, column_name, normalize_uniprot_values=False):
         index = {}
@@ -756,6 +884,10 @@ class PathwayProcessor:
         indexes = list(self._protein_gene_index.get(upper_token, []))
         if indexes:
             return indexes
+        if self.ptm_only:
+            indexes = list(self._protein_exact_uniprot_index.get(upper_token, []))
+            if indexes or re.search(r"-\d+$", upper_token):
+                return indexes
         uni_token = normalize_uniprot(token)
         if uni_token:
             indexes = list(self._protein_uniprot_index.get(uni_token, []))
@@ -766,24 +898,18 @@ class PathwayProcessor:
     def _pick_best_row_index(self, row_indexes):
         if not row_indexes:
             return None
-        best_idx = None
-        best_score = -1.0
+        candidates = []
         for row_idx in row_indexes:
             try:
                 row = self.proteomic_data.loc[row_idx]
             except Exception:
                 continue
-            candidate_score = -1.0
-            for fc_col in self.fold_change_columns:
-                if fc_col not in self.proteomic_data.columns:
-                    continue
-                value = self._safe_float(row.get(fc_col))
-                if value is not None and math.isfinite(value):
-                    candidate_score = max(candidate_score, abs(value))
-            if best_idx is None or candidate_score > best_score:
-                best_idx = row_idx
-                best_score = candidate_score
-        return best_idx if best_idx is not None else row_indexes[0]
+            candidates.append((row_idx, row))
+        selected = representative_row([row for _, row in candidates], self.representative_columns,
+                                      self.prot_uniprot_column, ptm_priorities=self._ptm_priorities)
+        if selected is not None:
+            return next(idx for idx, row in candidates if row is selected)
+        return min(candidates, key=lambda item: str(item[1].get(self.prot_uniprot_column, "")))[0] if candidates else None
 
     def _build_protein_match_payload(self, protein_token, row_indexes=None):
         if row_indexes is None:
@@ -987,6 +1113,11 @@ class PathwayProcessor:
             tooltip_html.append(f"<strong>{html.escape(col)}:</strong> {html.escape(value)}")
         return "\n".join(tooltip_plain), "<br/>".join(tooltip_html)
 
+    def get_outline_color(self, fold_change):
+        stops = getattr(self, "outline_gradient_stops", self.gradient_stops)
+        color = self._color_from_gradient_stops(fold_change, stops)
+        return color if color is not None else self.get_color(fold_change)
+
     def get_color(self, fold_change):
         stop_color = self._color_from_gradient_stops(fold_change)
         if isinstance(stop_color, list):
@@ -1015,105 +1146,24 @@ class PathwayProcessor:
                     valid_proteins.append(payload)
         if not valid_proteins:
             return None
-        try:
-            if self.protein_selection_option == 1:
-                selected_protein = valid_proteins[0]
-            elif self.protein_selection_option == 2:
-                max_fold_change = -float('inf')
-                selected_protein = None
-                for protein in valid_proteins:
-                    row = protein.get('row')
-                    if row is None:
-                        continue
-                    for fc_col in self.fold_change_columns:
-                        try:
-                            fc_val = float(row.get(fc_col))
-                        except (TypeError, ValueError):
-                            fc_val = None
-                        if fc_val is not None and abs(fc_val) > max_fold_change:
-                            max_fold_change = abs(fc_val)
-                            selected_protein = protein
-                if not selected_protein:
-                    selected_protein = valid_proteins[0]
-            else:
-                selected_protein = valid_proteins[0]
-            return selected_protein
-        except (KeyError, IndexError) as e:
-            return None
+        rows = [p['row'] for p in valid_proteins if p.get('row') is not None]
+        selected = representative_row(rows, self.representative_columns, self.prot_uniprot_column,
+                                      ptm_priorities=self._ptm_priorities)
+        return next((p for p in valid_proteins if p.get('row') is selected), None) if selected is not None else None
 
     def prioritize_ptm_sites(self, uniprot_id):
-        all_ptms = []
-        for dataset_id, dataset in self.ptm_datasets.items():
-            ptm_data = dataset['data']
-            row_positions = self._ptm_row_indices.get(dataset_id, {}).get(uniprot_id)
-            if row_positions is None or len(row_positions) == 0:
-                continue
-            ptm_subset = ptm_data.iloc[row_positions].copy()
-            if ptm_subset.empty:
-                continue
-            ptm_subset['dataset_id'] = dataset_id
-            ptm_subset['is_phospho'] = dataset['type'] == 'Phosphorylation'
-            ptm_subset['is_modulating'] = ptm_subset.get(dataset.get('modulation_column', ''), '') == '+' if dataset['type'] == 'Phosphorylation' else True
-            all_ptms.append(ptm_subset)
-        if not all_ptms:
-            return pd.DataFrame()
-        combined_ptms = pd.concat(all_ptms, ignore_index=True)
-        if combined_ptms.empty:
-            return combined_ptms
-        if 'dataset_id' not in combined_ptms.columns:
-            return pd.DataFrame()
-        if combined_ptms['dataset_id'].isna().any():
-            combined_ptms = combined_ptms.dropna(subset=['dataset_id'])
-        if combined_ptms.empty:
-            return combined_ptms
-        # Normalize fold-change columns to numeric
-        fc_cols = [col[1] for dataset in self.ptm_datasets.values() for col in dataset['main_columns']]
-        for fc in fc_cols:
-            if fc in combined_ptms.columns:
-                combined_ptms[fc] = pd.to_numeric(combined_ptms[fc], errors='coerce')
-        try:
-            if self.ptm_selection_option == 1:
-                combined_ptms = combined_ptms.sort_values(
-                    by=fc_cols,
-                    key=lambda x: pd.to_numeric(x, errors="coerce").abs(),
-                    ascending=False
-                )
-            elif self.ptm_selection_option == 2:
-                def sort_key(row):
-                    try:
-                        dataset_id = row['dataset_id']
-                        dataset = self.ptm_datasets[dataset_id]
-                        fold_change = row.get(dataset['main_columns'][0][1], 0)
-                        if pd.isna(fold_change):
-                            fold_change = 0.0
-                        try:
-                            fold_change = float(fold_change)
-                        except (TypeError, ValueError):
-                            fold_change = 0.0
-                        is_modulating_val = row.get('is_modulating')
-                        is_modulating = bool(is_modulating_val is True or is_modulating_val == '+' or str(is_modulating_val).lower() == 'true')
-                        is_phospho = bool(row.get('is_phospho'))
-                        return (-is_phospho, -is_modulating, -abs(fold_change))
-                    except (KeyError, TypeError) as e:
-                        print(f"Error in sort_key for row {row}: {e}")
-                        return (0, 0, 0)
-                combined_ptms['sort_key'] = combined_ptms.apply(sort_key, axis=1)
-                combined_ptms = combined_ptms.sort_values(by='sort_key')
-                combined_ptms = combined_ptms.drop(columns=['sort_key'])
-            elif self.ptm_selection_option == 3:
-                combined_ptms = combined_ptms[
-                    (combined_ptms['is_phospho'] & combined_ptms['is_modulating']) |
-                    (~combined_ptms['is_phospho'])
-                ]
-                combined_ptms = combined_ptms.sort_values(
-                    by=fc_cols,
-                    key=lambda x: pd.to_numeric(x, errors="coerce").abs(),
-                    ascending=False
-                )
-            return combined_ptms
-        except Exception as e:
-            print(f"Error prioritizing PTM sites for UniProt ID {uniprot_id}: {str(e)}")
-            return pd.DataFrame()
+        # Rank normalized observations once, before combining heterogeneous source
+        # records. Object dtype prevents another schema's absent columns from
+        # coercing integer site labels to values such as '10.0'.
+        return pd.DataFrame([
+            self._ptm_source_rows[item.observation_id]
+            for item in self._ptm_inventory_index.get(uniprot_id, ())
+        ], dtype=object)
+
+    def _ptm_entry_key(self, uniprot_id, observation):
+        if self._legacy_ptm_keys and self._ptm_site_counts[(uniprot_id, observation.site_label)] == 1:
+            return f'{uniprot_id}_{observation.site_label}'
+        return observation.observation_id
 
     def process_pathway(self, entries, groups, arrows, proteomic_data, ptm_datasets, skip_disk_write=False):
         try:
@@ -1142,16 +1192,19 @@ class PathwayProcessor:
                         'show_background_image': self.settings.get('show_background_image', True),
                         'display_types': self.settings.get('display_types', ['prot_box']),
                         'show_groups': self.settings.get('show_groups', False),
-                        'show_multi_protein_indicator': self.settings.get('show_multi_protein_indicator', True),
+                        'show_multi_protein_indicator': self.settings.get('show_multi_protein_indicator', False),
                         'show_arrows': self.settings.get('show_arrows', True),
                         'show_text_boxes': self.settings.get('show_text_boxes', True),
                         'debug_mode': self.settings.get('debug_mode', False),
                         'temporal_mode': self.settings.get('temporal_mode', False),
-                        'negative_color': self.settings.get('negative_color', (255, 0, 0)),
-                        'positive_color': self.settings.get('positive_color', (0, 0, 255)),
+                        'main_columns': self.settings.get('main_columns', []),
+                        'negative_color': self.settings.get('negative_color', (2, 81, 150)),
+                        'positive_color': self.settings.get('positive_color', (253, 179, 56)),
                         'max_negative': self.settings.get('max_negative', -2),
                         'max_positive': self.settings.get('max_positive', 2),
                         'gradient_stops': self.settings.get('gradient_stops', self.gradient_stops),
+                        'outline_use_node_gradient': self.settings.get('outline_use_node_gradient', True),
+                        'outline_gradient_stops': self.outline_gradient_stops,
                         'prot_label_font': self.settings.get('prot_label_font', 'Arial'),
                         'prot_label_size': self.settings.get('prot_label_size', 12),
                         'ptm_label_font': self.settings.get('ptm_label_font', 'Arial'),
@@ -1177,20 +1230,27 @@ class PathwayProcessor:
                         'ptm': [
                             {
                                 'type': dataset['type'],
+                                'dataset_id': dataset['dataset_id'],
+                                'name': dataset['name'],
+                                'source_revision': dataset['source_revision'],
+                                'source_row_ids': list(dataset['source_row_ids']),
+                                'source_row_numbers': list(dataset['source_row_numbers']),
                                 'file_path': dataset.get('file_path', ''),
                                 'uniprot_column': dataset['uniprot_column'],
                                 'site_column': dataset['site_column'],
                                 'shape': dataset['shape'],
                                 'main_columns': dataset['main_columns'],
+                                'measured_comparison_indices': dataset.get('measured_comparison_indices'),
                                 'modulation_column': dataset.get('modulation_column', ''),
                                 'tooltip_columns': dataset.get('tooltip_columns', []),
                                 'ptm_symbol_list': dataset.get('ptm_symbol_list', [])
-                            } for dataset in ptm_datasets
+                            } for dataset in self.ptm_datasets.values()
                         ],
                         'metabolite': {
                             'file_path': self.metabolite_config.get('file_path', ''),
                             'hmdb_column': self.metabolite_hmdb_column,
                             'main_columns': self.metabolite_main_columns,
+                            'measured_comparison_indices': self.metabolite_config.get('measured_comparison_indices'),
                             'tooltip_columns': self.metabolite_tooltip_columns,
                         }
                     }
@@ -1340,6 +1400,7 @@ class PathwayProcessor:
                         'type': arrow.get('type', ''),
                         'control_points': arrow.get('control_points', []),
                         'connector_type': arrow.get('connector_type', ''),
+                        'keyword': arrow.get('keyword'),
                     }
                     if entry1_is_protbox:
                         arrow_entry['protbox_id_1'] = entry1_id
@@ -1388,6 +1449,7 @@ class PathwayProcessor:
                                 'type': arrow.get('type', ''),
                                 'control_points': arrow.get('control_points', []),
                                 'connector_type': arrow.get('connector_type', ''),
+                                'keyword': arrow.get('keyword'),
                             }
                         )
                     continue
@@ -1422,6 +1484,7 @@ class PathwayProcessor:
                     'type': arrow['type'],
                     'control_points': arrow.get('control_points', []),
                     'connector_type': arrow.get('connector_type', ''),
+                    'keyword': arrow.get('keyword'),
                 }
                 json_data['arrows'].append(arrow_entry)
             if json_data.get('groups') and json_data.get('arrows'):
@@ -1504,6 +1567,7 @@ class PathwayProcessor:
                             'type': template.get('type', ''),
                             'control_points': [],
                             'connector_type': template.get('connector_type', ''),
+                            'keyword': template.get('keyword'),
                         }
 
                     group_links = {}
@@ -1596,6 +1660,22 @@ class PathwayProcessor:
                 }
             # Prefetch PTM summaries once after collecting all UniProt IDs
             self._prefetch_ptm_summaries(all_uniprot_ids)
+            use_original_size = bool(self.settings.get("use_original_protbox_size", True))
+            pathway_source = str(self.settings.get('pathway_source', 'kegg')).lower()
+            is_kegg = pathway_source == 'kegg'
+            box_geometry = {entry["id"]: _protein_box_geometry(entry, is_kegg, use_original_size)
+                            for entry in entries if entry.get("type") == "prot_box"}
+            use_original_shape = self.settings.get('use_original_wiki_metabolite_shapes',
+                                                   DEFAULT_SETTINGS['use_original_wiki_metabolite_shapes'])
+            original_compounds = {}
+            if pathway_source == 'wikipathways' and use_original_shape:
+                for entry in entries:
+                    if entry.get('type') == 'compound' and (geometry := _original_wiki_compound(entry)):
+                        original_compounds[entry['id']] = geometry
+            compound_bounds = [(node['x'] - node['width'] / 2, node['y'] - node['height'] / 2,
+                                node['width'], node['height']) for node in original_compounds.values()]
+            self._blocked_ptm_slots = _blocked_ptm_slots(box_geometry, self.ptm_circle_spacing, self.ptm_circle_radius,
+                                                        obstacles=compound_bounds)
             # Process protein boxes
             for entry in entries:
                 entry_type = entry.get("type", "")
@@ -1606,7 +1686,6 @@ class PathwayProcessor:
                 protbox_ptm_overrides = {}
                 valid_protein_dicts = list(cache_payload.get('valid_protein_dicts', []))
                 uniprot_ids = list(cache_payload.get('uniprot_ids', []))
-                use_original_size = bool(self.settings.get("use_original_protbox_size", True))
                 if valid_protein_dicts:
                     # Determine the chosen (highest priority) protein
                     chosen_protein = self.choose_protein(valid_proteins=valid_protein_dicts)
@@ -1632,33 +1711,43 @@ class PathwayProcessor:
                             if snapshot and protein_dict.get('uniprot_id'):
                                 protbox_ptm_overrides[protein_dict['uniprot_id']] = snapshot
                             chosen_proteins.add(protein_dict['protein'])
-                        self.current_proteins[entry["id"]] = valid_protein_dicts[0]
+                        placeholder = {'protein': entry.get('first_name') or 'Unknown', 'uniprot_id': None, 'annotations': []}
+                        self.current_proteins[entry["id"]] = placeholder
+                        missing_id = f"unknown_{entry['id']}"
+                        json_data['protein_data'][missing_id] = self.process_protein_box(entry['id'], placeholder, proximities, protein_to_entry_ids, exceptions)
+                        uniprot_ids = [missing_id] + uniprot_ids
                 else:
                     # No valid proteins
                     fallback_protein = proteins[0] if proteins else "Unknown"
                     self.current_proteins[entry["id"]] = {'protein': fallback_protein, 'uniprot_id': None, 'annotations': []}
                     protein_entry = self.process_protein_box(entry["id"], {'protein': fallback_protein, 'uniprot_id': None, 'annotations': []}, proximities, protein_to_entry_ids, exceptions)
                     json_data['protein_data'][f"unknown_{entry['id']}"] = protein_entry
-                is_kegg = str(self.settings.get("pathway_source", "kegg")).lower() == "kegg"
-                center_x = entry["x"] if is_kegg else entry["x"] + entry["width"] / 2
-                center_y = entry["y"] if is_kegg else entry["y"] + entry["height"] / 2
+                x, y, width, height = box_geometry[entry["id"]]
                 protbox_entry = {
                     'protbox_id': entry["id"],
                     'proteins': uniprot_ids,
+                    'candidate_protein_count': max(
+                        len({str(token).strip().upper() for token in proteins if str(token).strip()}),
+                        len({str(accession).strip().upper() for accession in uniprot_ids if accession and not str(accession).startswith('unknown_')}),
+                    ),
+                    'selected_uniprot': uniprot_ids[0] if uniprot_ids else None,
                     'backup_label': self.protein_data_map[entry["id"]]['first_name']
                 }
-                if use_original_size:
-                    width_val = entry["width"]
-                    height_val = entry["height"]
-                else:
-                    width_val = 46
-                    height_val = 17
+                # Genes the pathway lists for this node that are not in the dataset. The protein
+                # menu shows them (not selectable) so it agrees with the protein number badge.
+                matched_tokens = {str(item.get('protein', '')).strip().upper() for item in valid_protein_dicts}
+                unmatched_tokens = []
+                for token in proteins:
+                    text = str(token).strip()
+                    if text and text.upper() not in matched_tokens and text.upper() not in {t.upper() for t in unmatched_tokens}:
+                        unmatched_tokens.append(text)
+                if unmatched_tokens:
+                    protbox_entry['unmatched_candidates'] = unmatched_tokens
                 protbox_entry.update({
-                    'x': center_x - width_val / 2,
-                    'y': center_y - height_val / 2,
-                    'width': width_val,
-                    'height': height_val,
+                    'x': x, 'y': y, 'width': width, 'height': height,
                 })
+                if self._blocked_ptm_slots.get(entry["id"]):
+                    protbox_entry['blocked_ptm_positions'] = sorted(self._blocked_ptm_slots[entry["id"]])
                 # Attach tooltip from the primary protein if available
                 if uniprot_ids:
                     primary = uniprot_ids[0]
@@ -1671,7 +1760,6 @@ class PathwayProcessor:
             for entry in entries:
                 if entry.get('type') == 'compound':
                     # Normalize compound size to a small fixed circle-like footprint, but keep the original center.
-                    pathway_source = str(self.settings.get('pathway_source', 'kegg')).lower()
                     # KEGG graphics x/y are already centers; WikiPathways entries store top-left, so adjust accordingly.
                     if pathway_source == 'kegg':
                         center_x = entry['x']
@@ -1703,7 +1791,16 @@ class PathwayProcessor:
                         'tooltip': tooltip,
                         'tooltip_html': tooltip_html,
                     }
+                    if entry['id'] in original_compounds:
+                        original = entry['compound_graphics']
+                        compound.update(
+                            original_compounds[entry['id']], label=original['label'],
+                            label_size=self._safe_float(original.get('label_size')) or 10,
+                            label_font=original.get('label_font') or 'Liberation Sans, Arial, sans-serif',
+                            fgcolor='#000000', border_color='#000000',
+                        )
                     if metabolite_match:
+                        compound['measured_comparison_indices'] = list(self.metabolite_config.get('measured_comparison_indices') or range(1, len(self.metabolite_main_columns) + 1))
                         compound['hmdb_id'] = metabolite_match.get('hmdb_id', '')
                         compound['pathway_match_id'] = metabolite_match.get('pathway_match_id', '')
                         row_map = metabolite_match.get('row_map') or {}
@@ -1711,6 +1808,10 @@ class PathwayProcessor:
                             fc_value = self._safe_float(row_map.get(fc_col))
                             compound[f'fold_change_{idx}'] = fc_value
                             compound[f'fc_color_{idx}'] = self.get_color(fc_value) if fc_value is not None else [128, 128, 128]
+                            outline_col = self.metabolite_outline_columns[idx - 1] if idx - 1 < len(self.metabolite_outline_columns) else None
+                            outline_value = self._safe_float(row_map.get(outline_col)) if outline_col else None
+                            compound[f'outline_fold_change_{idx}'] = outline_value
+                            compound[f'outline_color_{idx}'] = self.get_outline_color(outline_value) if outline_value is not None else [0, 0, 0]
                     json_data['compound_data'].append(compound)
             for entry in entries:
                 entry_type = entry.get('type')
@@ -1797,22 +1898,14 @@ class PathwayProcessor:
             entry_data = self.protein_data_map[entry_id]
             use_original_size = bool(self.settings.get("use_original_protbox_size", True))
             is_kegg = str(self.settings.get("pathway_source", "kegg")).lower() == "kegg"
-            center_x = entry_data['x'] if is_kegg else entry_data['x'] + entry_data['width'] / 2
-            center_y = entry_data['y'] if is_kegg else entry_data['y'] + entry_data['height'] / 2
-            if use_original_size:
-                width = entry_data['width']
-                height = entry_data['height']
-            else:
-                width = 46
-                height = 17
-            x = center_x - width / 2
-            y = center_y - height / 2
+            x, y, width, height = _protein_box_geometry(entry_data, is_kegg, use_original_size)
             proteins = entry_data['proteins']
             protein = protein_dict['protein']
             uniprot_id = protein_dict['uniprot_id']
             annotations = protein_dict.get('annotations', [])
             protein_row = protein_dict.get('row')
             protein_in_data = protein_row is not None
+            ptm_only_protein = protein_in_data and self.ptm_only
             valid_proteins = [protein] if protein_in_data else []
             protein_entry = {
                 'label': '',
@@ -1823,8 +1916,10 @@ class PathwayProcessor:
                 'tooltip_html': '',
                 'PTMs': {}
             }
+            if self.ptm_only:
+                protein_entry['ptm_only_protein'] = True
             for idx, fc_col in enumerate(self.fold_change_columns, 1):
-                protein_entry[f'fc_color_{idx}'] = [128, 128, 128]
+                protein_entry[f'fc_color_{idx}'] = [255, 255, 255] if self.ptm_only else [128, 128, 128]
                 protein_entry[f'fold_change_{idx}'] = None
                 protein_entry[f'outline_color_{idx}'] = [0, 0, 0]
                 protein_entry[f'outline_fold_change_{idx}'] = None
@@ -1844,8 +1939,6 @@ class PathwayProcessor:
                     protein_entry[f'fold_change_{idx}'] = fc_value
                     if fc_value is not None:
                         protein_entry[f'fc_color_{idx}'] = self.get_color(fc_value)
-                    else:
-                        protein_entry[f'fc_color_{idx}'] = [128, 128, 128]
                     outline_col = outline_cols[idx - 1] if idx - 1 < len(outline_cols) else None
                     outline_value = None
                     if outline_col and outline_col in self.proteomic_data.columns:
@@ -1854,7 +1947,7 @@ class PathwayProcessor:
                     if use_black_outlines:
                         protein_entry[f'outline_color_{idx}'] = [0, 0, 0]
                     elif outline_value is not None:
-                        protein_entry[f'outline_color_{idx}'] = self.get_color(outline_value)
+                        protein_entry[f'outline_color_{idx}'] = self.get_outline_color(outline_value)
                     else:
                         protein_entry[f'outline_color_{idx}'] = [0, 0, 0]
             else:
@@ -1863,6 +1956,12 @@ class PathwayProcessor:
             # Build protein tooltip from configured columns (skip blanks)
             tooltip_plain_lines = []
             tooltip_html_lines = []
+            if ptm_only_protein:
+                tooltip_plain_lines.append(PTM_ONLY_PROTEIN_STATUS)
+                tooltip_html_lines.append(PTM_ONLY_PROTEIN_STATUS)
+            elif protein_in_data and is_ptm_supplement_row(protein_row):
+                tooltip_plain_lines.append(PTM_SUPPLEMENT_PROTEIN_STATUS)
+                tooltip_html_lines.append(PTM_SUPPLEMENT_PROTEIN_STATUS)
             if protein_in_data:
                 for col in self.protein_tooltip_columns:
                     label = str(col)
@@ -1888,18 +1987,7 @@ class PathwayProcessor:
                     if protein == 'MAPK1':
                         print(ptm_sites[[dataset['site_column'] for dataset in self.ptm_datasets.values() if
                                          'site_column' in dataset] + ['dataset_id', 'Phosphosite_Classification']])
-                    positions = {
-                        'N1': (x + width * 0.2, y - self.ptm_circle_spacing),
-                        'N2': (x + width * 0.5, y - self.ptm_circle_spacing),
-                        'N3': (x + width * 0.8, y - self.ptm_circle_spacing),
-                        'S1': (x + width * 0.2, y + height + self.ptm_circle_spacing),
-                        'S2': (x + width * 0.5, y + height + self.ptm_circle_spacing),
-                        'S3': (x + width * 0.8, y + height + self.ptm_circle_spacing),
-                        'W1': (x - self.ptm_circle_spacing, y + height * 0.33),
-                        'W2': (x - self.ptm_circle_spacing, y + height * 0.66),
-                        'E1': (x + width + self.ptm_circle_spacing, y + height * 0.33),
-                        'E2': (x + width + self.ptm_circle_spacing, y + height * 0.66)
-                    }
+                    positions = _ptm_slot_centers(x, y, width, height, self.ptm_circle_spacing)
                     position_priority = ['N1', 'N2', 'N3', 'S1', 'S2', 'S3', 'W1', 'W2', 'E1', 'E2']
                     pathway_id = self.settings.get('pathway_id', 'hsa04010')
                     hsa_exceptions = exceptions.get('hsa_specific', {}).get(pathway_id,
@@ -1910,7 +1998,7 @@ class PathwayProcessor:
                         print(f"Warning: No proximity data for entry {entry_id} (protein: {protein}).")
                     specific_rules = hsa_exceptions['specific'].get(protein, []) + global_exceptions['specific'].get(
                         protein, [])
-                    blocked_positions = set()
+                    blocked_positions = set(self._blocked_ptm_slots.get(entry_id, ()))
                     custom_priority = None
                     move_circle = {}
                     move_label = {}
@@ -1985,18 +2073,28 @@ class PathwayProcessor:
                     for i, (_, row) in enumerate(ptm_sites.iterrows()):
                         dataset_id = row['dataset_id']
                         dataset = self.ptm_datasets[dataset_id]
+                        observation = self._ptm_observations[row['_mk_observation_id']]
                         ptm_shape = dataset.get('shape', 'Circle')
                         classification = row.get('Phosphosite_Classification', 'none')
                         site_position = str(row[dataset['site_column']]) if dataset['site_column'] in row else ''
                         ptm_label = site_position
-                        ptm_key = f"{uniprot_id}_{ptm_label}" if uniprot_id and ptm_label else f"ptm_{i}"
+                        site_positions = parse_site_positions(site_position)
+                        site_annotations = observation.to_dict()['site_annotations']
+                        row_tooltip_columns = dataset.get('tooltip_columns', [])
+                        if len(site_positions) > 1 and site_annotations:
+                            row_tooltip_columns = [col for col in row_tooltip_columns if not str(col).startswith('PSP:')]
+                        ptm_key = self._ptm_entry_key(uniprot_id, observation)
 
                         visualize = i < num_to_visualize
 
                         # Common fields for all PTMs
                         ptm_entry = {
+                            **ptm_observation_metadata(observation),
+                            'measured_comparison_indices': list(dataset.get('measured_comparison_indices') or range(1, len(dataset['main_columns']) + 1)),
                             'ptm_type': dataset_id,
                             'uniprot_id': uniprot_id,
+                            'site_positions': site_positions,
+                            'site_annotations': site_annotations,
                             'fc_color_1': [128, 128, 128],
                             'label': ptm_label,
                             'label_color': list(self.ptm_label_color),
@@ -2011,7 +2109,7 @@ class PathwayProcessor:
                         # Calculate tooltip values
                         tooltip_plain_lines = []
                         tooltip_html_lines = []
-                        for col in dataset.get('tooltip_columns', []):
+                        for col in row_tooltip_columns:
                             label = str(col)
                             if col in row:
                                 raw_value = row[col]
@@ -2027,6 +2125,15 @@ class PathwayProcessor:
                             tooltip_html_lines.append(f"<strong>{safe_label}:</strong> {safe_value}")
                         ptm_entry['tooltip'] = '\n'.join(tooltip_plain_lines)
                         ptm_entry['tooltip_html'] = '<br/>'.join(tooltip_html_lines)
+                        site_annotation_html = site_annotation_tooltip_html(site_annotations)
+                        if site_annotation_html:
+                            ptm_entry['tooltip_html'] = '<br/>'.join(part for part in (ptm_entry['tooltip_html'], site_annotation_html) if part)
+                            for record in site_annotations:
+                                values = record.get('values') if isinstance(record.get('values'), dict) else {}
+                                details = '; '.join(f"{key}: {value}" for key, value in values.items() if str(value or '').strip())
+                                if details:
+                                    tooltip_plain_lines.append(f"Site {record.get('site_position')}: {details}")
+                            ptm_entry['tooltip'] = '\n'.join(tooltip_plain_lines)
                         outline_cols = dataset.get('outline_columns') or []
                         for idx, (_, fc_col) in enumerate(dataset['main_columns'], 1):
                             ptm_entry.setdefault(f'fc_color_{idx}', [128, 128, 128])
@@ -2047,7 +2154,7 @@ class PathwayProcessor:
                             outline_value = self._safe_float(row.get(outline_col)) if outline_col else None
                             ptm_entry[f'outline_fold_change_{idx}'] = outline_value
                             if outline_value is not None:
-                                ptm_entry[f'outline_color_{idx}'] = self.get_color(outline_value)
+                                ptm_entry[f'outline_color_{idx}'] = self.get_outline_color(outline_value)
 
                         if visualize:
                             pos_key = available_positions[i]
@@ -2090,30 +2197,16 @@ class PathwayProcessor:
                             symbol_size = 6
                             symbol_icon = None
                             if symbol_type:
-                                try:
-                                    ptm_type_idx = int(dataset_id.split('_')[1])
-                                    ptm_datasets = self.ptm_datasets
-                                    if ptm_type_idx < len(ptm_datasets):
-                                        symbol_dict = next(
-                                            (item[f"{symbol_type}_dict"] for item in ptm_datasets[dataset_id].get('ptm_symbol_list', []) if f"{symbol_type}_dict" in item),
-                                            None
-                                        )
-                                        if symbol_dict:
-                                            symbol = symbol_dict.get('symbol', '')
-                                            symbol_color = symbol_dict.get('symbol_color', [0, 0, 0])
-                                            # Anchor the symbol to the PTM shape center rather than per-side offsets.
-                                            symbol_x = shape_x
-                                            symbol_y = shape_y
-                                            symbol_font = symbol_dict.get('symbol_font', 'Arial')
-                                            symbol_size = symbol_dict.get('symbol_size', 6)
-                                            symbol_icon = _resolve_symbol_icon(symbol_dict)
-                                            _safe_debug_print(f"PTM {ptm_key}: symbol={symbol}, symbol_x={symbol_x}, symbol_y={symbol_y}, pos_key={pos_key}")
-                                        else:
-                                            _safe_debug_print(f"Warning: No symbol dict for {symbol_type} in dataset {dataset_id}")
-                                    else:
-                                        _safe_debug_print(f"Warning: ptm_type_idx {ptm_type_idx} out of range for ptm_datasets")
-                                except (IndexError, ValueError) as e:
-                                    _safe_debug_print(f"Error processing symbol for PTM {ptm_key}: {e}")
+                                symbol_dict = next(
+                                    (item[f"{symbol_type}_dict"] for item in dataset.get('ptm_symbol_list', []) if f"{symbol_type}_dict" in item),
+                                    None
+                                )
+                                if symbol_dict:
+                                    symbol = symbol_dict.get('symbol', '')
+                                    symbol_color = symbol_dict.get('symbol_color', [0, 0, 0])
+                                    symbol_font = symbol_dict.get('symbol_font', 'Arial')
+                                    symbol_size = symbol_dict.get('symbol_size', 6)
+                                    symbol_icon = _resolve_symbol_icon(symbol_dict)
                             ptm_entry['symbol'] = symbol
                             ptm_entry['symbol_icon'] = symbol_icon
                             ptm_entry['symbol_x'] = float(symbol_x)
@@ -2141,9 +2234,10 @@ class PathwayProcessor:
         if value is None or pd.isna(value):
             return None
         try:
-            return float(value)
+            number = float(value)
         except (TypeError, ValueError):
             return None
+        return number if math.isfinite(number) else None
 
     def _extract_ptm_override_block(self, ptm_dict):
         overrides = {}
@@ -2153,6 +2247,7 @@ class PathwayProcessor:
             if not isinstance(payload, dict):
                 continue
             override_entry = {
+                'placement_automatic': True,
                 'shape_x': payload.get('shape_x'),
                 'shape_y': payload.get('shape_y'),
                 'label_x': payload.get('label_x'),
@@ -2167,7 +2262,7 @@ class PathwayProcessor:
         return {
             key: value
             for key, value in overrides.items()
-            if any(coord is not None for coord in value.values())
+            if any(coord is not None for field, coord in value.items() if field != 'placement_automatic')
         }
 
     def _prefetch_ptm_summaries(self, uniprot_ids):
@@ -2212,22 +2307,31 @@ class PathwayProcessor:
             return ptm_entries
         max_display = self.settings.get('ptm_max_display', 4)
         for i, (_, row) in enumerate(ptm_sites.iterrows()):
-            if i >= max_display:
-                break
             dataset_id = row.get('dataset_id')
             dataset = self.ptm_datasets.get(dataset_id)
             if not dataset:
                 continue
+            observation = self._ptm_observations[row['_mk_observation_id']]
             site_column = dataset.get('site_column')
             ptm_label = ''
             if site_column and site_column in row and not pd.isna(row[site_column]):
                 ptm_label = str(row[site_column])
-            ptm_key = f"{uniprot_id}_{ptm_label}" if ptm_label else f"{uniprot_id}_ptm_{i}"
+            site_positions = parse_site_positions(ptm_label)
+            site_annotations = observation.to_dict()['site_annotations']
+            row_tooltip_columns = dataset.get('tooltip_columns', [])
+            if len(site_positions) > 1 and site_annotations:
+                row_tooltip_columns = [col for col in row_tooltip_columns if not str(col).startswith('PSP:')]
+            ptm_key = self._ptm_entry_key(uniprot_id, observation)
             ptm_entry = {
+                **ptm_observation_metadata(observation),
+                'measured_comparison_indices': list(dataset.get('measured_comparison_indices') or range(1, len(dataset.get('main_columns', [])) + 1)),
                 'ptm_type': dataset_id,
                 'uniprot_id': uniprot_id,
+                'visualize': i < max_display,
                 'shape': dataset.get('shape', 'Circle'),
                 'label': ptm_label,
+                'site_positions': site_positions,
+                'site_annotations': site_annotations,
                 'label_color': list(self.ptm_label_color),
                 'symbol_type': row.get('Phosphosite_Classification', 'none'),
                 'annotated': '+' if str(row.get('Phosphosite_Classification', 'none')).lower() != 'none' else '',
@@ -2239,9 +2343,17 @@ class PathwayProcessor:
                 'tooltip': '',
                 'tooltip_html': ''
             }
+            identity_keys = {
+                'residue_letter': ('T: Residue', 'T: Residue Letter', 'Residue', 'Residue Letter'),
+                'modification_type': ('T: PTM Type', 'T: Modification Type', 'PTM Type', 'Modification Type'),
+            }
+            for identity_field, candidates in identity_keys.items():
+                if identity_field != 'modification_type':
+                    ptm_entry[identity_field] = next((str(row.get(key) or '').strip() for key in candidates if str(row.get(key) or '').strip()), None)
+            ptm_entry['annotation_source'] = 'PhosphoSitePlus' if any(str(row.get(key) or '').strip() for key in ('PSP: MOD_RSD', 'PSP: regulatory_site')) else None
             tooltip_plain_lines = []
             tooltip_html_lines = []
-            for col in dataset.get('tooltip_columns', []):
+            for col in row_tooltip_columns:
                 label = str(col)
                 if col in row and not pd.isna(row[col]):
                     value = str(row[col])
@@ -2255,6 +2367,15 @@ class PathwayProcessor:
                 tooltip_html_lines.append(f"<strong>{safe_label}:</strong> {safe_value}")
             ptm_entry['tooltip'] = '\n'.join(tooltip_plain_lines)
             ptm_entry['tooltip_html'] = '<br/>'.join(tooltip_html_lines)
+            site_annotation_html = site_annotation_tooltip_html(site_annotations)
+            if site_annotation_html:
+                ptm_entry['tooltip_html'] = '<br/>'.join(part for part in (ptm_entry['tooltip_html'], site_annotation_html) if part)
+                for record in site_annotations:
+                    values = record.get('values') if isinstance(record.get('values'), dict) else {}
+                    details = '; '.join(f"{key}: {value}" for key, value in values.items() if str(value or '').strip())
+                    if details:
+                        tooltip_plain_lines.append(f"Site {record.get('site_position')}: {details}")
+                ptm_entry['tooltip'] = '\n'.join(tooltip_plain_lines)
             outline_cols = dataset.get('outline_columns') or []
             for idx, (_, fc_col) in enumerate(dataset.get('main_columns', []), 1):
                 ptm_entry.setdefault(f'fc_color_{idx}', [128, 128, 128])
@@ -2269,7 +2390,7 @@ class PathwayProcessor:
                 outline_value = self._safe_float(row.get(outline_col)) if outline_col else None
                 ptm_entry[f'outline_fold_change_{idx}'] = outline_value
                 if outline_value is not None:
-                    ptm_entry[f'outline_color_{idx}'] = self.get_color(outline_value)
+                    ptm_entry[f'outline_color_{idx}'] = self.get_outline_color(outline_value)
             symbol_type = ptm_entry['symbol_type']
             if symbol_type and str(symbol_type).lower() != 'none':
                 symbol_dict = next(
@@ -2318,10 +2439,13 @@ class PathwayProcessor:
                 'annotations': ','.join(f'\"{ann}\"' for ann in annotations if ann),
                 'PTMs': ptm_summary
             }
+            if self.ptm_only:
+                protein_entry.update(ptm_only_protein=True, tooltip=PTM_ONLY_PROTEIN_STATUS,
+                                     tooltip_html=PTM_ONLY_PROTEIN_STATUS)
             outline_cols = self.outline_columns or []
             use_black_outlines = bool(self.settings.get('use_black_protein_outlines', False))
             for idx, fc_col in enumerate(self.fold_change_columns, 1):
-                protein_entry[f'fc_color_{idx}'] = [128, 128, 128]
+                protein_entry[f'fc_color_{idx}'] = [255, 255, 255] if self.ptm_only else [128, 128, 128]
                 protein_entry[f'fold_change_{idx}'] = None
                 protein_entry[f'outline_color_{idx}'] = [0, 0, 0]
                 protein_entry[f'outline_fold_change_{idx}'] = None
@@ -2335,7 +2459,7 @@ class PathwayProcessor:
                 if use_black_outlines:
                     protein_entry[f'outline_color_{idx}'] = [0, 0, 0]
                 elif outline_value is not None:
-                    protein_entry[f'outline_color_{idx}'] = self.get_color(outline_value)
+                    protein_entry[f'outline_color_{idx}'] = self.get_outline_color(outline_value)
             catalog[uniprot_id] = protein_entry
         _safe_debug_print(
             "Built protein catalog: "
@@ -2371,6 +2495,7 @@ class PathwayProcessor:
             tooltip, tooltip_html = self._build_metabolite_tooltip(match_payload)
             entry = {
                 'hmdb_id': str(ref.get('accession') or hmdb_raw or '').strip(),
+                'measured_comparison_indices': list(self.metabolite_config.get('measured_comparison_indices') or range(1, len(self.metabolite_main_columns) + 1)),
                 'display_label': display_label,
                 'wikipedia_id': _display_metabolite_name(ref.get('wikipedia_id') or ''),
                 'kegg_id': str(ref.get('kegg_id') or '').strip(),
@@ -2383,6 +2508,10 @@ class PathwayProcessor:
                 fc_value = self._safe_float(row_map.get(fc_col))
                 entry[f'fold_change_{idx}'] = fc_value
                 entry[f'fc_color_{idx}'] = self.get_color(fc_value) if fc_value is not None else [128, 128, 128]
+                outline_col = self.metabolite_outline_columns[idx - 1] if idx - 1 < len(self.metabolite_outline_columns) else None
+                outline_value = self._safe_float(row_map.get(outline_col)) if outline_col else None
+                entry[f'outline_fold_change_{idx}'] = outline_value
+                entry[f'outline_color_{idx}'] = self.get_outline_color(outline_value) if outline_value is not None else [0, 0, 0]
             catalog[entry['hmdb_id'] or hmdb_key] = entry
         return catalog
 
@@ -2512,18 +2641,21 @@ DEFAULT_SETTINGS = {
     'show_background_image': True,
     'display_types': ['prot_box'],
     'show_groups': False,
-    'show_multi_protein_indicator': True,
+    'show_multi_protein_indicator': False,
     'show_arrows': True,
     'show_text_boxes': True,
     'debug_mode': False,
-    'negative_color': (179, 21, 41),
-    'positive_color': (16, 101, 171),
+    'negative_color': (2, 81, 150),
+    'positive_color': (253, 179, 56),
+    'significance_outline_color': (179, 40, 48),
     'max_negative': -2,
     'max_positive': 2,
+    'outline_use_node_gradient': True,
+    'outline_gradient_stops': [],
     'gradient_stops': [
-        {'value': -2.0, 'color': [179, 21, 41]},
+        {'value': -2.0, 'color': [2, 81, 150]},
         {'value': 0.0, 'color': [255, 255, 255]},
-        {'value': 2.0, 'color': [16, 101, 171]},
+        {'value': 2.0, 'color': [253, 179, 56]},
     ],
     'prot_label_font': 'Arial',
     'prot_label_size': 9,
@@ -2537,7 +2669,8 @@ DEFAULT_SETTINGS = {
     'use_black_protein_outlines': False,
     'temporal_mode': False,
     'protein_tooltip_columns': ['Gene Symbol', 'Uniprot_ID', 'ER+_Est-_x-y_TNBC'],
-    'use_original_protbox_size': True
+    'use_original_protbox_size': True,
+    'use_original_wiki_metabolite_shapes': True,
 }
 
 DEFAULT_DATA = {
