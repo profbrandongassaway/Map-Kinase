@@ -173,7 +173,10 @@ def shared_resources():
     share one mapper and pathway load, freed when the block ends."""
     previous=getattr(_RUN_RESOURCES,'loaded',None);_RUN_RESOURCES.loaded={}
     try:yield
-    finally:_RUN_RESOURCES.loaded=previous
+    finally:
+        _RUN_RESOURCES.loaded=previous
+        # Hand the run's freed memory back to the system now (Linux only).
+        from MapKinase_WebApp.memory_release import release;release(collect=True)
 
 
 def _load_resources(repo,organism,databases):

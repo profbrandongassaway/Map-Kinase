@@ -244,7 +244,11 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
         except (KeyError, TypeError, ValueError):
             pass
     # Embed the full JSON (including any 'kegg_bg_image' and preview settings) for the client
-    data_script = f"""<script type="application/json" id="pathway-data">{_safe_json_dumps(json_data)}</script>"""
+    # The protein catalog goes out once, in its own block below; repeating it here
+    # doubled every pathway page (about 5.5 MB for Aldehoff) and the server memory
+    # used to send it.
+    embedded_data = {key: value for key, value in json_data.items() if key != '_global_protein_catalog'}
+    data_script = f"""<script type="application/json" id="pathway-data">{_safe_json_dumps(embedded_data)}</script>"""
     catalog_script = f"""<script type="application/json" id="global-protein-catalog">{_safe_json_dumps(catalog_data)}</script>"""
     metabolite_catalog_script = f"""<script type="application/json" id="global-metabolite-catalog">{_safe_json_dumps(metabolite_catalog_data)}</script>"""
     svg_js = f"""

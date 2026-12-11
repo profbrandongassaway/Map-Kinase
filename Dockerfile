@@ -7,9 +7,13 @@ FROM python:3.12-slim AS runtime
 
 # MALLOC_ARENA_MAX: fewer glibc malloc arenas keeps a threaded app's memory
 # from growing per thread (the server allows 512 Mi).
+# PYTHONMALLOC=malloc: Python's small objects use glibc malloc too, so the
+# app's periodic malloc_trim (memory_release.py) can return freed memory;
+# Python's own allocator keeps partly used blocks after big jobs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     MALLOC_ARENA_MAX=2 \
+    PYTHONMALLOC=malloc \
     M5_HOST=0.0.0.0 \
     M5_PORT=8080
 
