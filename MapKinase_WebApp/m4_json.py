@@ -262,8 +262,19 @@ def _split_metabolite_values(value):
     return [text]
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
+def _hmdb_store(csv_path):
+    # The lookups are read from an SQLite file on disk; loading the ~350 MB CSV into memory needs over 1 GB.
+    from MapKinase_WebApp.hmdb_lookup import open_store
+    try:
+        return open_store(csv_path)
+    except Exception as exc:
+        print(f"Warning: could not load HMDB metabolite reference {csv_path}: {exc}")
+        return None
+
+
 def _load_hmdb_metabolite_reference():
+    """Return (unused empty frame, accession lookup); the lookup has a dict-style ``get``."""
     if not HMDB_METABOLITES_PARSED_FILE.exists():
         warnings.warn(
             f"HMDB metabolite reference is unavailable: {HMDB_METABOLITES_PARSED_FILE}. "
@@ -272,70 +283,23 @@ def _load_hmdb_metabolite_reference():
             stacklevel=2,
         )
         return pd.DataFrame(), {}
-    try:
-        df = pd.read_csv(HMDB_METABOLITES_PARSED_FILE, dtype=str).fillna("")
-    except Exception as exc:
-        print(f"Warning: could not load HMDB metabolite reference {HMDB_METABOLITES_PARSED_FILE}: {exc}")
-        return pd.DataFrame(), {}
-    hmdb_map = {}
-    for _, row in df.iterrows():
-        accession = str(row.get("accession", "") or "").strip()
-        for candidate in [accession, * _split_metabolite_values(row.get("secondary_accessions", ""))]:
-            key = _normalize_metabolite_token(candidate)
-            if key and key not in hmdb_map:
-                hmdb_map[key] = row.to_dict()
-    return df, hmdb_map
+    from MapKinase_WebApp.hmdb_lookup import AccessionLookup
+    store = _hmdb_store(HMDB_METABOLITES_PARSED_FILE)
+    return pd.DataFrame(), (AccessionLookup(store) if store else {})
+
+
+_load_hmdb_metabolite_reference.cache_clear = _hmdb_store.cache_clear
 
 
 @lru_cache(maxsize=4)
 def _build_cached_reference_metabolite_index(source_name):
+    """Return a name/ID lookup for one pathway source; it has a dict-style ``get``."""
     source = str(source_name or 'kegg').lower()
-    ref_df, _ = _load_hmdb_metabolite_reference()
-    if ref_df is None or ref_df.empty:
+    if not HMDB_METABOLITES_PARSED_FILE.exists():
         return {}
-    index = {}
-    for _, row in ref_df.iterrows():
-        ref = row.to_dict()
-        accession = str(ref.get('accession', '') or '').strip()
-        display_label = _display_metabolite_name(ref.get('wikipedia_id') or ref.get('name') or accession)
-        native_keys = set()
-        if source == 'kegg':
-            for raw_id in _split_metabolite_values(ref.get('kegg_id', '')):
-                key = _normalize_metabolite_token(raw_id)
-                if key:
-                    native_keys.add(key)
-        if source == 'wikipathways':
-            for raw_name in _split_metabolite_values(ref.get('wikipedia_id', '')):
-                key = _normalize_metabolite_token(raw_name)
-                if key:
-                    native_keys.add(key)
-        for raw_name in [ref.get('name', ''), ref.get('wikipedia_id', ''), *_split_metabolite_values(ref.get('synonyms', ''))]:
-            key = _normalize_metabolite_token(raw_name)
-            if key:
-                native_keys.add(key)
-        for raw_id in [
-            ref.get('chebi_id', ''),
-            ref.get('pubchem_compound_id', ''),
-            ref.get('drugbank_id', ''),
-            ref.get('foodb_id', ''),
-        ]:
-            key = _normalize_metabolite_token(raw_id)
-            if key:
-                native_keys.add(key)
-        if not native_keys:
-            continue
-        match_payload = {
-            'hmdb_id': accession,
-            'display_label': display_label,
-            'pathway_ids': sorted(native_keys),
-            'reference': ref,
-            'row_map': {},
-        }
-        for native_key in native_keys:
-            existing = index.get(native_key)
-            if not existing or (not existing.get('display_label') and display_label):
-                index[native_key] = match_payload
-    return index
+    from MapKinase_WebApp.hmdb_lookup import NameIndex
+    store = _hmdb_store(HMDB_METABOLITES_PARSED_FILE)
+    return NameIndex(store, source) if store else {}
 
 def parse_exceptions_file(file_path='exceptions_file.txt'):
     exceptions = {

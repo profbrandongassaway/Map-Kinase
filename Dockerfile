@@ -22,6 +22,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=appuser:appuser . /app
 
+# Build the on-disk HMDB lookup now, so the running app never loads the ~350 MB CSV into memory.
+RUN python -m MapKinase_WebApp.hmdb_lookup
+
 RUN mkdir -p /app/cache \
     && chgrp -R 0 /app \
     && chmod -R g=u /app
