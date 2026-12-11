@@ -60,8 +60,8 @@ class HumanMapper:
                 self.up[accession].update(self.symbols[name] or {'SYMBOL:' + name})
             for name in names:
                 self.symbols[name].update(self.up[accession])
-                for gene in self.up[accession]:
-                    self.gene_symbols[gene].add(name)
+        # primary only feeds up/symbols above, and gene_symbols was never read; keeping them cost ~30 MB.
+        self.primary = defaultdict(set)
 
     def accession_genes(self, accession):
         found = self.up.get(accession, set())

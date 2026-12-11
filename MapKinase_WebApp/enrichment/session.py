@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict,dataclass
 import hashlib,json,math,threading
-from .service import Config,MeasurementInput,from_table,enrich
+from .service import Config,MeasurementInput,from_table,enrich,shared_resources
 from MapKinase_WebApp.mk_selection_rules import comparison_headers
 
 # One running native analysis per process; waiting sessions do not occupy workers
@@ -49,20 +49,22 @@ def enrich_independent(*,protein=None,ptm_datasets=(),comparisons=None,organism=
     result={'rows':[],'details':[],'provenance':{'datasets':{}}}
     jobs=[('protein',None,protein)] if protein is not None else []
     jobs.extend(('ptm',d,d['input']) for d in ptm_datasets)
-    for kind,dataset,data in jobs:
-        if cancelled and cancelled():raise InterruptedError('Enrichment cancelled')
-        part=enrich(protein=data if kind=='protein' else None,ptm=data if kind=='ptm' else None,
-                    comparisons=data.comparisons,organism=organism,databases=('kegg','wikipathways','cst'),
-                    config=config,cancelled=cancelled)
-        for row in part['rows']:
-            if row['analysis_type']==kind:
-                row['dataset_id']=dataset['id'] if dataset else None
-                result['rows'].append(row)
-        for detail in part['details']:
-            if detail['analysis_type']==kind:
-                detail['dataset_id']=dataset['id'] if dataset else None
-                result['details'].append(detail)
-        result['provenance']['datasets'][dataset['id'] if dataset else 'protein']=part['provenance']
+    # Every dataset in this run shares one mapper and pathway load, freed when the run ends.
+    with shared_resources():
+        for kind,dataset,data in jobs:
+            if cancelled and cancelled():raise InterruptedError('Enrichment cancelled')
+            part=enrich(protein=data if kind=='protein' else None,ptm=data if kind=='ptm' else None,
+                        comparisons=data.comparisons,organism=organism,databases=('kegg','wikipathways','cst'),
+                        config=config,cancelled=cancelled)
+            for row in part['rows']:
+                if row['analysis_type']==kind:
+                    row['dataset_id']=dataset['id'] if dataset else None
+                    result['rows'].append(row)
+            for detail in part['details']:
+                if detail['analysis_type']==kind:
+                    detail['dataset_id']=dataset['id'] if dataset else None
+                    result['details'].append(detail)
+            result['provenance']['datasets'][dataset['id'] if dataset else 'protein']=part['provenance']
     return result
 
 

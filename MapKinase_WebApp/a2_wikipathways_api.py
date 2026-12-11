@@ -1,5 +1,8 @@
 import csv
 import io
+import threading
+from array import array
+from bisect import bisect_right
 import os
 import re
 import sys
@@ -42,6 +45,7 @@ def _extract_species_from_gpml(gpml_content: str) -> str:
     return ""
 
 _ID_MAPPING_CACHE: dict[str, dict | None] = {}
+_ID_MAPPING_LOCK = threading.Lock()
 _PYWIKIPATHWAYS_CLIENT: tuple | None = None
 
 
@@ -68,15 +72,93 @@ def _resolve_id_mapping_table(species_code: str) -> Path | None:
     return None
 
 
+class _MappingColumn:
+    """One mapping-table column, stored compactly as a single string.
+
+    Cells are kept in row order (blank for empty or "na" cells), separated by
+    newlines, with ``offsets[i]`` marking where row ``i`` starts. Storing 83k
+    rows x 34 columns as per-row dicts took ~160 MB; this takes ~1/5 of that.
+    """
+
+    _SEPARATOR = "\n"
+
+    def __init__(self) -> None:
+        self._parts: list[str] | None = []
+        self.text = ""
+        self.offsets = array("q")
+        self._length = 0
+
+    def append(self, cell: str) -> None:
+        self.offsets.append(self._length)
+        self._parts.append(cell)
+        self._length += len(cell) + 1
+
+    def finish(self) -> None:
+        self.offsets.append(self._length)
+        self.text = self._SEPARATOR.join(self._parts) + self._SEPARATOR
+        self._parts = None
+
+    def cell(self, row: int) -> str:
+        return self.text[self.offsets[row]:self.offsets[row + 1] - 1]
+
+    def __len__(self) -> int:
+        return len(self.offsets) - 1
+
+    def first_row_matching(self, pattern: "re.Pattern[str]", xid: str) -> int | None:
+        """Index of the first row whose cell contains ``pattern``, as a scan of the cells in order would find."""
+        if self._SEPARATOR in xid:
+            for row in range(len(self)):
+                cell = self.cell(row)
+                if cell and pattern.search(cell):
+                    return row
+            return None
+        found = pattern.search(self.text)
+        return None if found is None else bisect_right(self.offsets, found.start()) - 1
+
+
+class _LazyColumnIndex:
+    """Exact-token lookup per column (token -> UniProt), built the first time a column is used."""
+
+    def __init__(self, mapping: dict) -> None:
+        self._mapping = mapping
+        self._built: dict[str, dict[str, str]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, col_key: str, default=None):
+        col_name = self._mapping["columns"].get(col_key)
+        if not col_name:
+            return default
+        with self._lock:
+            if col_key not in self._built:
+                index: dict[str, str] = {}
+                if col_name != self._mapping["uniprot_col"]:
+                    column = self._mapping["cells"][col_name]
+                    for row, uni in enumerate(self._mapping["unis"]):
+                        cell = column.cell(row)
+                        if not cell:
+                            continue
+                        for token in re.split(r"[;,\s]+", cell):
+                            tok = token.strip()
+                            if tok and tok.lower() != "na":
+                                index.setdefault(tok, uni)
+                self._built[col_key] = index
+            return self._built[col_key]
+
+
 def _load_id_mapping_table(species_code: str) -> dict | None:
     key = (species_code or "").strip().lower()
     if not key:
         return None
-    if key in _ID_MAPPING_CACHE:
-        return _ID_MAPPING_CACHE[key]
+    with _ID_MAPPING_LOCK:
+        if key in _ID_MAPPING_CACHE:
+            return _ID_MAPPING_CACHE[key]
+        _ID_MAPPING_CACHE[key] = mapping = _read_id_mapping_table(key)
+        return mapping
+
+
+def _read_id_mapping_table(key: str) -> dict | None:
     path = _resolve_id_mapping_table(key)
     if path is None:
-        _ID_MAPPING_CACHE[key] = None
         return None
     try:
         with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
@@ -87,7 +169,6 @@ def _load_id_mapping_table(species_code: str) -> dict | None:
             ]
             fieldnames = [f for f in cleaned_fieldnames if f]
             if not fieldnames:
-                _ID_MAPPING_CACHE[key] = None
                 return None
 
             def _normalize_col(name: str) -> str:
@@ -97,62 +178,41 @@ def _load_id_mapping_table(species_code: str) -> dict | None:
 
             uniprot_col = next((col for col in fieldnames if "uniprot" in col.lower()), fieldnames[0])
             columns = {_normalize_col(col): col for col in fieldnames}
-            index: dict[str, dict[str, str]] = {col_key: {} for col_key in columns}
-            rows: list[tuple[str, dict[str, str]]] = []
+            # A repeated column name keeps its last value in the row, as a dict of the row would.
+            last_position = {name: idx for idx, name in enumerate(cleaned_fieldnames) if name}
+            uniprot_position = last_position[uniprot_col]
+            cells = {name: _MappingColumn() for name in set(columns.values())}
+            unis: list[str] = []
 
             for raw_row in reader:
                 if not isinstance(raw_row, list):
                     continue
-                if len(raw_row) < len(cleaned_fieldnames):
-                    raw_row = list(raw_row) + [""] * (len(cleaned_fieldnames) - len(raw_row))
-                normalized_row = {}
-                for idx, col_name in enumerate(cleaned_fieldnames):
-                    if not col_name:
-                        continue
-                    normalized_row[col_name] = raw_row[idx] if idx < len(raw_row) else ""
-                uni = str(normalized_row.get(uniprot_col) or "").strip()
+                uni = (raw_row[uniprot_position] if uniprot_position < len(raw_row) else "").strip()
                 # Some mapping tables repeat a header-like row at the top; ignore it.
                 if not uni or uni.lower() in {"na", "uniprotid", "uniprot_id"}:
                     continue
-                rows.append((uni, normalized_row))
-                for col_key, col_name in columns.items():
-                    if col_name == uniprot_col:
-                        continue
-                    cell = str(normalized_row.get(col_name) or "").strip()
-                    if not cell or cell.lower() == "na":
-                        continue
-                    for token in re.split(r"[;,\s]+", cell):
-                        tok = token.strip()
-                        if not tok or tok.lower() == "na":
-                            continue
-                        index[col_key].setdefault(tok, uni)
+                unis.append(uni)
+                for name, column in cells.items():
+                    position = last_position[name]
+                    cell = (raw_row[position] if position < len(raw_row) else "").strip()
+                    column.append("" if cell.lower() == "na" else cell)
+            for column in cells.values():
+                column.finish()
 
-            # Add a few normalized aliases so database names from GPML match the table reliably.
-            alias_pairs = {
-                "entrez gene": ["entrez", "entrezgene"],
-                "ensembl transcript": ["ensembl transcript", "ensembltranscript"],
-                "ensembl protein": ["ensembl protein", "ensemblprotein"],
-                "ensembl gene": ["ensembl gene", "ensemblgene"],
-                "kegg genes": ["kegg genes", "kegg gene id", "kegg gene"],
-            }
-            for canonical, aliases in alias_pairs.items():
-                if canonical in index:
-                    for alias in aliases:
-                        index.setdefault(alias, index[canonical])
-
+            # GPML database aliases (for example "entrez") need no entries: lookups only use
+            # keys that are real column names.
             mapping = {
                 "path": path,
                 "uniprot_col": uniprot_col,
                 "columns": columns,
-                "index": index,
-                "rows": rows,
+                "unis": unis,
+                "cells": cells,
             }
-            _ID_MAPPING_CACHE[key] = mapping
-            print(f"Loaded ID mapping table: {path.name} ({len(rows)} rows)")
+            mapping["index"] = _LazyColumnIndex(mapping)
+            print(f"Loaded ID mapping table: {path.name} ({len(unis)} rows)")
             return mapping
     except Exception as exc:
         print(f"Warning: failed to load ID mapping table '{path}': {exc}")
-    _ID_MAPPING_CACHE[key] = None
     return None
 
 
@@ -177,19 +237,16 @@ def _lookup_uniprot_from_table(mapping: dict, db: str, xid: str) -> str | None:
         col = columns.get(key)
         if not col:
             continue
-        index = mapping.get("index", {}).get(key, {})
+        index = mapping["index"].get(key, {})
         if xid_clean in index:
             return index[xid_clean]
         try:
             pattern = re.compile(rf"(?<!\w){re.escape(xid_clean)}(?!\w)")
         except re.error:
             return None
-        for uni, row in mapping.get("rows", []):
-            cell = (row.get(col) or "").strip()
-            if not cell or cell.lower() == "na":
-                continue
-            if pattern.search(cell):
-                return uni
+        row = mapping["cells"][col].first_row_matching(pattern, xid_clean)
+        if row is not None:
+            return mapping["unis"][row]
     return None
 
 
