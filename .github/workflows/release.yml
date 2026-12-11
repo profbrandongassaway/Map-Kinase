@@ -22,7 +22,8 @@ jobs:
       IMAGE_NAME: quay.byu.edu/chem/mapkinase
     steps:
       - name: Setup git
-        run: sudo apt-get update && sudo apt-get install -y git
+        # git-lfs lets the checkout fetch the HMDB reference stored with Git LFS.
+        run: sudo apt-get update && sudo apt-get install -y git git-lfs
 
       - name: Check out
         uses: actions/checkout@v6
