@@ -66,6 +66,23 @@ from MapKinase_WebApp.mk_species_filter import filter_dataset_rows, load_species
 from MapKinase_WebApp.mk_runtime_env import env_truthy, is_production_mode, runtime_environment
 from MapKinase_WebApp.d2_psp_regulatorysites import load_regulatory_sites
 from MapKinase_WebApp.d2_psp_kinasesubstrates import load_kinase_substrate_map
+
+# The PSP files have ~20 columns per row; the annotators read only these. Keeping just
+# them (non-empty, repeated text stored once) cuts the cached tables from ~56 MB.
+_PSP_REGULATORY_FIELDS = ("DOMAIN", "ON_FUNCTION", "ON_PROCESS", "ON_PROT_INTERACT", "ON_OTHER_INTERACT", "NOTES", "MOD_RSD")
+_PSP_KINASE_FIELDS = ("KINASE", "KIN_ACC_ID", "IN_VIVO_RXN", "IN_VITRO_RXN")
+
+
+def _slim_psp_records(table, fields):
+    def slim(record):
+        if not isinstance(record, dict):
+            return record
+        return {field: sys.intern(value) if isinstance(value, str) else value
+                for field in fields if (value := record.get(field)) not in (None, "")}
+    return {key: [slim(item) for item in value] if isinstance(value, list) else slim(value)
+            for key, value in (table or {}).items()}
+
+
 from MapKinase_WebApp.mk_ptm_annotations import annotate_selected_ptm_dataset
 from MapKinase_WebApp.mk_ptm_datasets import PTM_INPUT_SLOTS, combined_ptm_table, merge_protein_tables, ptm_engine_configs, ptm_only_protein_table, ptm_supplement_protein_table, unmeasured_protein_table
 from MapKinase_WebApp.mk_custom_ptm_layout import sanitize_ptm_layout, layout_from_snapshot, apply_ranked_ptm_layout
@@ -9289,13 +9306,13 @@ def server(input, output, session):  # type: ignore[override]
     def _get_psp_map():
         cached = psp_cache.get("data")
         if not cached:
-            psp_cache["data"] = load_regulatory_sites(BASE_DIR)
+            psp_cache["data"] = _slim_psp_records(load_regulatory_sites(BASE_DIR), _PSP_REGULATORY_FIELDS)
         return psp_cache.get("data") or {}
 
     def _get_psp_ks_map():
         cached = psp_cache.get("ks")
         if not cached:
-            psp_cache["ks"] = load_kinase_substrate_map(BASE_DIR)
+            psp_cache["ks"] = _slim_psp_records(load_kinase_substrate_map(BASE_DIR), _PSP_KINASE_FIELDS)
         return psp_cache.get("ks") or {}
 
     def _get_kegg_map(species_code: str):
