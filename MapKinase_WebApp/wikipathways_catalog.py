@@ -8,17 +8,30 @@ unchanged. The Docker build writes them ahead of time (``prebuild``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
 from pathlib import Path
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+
+_SIGNATURES: dict[tuple, str] = {}
 
 
 def _signature(index_path: Path) -> str:
+    # Based on the file's content, not its modification time: copying files into a
+    # Docker image can change the timestamp, which made the prebuilt catalog look
+    # stale on the server and forced the 500 MB parse there.
     stat = index_path.stat()
-    return f"{FORMAT_VERSION}:{stat.st_size}:{stat.st_mtime_ns}"
+    key = (str(index_path), stat.st_size, stat.st_mtime_ns)
+    if key not in _SIGNATURES:
+        digest = hashlib.sha256()
+        with index_path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        _SIGNATURES[key] = f"{FORMAT_VERSION}:{stat.st_size}:{digest.hexdigest()}"
+    return _SIGNATURES[key]
 
 
 def _candidates(index_path: Path):

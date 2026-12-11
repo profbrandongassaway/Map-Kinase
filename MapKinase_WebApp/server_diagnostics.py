@@ -161,6 +161,21 @@ class _Tee(io.TextIOBase):
     def flush(self):
         return self._stream.flush()
 
+    # TextIOBase defines these itself, so __getattr__ would never forward them.
+    @property
+    def encoding(self):
+        return getattr(self._stream, "encoding", None)
+
+    @property
+    def errors(self):
+        return getattr(self._stream, "errors", None)
+
+    def isatty(self):
+        return self._stream.isatty()
+
+    def fileno(self):
+        return self._stream.fileno()
+
     def __getattr__(self, name):
         return getattr(self._stream, name)
 
