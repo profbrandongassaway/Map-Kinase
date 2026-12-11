@@ -7,10 +7,24 @@ No experimental modules are imported at runtime. No significance inference.
 import time
 import numpy as np
 from scipy.sparse import csr_matrix
-from scipy.stats import rankdata
+
+def rankdata(values):
+    """Average ranks of finite values, as scipy.stats.rankdata(method="average").
+
+    Computed with numpy because importing scipy.stats costs the server ~40 MB.
+    """
+    arr = np.ravel(np.asarray(values))
+    sorter = np.argsort(arr, kind="mergesort")
+    inverse = np.empty(sorter.size, dtype=np.intp)
+    inverse[sorter] = np.arange(sorter.size, dtype=np.intp)
+    arr = arr[sorter]
+    first = np.r_[True, arr[1:] != arr[:-1]]
+    dense = first.cumsum()[inverse]
+    bounds = np.r_[np.nonzero(first)[0], len(first)]
+    return .5 * (bounds[dense] + bounds[dense - 1] + 1)
 
 def normalize(values):
-    return 10000 * rankdata(values, method="average") / len(values)
+    return 10000 * rankdata(values) / len(values)
 
 def expression_scores(x, gids, matrix, weight=.75, correl='z.score'):
     """Correctly align weights with ordered hits; input is already normalized."""

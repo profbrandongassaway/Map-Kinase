@@ -38,6 +38,7 @@ from MapKinase_WebApp.m4_json import (
 )
 from MapKinase_WebApp.a1_factory import get_pathway_api
 from MapKinase_WebApp.m2_protein_catalog import build_global_protein_catalog, ensure_global_protein_catalog
+from MapKinase_WebApp.wikipathways_catalog import index_rows as wikipathways_index_rows
 from MapKinase_WebApp.m1_file_processor import is_finite_measurement_value, validate_session_upload
 from MapKinase_WebApp.mk_security_limits import (
     MAX_RUNS_PER_MINUTE,
@@ -551,26 +552,21 @@ def _load_wikipathways_catalog_from_local_index(organism: str, fallback: Optiona
     if not index_path.exists():
         return []
     try:
-        payload = json.loads(index_path.read_text(encoding="utf-8"))
+        # Reads saved ID/name rows; parsing the full index here briefly needs ~500 MB.
+        catalog = wikipathways_index_rows(index_path)
     except Exception as exc:
         print(f"Warning: failed to read local WikiPathways index '{index_path.name}': {exc}")
         return []
-    pathways = payload.get("pathways") if isinstance(payload, dict) else None
-    if not isinstance(pathways, list):
+    if not catalog["has_pathways"]:
         return []
-    meta = payload.get("meta") if isinstance(payload, dict) else {}
     species_name = ""
-    if isinstance(meta, dict):
-        species_name = str(meta.get("species") or organism or fallback or "").strip()
+    if catalog["meta_is_dict"]:
+        species_name = str(catalog["meta_species"] or organism or fallback or "").strip()
     options: List[Dict[str, str]] = []
-    for row in pathways:
-        if not isinstance(row, dict):
-            continue
-        path_id = str(row.get("pathway_id") or row.get("id") or row.get("wpid") or "").strip().upper()
-        name = str(row.get("name") or "").strip()
+    for path_id, name, row_species in catalog["rows"]:
         if not path_id or not name:
             continue
-        org = str(row.get("species") or species_name).strip()
+        org = str(row_species or species_name).strip()
         label = f"{path_id} | {name}"
         if org:
             label = f"{label} ({org})"

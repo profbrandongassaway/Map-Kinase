@@ -5,8 +5,11 @@
 ############################
 FROM python:3.12-slim AS runtime
 
+# MALLOC_ARENA_MAX: fewer glibc malloc arenas keeps a threaded app's memory
+# from growing per thread (the server allows 512 Mi).
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
     M5_HOST=0.0.0.0 \
     M5_PORT=8080
 
@@ -22,8 +25,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=appuser:appuser . /app
 
-# Build the on-disk HMDB lookup now, so the running app never loads the ~350 MB CSV into memory.
-RUN python -m MapKinase_WebApp.hmdb_lookup
+# Prepare reference data now, so the running app stays within its memory limit:
+# the on-disk HMDB lookup (instead of loading the ~350 MB CSV), and the parsed
+# pathway memberships and WikiPathways dropdown rows (instead of parsing the
+# large pathway index files).
+RUN python -m MapKinase_WebApp.hmdb_lookup \
+    && python -c "from MapKinase_WebApp.enrichment.pathways import prebuild; prebuild()" \
+    && python -m MapKinase_WebApp.wikipathways_catalog
 
 RUN mkdir -p /app/cache \
     && chgrp -R 0 /app \

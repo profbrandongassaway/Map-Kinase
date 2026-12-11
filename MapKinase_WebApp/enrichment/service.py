@@ -1,13 +1,15 @@
 """Session-owned protein GC-max and PTM GCR analyses, independent of viewer state.
 
 Inputs are validated signed fold changes, never intensities or UI node lists.
-No global caches, workers, file writes, statistical significance or imputation.
+No global caches, workers, statistical significance or imputation. The only
+file writes are pathways.py saving parsed index memberships for reuse.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass,asdict
 from pathlib import Path
 from copy import deepcopy
 from collections import Counter
-import hashlib,json,math
+import hashlib,json,math,threading
 import numpy as np
 from scipy.sparse import csr_matrix
 from MapKinase_WebApp.mk_selection_rules import comparison_headers,aligned_columns,finite_value
@@ -162,6 +164,26 @@ def rank_results(rows, databases=None):
     return result
 
 
+_RUN_RESOURCES=threading.local()
+
+
+@contextmanager
+def shared_resources():
+    """Inside this block, enrich() calls on this thread that load their own resources
+    share one mapper and pathway load, freed when the block ends."""
+    previous=getattr(_RUN_RESOURCES,'loaded',None);_RUN_RESOURCES.loaded={}
+    try:yield
+    finally:_RUN_RESOURCES.loaded=previous
+
+
+def _load_resources(repo,organism,databases):
+    loaded=getattr(_RUN_RESOURCES,'loaded',None);key=(str(repo),organism,databases)
+    if loaded is not None and key in loaded:return loaded[key]
+    mapper=Mapper(repo,organism);paths,resource_provenance,node_audit=load_pathways(repo,mapper,databases,organism)
+    if loaded is not None:loaded[key]=(mapper,paths,resource_provenance,node_audit)
+    return mapper,paths,resource_provenance,node_audit
+
+
 def enrich(*, protein=None,ptm=None,comparisons=None,organism='hsa',databases=('kegg','wikipathways'),
            config=None,repo=None,cancelled=None,resources=None):
     """Return rows, per-analysis details and input/mapping provenance.
@@ -186,7 +208,7 @@ def enrich(*, protein=None,ptm=None,comparisons=None,organism='hsa',databases=('
     if sum(len(d.records)*sum(n in d.comparisons for n in names) for d in inputs.values() if d is not None)>config.max_feature_comparisons:raise ValueError('Combined feature/comparison limit exceeded')
     if resources is None:
         repo=Path(repo) if repo is not None else Path(__file__).resolve().parents[2]
-        mapper=Mapper(repo,organism);paths,resource_provenance,node_audit=load_pathways(repo,mapper,databases,organism)
+        mapper,paths,resource_provenance,node_audit=_load_resources(repo,organism,databases)
     else:
         mapper,paths=resources;resource_provenance=[];node_audit=[]
         if mapper.organism!=organism:raise ValueError('Mapping organism mismatch')

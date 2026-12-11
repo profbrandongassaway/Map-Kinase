@@ -58,3 +58,5 @@
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
 stored_pathways/hmdb_metabolites_parsed.csv filter=lfs diff=lfs merge=lfs -text
+# Pinned third-party files checked by SHA-256 in the validation suite: never convert line endings.
+validation_artifacts/test_dependencies/vendor/** -text
