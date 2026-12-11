@@ -62,10 +62,15 @@ def workflow(page,output,check):
     for rank,(dx,dy) in enumerate(((12,-18),(-15,-25),(20,18))):
         drag(page,bodies.nth(rank),dx,dy)
     before=read_positions(page,'web')
+    # Users export through the Download Diagram window, which clicks the hidden export button.
+    page.locator('[data-mk-download-diagram="web"]:visible').first.click()
     with page.expect_download() as event:
-        page.locator('#web_export_custom_pathway').click()
+        page.locator('.mk-es-custom:visible').click()
     path=output/'custom-export.json'
     event.value.save_as(str(path))
+    # The window stays open after an export; close it before moving on.
+    page.locator('.mk-es-close').click()
+    page.locator('.mk-es-overlay').wait_for(state='detached',timeout=10000)
     exported=json.loads(path.read_text())
     saved=exported['protbox_data'][0]['ptm_layout']
     check('Custom export retains all visible PTM rank positions',saved['placements'],sanitize_ptm_layout(before['layout'])['placements'])

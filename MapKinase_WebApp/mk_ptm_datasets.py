@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from MapKinase_WebApp.mk_ptm_types import normalize_ptm_type
 from MapKinase_WebApp.mk_selection_rules import (
-    PTM_ONLY_PROTEIN_COLUMN, comparison_headers, decode_site_annotations, is_regulatory,
+    PTM_ONLY_PROTEIN_COLUMN, PTM_SUPPLEMENT_PROTEIN_COLUMN, comparison_headers, decode_site_annotations, is_regulatory,
     parse_site_positions, site_priority,
 )
 
@@ -32,21 +32,89 @@ def single_ptm_accession(value):
     return next(iter(accessions)) if len(accessions) == 1 else ""
 
 
+_MISSING_GENE = {"", "na", "n/a", "nan", "none", "null", "<na>"}
+
+
+def ptm_protein_labels(datasets):
+    """Protein labels from the PTM files' Gene Name columns, by UniProt ID.
+
+    PTMs belong to a protein by UniProt ID alone. When they disagree on the gene
+    name, the first name alphabetically (ignoring letter case) is the label.
+    Accessions without any gene name are returned with their UniProt ID as label.
+    Rows listing several accessions in one cell are skipped (no single protein).
+    """
+    names = {}
+    for dataset in datasets:
+        headers = list(dataset["headers"])
+        gene_column = dataset.get("gene_column")
+        gene_index = headers.index(gene_column) if gene_column in headers else None
+        for row in dataset["rows"]:
+            accession = single_ptm_accession(row[0])
+            if not accession:
+                continue
+            name = str(row[gene_index] if gene_index is not None else "").strip()
+            if name.casefold() in _MISSING_GENE:
+                names.setdefault(accession, None)
+                continue
+            current = names.get(accession) or name
+            names[accession] = min((current, name), key=lambda label: (label.casefold(), label))
+    return {accession: name or accession for accession, name in names.items()}
+
+
 def ptm_only_protein_table(datasets):
     """Build pathway identities from species-filtered PTMs without abundance values."""
     comparisons = list(dict.fromkeys(
         column for dataset in datasets for column in dataset["headers"] if column.startswith("C:")
     ))
-    names = {}
-    for dataset in datasets:
-        gene_index = dataset["headers"].index(dataset["gene_column"])
-        for row in dataset["rows"]:
-            accession = single_ptm_accession(row[0])
-            if accession:
-                name = row[gene_index].strip()
-                current = names.get(accession, name)
-                names[accession] = min((current, name), key=lambda label: (label.casefold(), label))
-    return unmeasured_protein_table(comparisons, names)
+    return unmeasured_protein_table(comparisons, ptm_protein_labels(datasets))
+
+
+def _accession_tokens(value):
+    tokens = set(re.split(r"[;,|/\s]+", str(value or "").strip().upper())) - {""}
+    return tokens | {re.sub(r"-\d+$", "", token) for token in tokens}
+
+
+def ptm_supplement_protein_table(protein_dataset, datasets):
+    """Protein rows for PTM accessions that the protein file does not list.
+
+    With a protein file, a PTM whose protein has no row would otherwise have no
+    node to sit on. These rows carry no measurements (the node stays unfilled);
+    their label comes from the PTM files' optional Gene Name column, else the
+    UniProt ID. Returns None when every PTM protein is already in the protein file.
+    """
+    headers = list((protein_dataset or {}).get("headers") or [])
+    if len(headers) < 2:
+        return None
+    listed = set()
+    for row in (protein_dataset or {}).get("rows") or []:
+        if row:
+            listed |= _accession_tokens(row[0])
+    labels = {accession: label for accession, label in ptm_protein_labels(datasets).items()
+              if accession not in listed and re.sub(r"-\d+$", "", accession) not in listed}
+    if not labels:
+        return None
+    comparisons = [header for header in headers if str(header).startswith("C:")]
+    return {
+        "headers": [headers[0], headers[1], *comparisons, PTM_SUPPLEMENT_PROTEIN_COLUMN],
+        "rows": [[accession, label, *([None] * len(comparisons)), True]
+                 for accession, label in sorted(labels.items())],
+    }
+
+
+def merge_protein_tables(measured, supplement):
+    """The protein file's table followed by supplement rows, aligned by header name."""
+    if not supplement or not supplement.get("rows"):
+        return measured
+    headers = list(measured.get("headers") or [])
+    if PTM_SUPPLEMENT_PROTEIN_COLUMN not in headers:
+        headers.append(PTM_SUPPLEMENT_PROTEIN_COLUMN)
+    width = len(headers)
+    rows = [list(row) + [None] * (width - len(row)) for row in measured.get("rows") or []]
+    source = list(supplement["headers"])
+    for row in supplement["rows"]:
+        values = dict(zip(source, row))
+        rows.append([values.get(header) for header in headers])
+    return {**measured, "headers": headers, "rows": rows}
 
 
 def unmeasured_protein_table(comparisons, names=None):

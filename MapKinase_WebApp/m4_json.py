@@ -16,7 +16,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from MapKinase_WebApp.a1_factory import get_pathway_api
-from MapKinase_WebApp.mk_selection_rules import (PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, aligned_columns, comparison_headers, decode_site_annotations, finite_value, is_regulatory, maximum_change, parse_site_positions, representative_columns, representative_row, site_annotation_tooltip_html, site_priority)
+from MapKinase_WebApp.mk_selection_rules import (PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, PTM_SUPPLEMENT_PROTEIN_STATUS, is_ptm_supplement_row, aligned_columns, comparison_headers, decode_site_annotations, finite_value, is_regulatory, maximum_change, parse_site_positions, representative_columns, representative_row, site_annotation_tooltip_html, site_priority)
 from MapKinase_WebApp.mk_ptm_datasets import (
     build_ptm_inventory_index, normalize_ptm_dataset, ptm_observation_metadata, single_ptm_accession,
     top_ptm_priorities,
@@ -442,8 +442,10 @@ def _original_wiki_compound(entry):
     if not graphics:
         return None
     shape = graphics['shape']
+    # Rectangles (GPML's default shape) are drawn as pills so metabolites are not
+    # mistaken for protein boxes.
     if shape not in {'oval', 'roundedrectangle', 'hexagon', 'pentagon', 'none'}:
-        shape = 'rectangle'
+        shape = 'roundedrectangle'
     return dict(original_wiki_shape=shape, x=graphics['center_x'], y=graphics['center_y'],
                 width=entry['width'], height=entry['height'])
 
@@ -712,7 +714,9 @@ class PathwayProcessor:
         self._ptm_inventory_index = build_ptm_inventory_index(
             normalized_datasets, accession_key=single_ptm_accession if self.ptm_only else None,
         )
-        self._ptm_priorities = top_ptm_priorities(self._ptm_inventory_index) if self.ptm_only else None
+        # Every run ranks PTMs per protein: proteins without a protein value are
+        # still shown when they have PTMs, ranked by their top PTM.
+        self._ptm_priorities = top_ptm_priorities(self._ptm_inventory_index)
         self._ptm_site_counts = Counter((item.matched_accession, item.site_label)
                                         for model in normalized_datasets for item in model.observations)
         self.settings = dict(settings)
@@ -1188,7 +1192,7 @@ class PathwayProcessor:
                         'show_background_image': self.settings.get('show_background_image', True),
                         'display_types': self.settings.get('display_types', ['prot_box']),
                         'show_groups': self.settings.get('show_groups', False),
-                        'show_multi_protein_indicator': self.settings.get('show_multi_protein_indicator', True),
+                        'show_multi_protein_indicator': self.settings.get('show_multi_protein_indicator', False),
                         'show_arrows': self.settings.get('show_arrows', True),
                         'show_text_boxes': self.settings.get('show_text_boxes', True),
                         'debug_mode': self.settings.get('debug_mode', False),
@@ -1396,6 +1400,7 @@ class PathwayProcessor:
                         'type': arrow.get('type', ''),
                         'control_points': arrow.get('control_points', []),
                         'connector_type': arrow.get('connector_type', ''),
+                        'keyword': arrow.get('keyword'),
                     }
                     if entry1_is_protbox:
                         arrow_entry['protbox_id_1'] = entry1_id
@@ -1444,6 +1449,7 @@ class PathwayProcessor:
                                 'type': arrow.get('type', ''),
                                 'control_points': arrow.get('control_points', []),
                                 'connector_type': arrow.get('connector_type', ''),
+                                'keyword': arrow.get('keyword'),
                             }
                         )
                     continue
@@ -1478,6 +1484,7 @@ class PathwayProcessor:
                     'type': arrow['type'],
                     'control_points': arrow.get('control_points', []),
                     'connector_type': arrow.get('connector_type', ''),
+                    'keyword': arrow.get('keyword'),
                 }
                 json_data['arrows'].append(arrow_entry)
             if json_data.get('groups') and json_data.get('arrows'):
@@ -1560,6 +1567,7 @@ class PathwayProcessor:
                             'type': template.get('type', ''),
                             'control_points': [],
                             'connector_type': template.get('connector_type', ''),
+                            'keyword': template.get('keyword'),
                         }
 
                     group_links = {}
@@ -1718,9 +1726,23 @@ class PathwayProcessor:
                 protbox_entry = {
                     'protbox_id': entry["id"],
                     'proteins': uniprot_ids,
+                    'candidate_protein_count': max(
+                        len({str(token).strip().upper() for token in proteins if str(token).strip()}),
+                        len({str(accession).strip().upper() for accession in uniprot_ids if accession and not str(accession).startswith('unknown_')}),
+                    ),
                     'selected_uniprot': uniprot_ids[0] if uniprot_ids else None,
                     'backup_label': self.protein_data_map[entry["id"]]['first_name']
                 }
+                # Genes the pathway lists for this node that are not in the dataset. The protein
+                # menu shows them (not selectable) so it agrees with the protein number badge.
+                matched_tokens = {str(item.get('protein', '')).strip().upper() for item in valid_protein_dicts}
+                unmatched_tokens = []
+                for token in proteins:
+                    text = str(token).strip()
+                    if text and text.upper() not in matched_tokens and text.upper() not in {t.upper() for t in unmatched_tokens}:
+                        unmatched_tokens.append(text)
+                if unmatched_tokens:
+                    protbox_entry['unmatched_candidates'] = unmatched_tokens
                 protbox_entry.update({
                     'x': x, 'y': y, 'width': width, 'height': height,
                 })
@@ -1937,6 +1959,9 @@ class PathwayProcessor:
             if ptm_only_protein:
                 tooltip_plain_lines.append(PTM_ONLY_PROTEIN_STATUS)
                 tooltip_html_lines.append(PTM_ONLY_PROTEIN_STATUS)
+            elif protein_in_data and is_ptm_supplement_row(protein_row):
+                tooltip_plain_lines.append(PTM_SUPPLEMENT_PROTEIN_STATUS)
+                tooltip_html_lines.append(PTM_SUPPLEMENT_PROTEIN_STATUS)
             if protein_in_data:
                 for col in self.protein_tooltip_columns:
                     label = str(col)
@@ -2616,7 +2641,7 @@ DEFAULT_SETTINGS = {
     'show_background_image': True,
     'display_types': ['prot_box'],
     'show_groups': False,
-    'show_multi_protein_indicator': True,
+    'show_multi_protein_indicator': False,
     'show_arrows': True,
     'show_text_boxes': True,
     'debug_mode': False,

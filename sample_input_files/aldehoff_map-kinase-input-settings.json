@@ -1,0 +1,215 @@
+{
+  "format": "map-kinase-input-settings",
+  "version": 4,
+  "datasets": {
+    "protein": {
+      "columns": {
+        "uniprot": {
+          "header": "Uniprot",
+          "occurrence": 0
+        },
+        "gene": {
+          "header": "Gene",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "prot_log2(d12-d0)",
+            "occurrence": 0
+          },
+          {
+            "header": "transc_log2(d12-d0)",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [
+          {
+            "header": "prot_d12-d0_FDR",
+            "occurrence": 0
+          },
+          {
+            "header": "transc_d12-d0_FDR",
+            "occurrence": 0
+          }
+        ],
+        "significance": [],
+        "tooltip": [
+          {
+            "header": "Description",
+            "occurrence": 0
+          }
+        ]
+      }
+    },
+    "ptm": {
+      "columns": {
+        "uniprot": {
+          "header": "UniprotID",
+          "occurrence": 0
+        },
+        "site": {
+          "header": "SitePosition",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "phos_log2(d12-d0)",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [
+          {
+            "header": "phos_d12-d0_FDR",
+            "occurrence": 0
+          }
+        ],
+        "significance": [],
+        "tooltip": [
+          {
+            "header": "Description",
+            "occurrence": 0
+          }
+        ]
+      }
+    },
+    "ptm2": {
+      "columns": {
+        "uniprot": {
+          "header": "Uniprot",
+          "occurrence": 0
+        },
+        "site": {
+          "header": "SitePosition",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "acetyl_log2(d12-d0)",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [
+          {
+            "header": "acetyl_d12-d0_FDR",
+            "occurrence": 0
+          }
+        ],
+        "significance": [],
+        "tooltip": [
+          {
+            "header": "Description",
+            "occurrence": 0
+          }
+        ]
+      }
+    },
+    "metabolite": {
+      "columns": {
+        "hmdb": {
+          "header": "HMDB ID",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "metabo_log2(d12-d0)",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [],
+        "significance": [],
+        "tooltip": []
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "label": "prot_log2(d12-d0)",
+      "protein": {
+        "header": "prot_log2(d12-d0)",
+        "occurrence": 0
+      },
+      "protein_outline": null,
+      "protein_significance": {
+        "header": "prot_d12-d0_FDR",
+        "occurrence": 0
+      },
+      "ptm_fill": {
+        "header": "phos_log2(d12-d0)",
+        "occurrence": 0
+      },
+      "ptm_outline": null,
+      "ptm_significance": {
+        "header": "phos_d12-d0_FDR",
+        "occurrence": 0
+      },
+      "ptm2_fill": {
+        "header": "acetyl_log2(d12-d0)",
+        "occurrence": 0
+      },
+      "ptm2_outline": null,
+      "ptm2_significance": {
+        "header": "acetyl_d12-d0_FDR",
+        "occurrence": 0
+      },
+      "ptm3_fill": null,
+      "ptm3_outline": null,
+      "ptm3_significance": null,
+      "metabolite_fill": {
+        "header": "metabo_log2(d12-d0)",
+        "occurrence": 0
+      },
+      "metabolite_outline": null,
+      "metabolite_significance": null
+    },
+    {
+      "label": "transc_log2(d12-d0)",
+      "protein": {
+        "header": "transc_log2(d12-d0)",
+        "occurrence": 0
+      },
+      "protein_outline": null,
+      "protein_significance": {
+        "header": "transc_d12-d0_FDR",
+        "occurrence": 0
+      },
+      "ptm_fill": null,
+      "ptm_outline": null,
+      "ptm_significance": null,
+      "ptm2_fill": null,
+      "ptm2_outline": null,
+      "ptm2_significance": null,
+      "ptm3_fill": null,
+      "ptm3_outline": null,
+      "ptm3_significance": null,
+      "metabolite_fill": null,
+      "metabolite_outline": null,
+      "metabolite_significance": null
+    }
+  ],
+  "layout_options": {
+    "layout": "outline_significance",
+    "significance_source": "p_q",
+    "threshold": 0.01,
+    "multi_comparison": true,
+    "fold_cutoff_enabled": true,
+    "fold_cutoff": 1.0
+  },
+  "species": "human",
+  "ptm_type": "phosphorylation",
+  "ptm_settings": {
+    "ptm": {
+      "name": "PTM 1",
+      "type": "phosphorylation",
+      "shape": "circle"
+    },
+    "ptm2": {
+      "name": "PTM 2",
+      "type": "acetylation",
+      "shape": "diamond"
+    }
+  }
+}

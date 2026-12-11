@@ -9,6 +9,7 @@ EXCLUDED_FROM_MAPPING = "excludedFromProteinMapping"
 CST_LABEL_ALIASES = ("displayLabel", "originalLabel")
 HUMAN_UNIPROT_IDS = "human_uniprot_ids"
 CST_ORTHOLOG_FIELDS = {"Mouse": "mouse_orthologs", "Rat": "rat_orthologs"}
+CST_DIOPT_SOURCE = "diopt_v10_agr_best"
 LEGACY_CST_ORTHOLOGS = "orthologs_by_human_uniprot"
 CST_NODE_MAPPING_FIELDS = {HUMAN_UNIPROT_IDS, "suggested_uniprot_ids", "suggestedUniprotIds", *CST_ORTHOLOG_FIELDS.values()}
 

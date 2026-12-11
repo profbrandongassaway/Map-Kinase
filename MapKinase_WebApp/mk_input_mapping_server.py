@@ -278,7 +278,7 @@ def register_input_mapping(input, output, session, states, helpers, settings):
     generation = reactive.Value(0)
     alignment_generation = reactive.Value(0)
     committed = reactive.Value(None)
-    feedback = reactive.Value({"errors": [], "text": "Upload a protein, PTM, or metabolite table to begin. PTM-only inputs require a Gene Name column in each PTM table."})
+    feedback = reactive.Value({"errors": [], "text": "Upload a protein, PTM, or metabolite table to begin. PTM-only inputs require a Gene Name column in each PTM table; with a protein table it is optional and labels proteins that only have PTMs."})
     validation_progress = reactive.Value({"stage": "Waiting to validate", "detail": "", "state": "idle"})
     settings_feedback = reactive.Value(_SETTINGS_INITIAL_STATUS)
     example_feedback = reactive.Value("")
@@ -695,10 +695,13 @@ def register_input_mapping(input, output, session, states, helpers, settings):
         clear_validated("Example mappings validated.")
         publish_mappings(*result)
         active_example_settings.set(document)
+        # The example starts in the Multi-Comparison mode saved with it; the user can change it afterwards.
         helpers["send"]("mk_mapping_restore_layout", document["layout_options"])
         await report_validation("Validation complete", f"{len(loaded)} dataset(s) ready.", "complete")
         species = settings["species"].get(document.get("species"), settings["species"][settings["default_species"]])
-        example_feedback.set(f"{label} loaded · {species}. Ready to run analysis.")
+        multi = "on" if document["layout_options"].get("multi_comparison") else "off"
+        example_feedback.set(f"{label} loaded · {species}. Multi-Comparison mode {multi}, as saved with this example "
+                             "(change it in Global Settings). Ready to run analysis.")
         settings_feedback.set("The example's saved mappings are available to download.")
 
     @reactive.Effect
@@ -1230,7 +1233,7 @@ def register_input_mapping(input, output, session, states, helpers, settings):
                     const foldCutoff = document.getElementById('input_significance_fold_cutoff');
                     if (foldCutoff) { foldCutoff.value = message.fold_cutoff ?? 1; foldCutoff.dispatchEvent(new Event('change', {bubbles:true})); }
                     const multi = document.getElementById('input_multi_comparison');
-                    if (multi) { multi.checked = !!message.multi_comparison; multi.dispatchEvent(new Event('change', {bubbles:true})); }
+                    if (multi && 'multi_comparison' in message) { multi.checked = !!message.multi_comparison; multi.dispatchEvent(new Event('change', {bubbles:true})); }
                 });
                 document.addEventListener('change', function(event) {
                     if (!['input_multi_comparison', 'settings_temporal_mode'].includes(event.target.id)) return;
@@ -1352,7 +1355,9 @@ def register_input_mapping(input, output, session, states, helpers, settings):
         helpers["send"]("mk_mapping_restore_species", {"value": settings["default_species"]})
         for role, shape in _DEFAULT_PTM_SHAPES.items():
             helpers["send"]("mk_mapping_restore_ptm_options", {"role": role, "type": "phosphorylation", "shape": shape})
-        helpers["send"]("mk_mapping_restore_layout", _DEFAULT_LAYOUT_OPTIONS)
+        # Multi-Comparison stays as the user set it (it is also a Global Settings display choice).
+        helpers["send"]("mk_mapping_restore_layout",
+                        {key: item for key, item in _DEFAULT_LAYOUT_OPTIONS.items() if key != "multi_comparison"})
         message = "Upload tables or load an example to begin."
         clear_validated(message)
         feedback.set({"errors": [], "text": message})

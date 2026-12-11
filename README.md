@@ -64,31 +64,26 @@ ignore variant leaves them eligible for tracking. If either file is missing,
 Map-Kinase will show a resource warning on Home and the related annotations
 will be unavailable.
 
-## Human, mouse, and rat ortholog table
+## Human-to-mouse and human-to-rat orthologs
 
-The bundled ortholog table is generated with
-[`map_human_uniprot_orthologs.py`](MapKinase_WebApp/map_human_uniprot_orthologs.py).
-The script takes human UniProt accessions and looks up mouse and rat orthologs
-using live UniProt and Ensembl REST data.
-It starts from the human accession's Ensembl gene cross-reference. The result
-keeps Ensembl's gene-level orthologs and only fills a target UniProt accession
-when the human and target UniProt sequences each match their respective Ensembl
-peptide. The long table includes the peptide IDs and a protein mapping status.
-An empty target accession can therefore still have a valid gene-level ortholog.
+The CST pathway appender uses [the DIOPT best-match translator](ortholog_mapping/diopt_best_orthologs.py).
+It submits human UniProt IDs to DIOPT with all AGR-marked sources and the Best
+filter, then resolves each selected mouse or rat gene to a UniProt accession.
+Accessions usable by the local mouse or rat enrichment mapper are preferred;
+among them, reviewed accessions take priority over unreviewed ones. See the
+[ortholog mapping guide](ortholog_mapping/README.md)
+for the standalone command and output columns.
 
-From the repository root, run the following with a CSV containing an `Entry`
-column of human UniProt accessions. For a custom column name, add `--column`.
+When `MapKinase_WebApp/apply_cst_pathway_changes.py --write` appends orthologs to
+the saved CST pathways, it replaces the
+[current human-to-mouse and human-to-rat ortholog workbook](ortholog_mapping/CST_DIOPT_Orthologs.xlsx).
+The workbook contains the best matches, scores, supporting sources, DIOPT result
+fields, and run details. The link resolves after an append run has generated it.
 
-```powershell
-python .\MapKinase_WebApp\map_human_uniprot_orthologs.py `
-  --input .\human_uniprot.csv `
-  --out-prefix .\MapKinase_WebApp\annotation_files\hsa_uniprot_map_ortholog_map
-```
-
-This generates
-[`MapKinase_WebApp/annotation_files/hsa_uniprot_map_ortholog_map_long.tsv`](MapKinase_WebApp/annotation_files/hsa_uniprot_map_ortholog_map_long.tsv)
-and a companion `hsa_uniprot_map_ortholog_map_aggregated.tsv`. Results may change
-as UniProt and Ensembl update their data.
+The existing [Ensembl-generated TSV](MapKinase_WebApp/annotation_files/hsa_uniprot_map_ortholog_map_long.tsv)
+remains in place because the enrichment mapper still reads its human gene names.
+The retired scripts that built that table are archived locally under
+`ortholog_mapping/old` and excluded from both Git variants.
 
 ## HMDB metabolite reference
 

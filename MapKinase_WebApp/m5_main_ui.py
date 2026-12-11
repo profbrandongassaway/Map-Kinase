@@ -58,6 +58,7 @@ from MapKinase_WebApp.mk_session_workspace import (
 )
 from MapKinase_WebApp.mk_input_mapping_server import INPUT_EXAMPLES, register_input_mapping
 from MapKinase_WebApp.mk_help_page import build_help_page
+from MapKinase_WebApp.mk_help_docx import build_help_docx
 from MapKinase_WebApp.mk_comparison_dividers import comparison_divider_settings
 from MapKinase_WebApp.enrichment.session import EnrichmentSession, cache_payload, cached_view
 from MapKinase_WebApp.mk_species_filter import filter_dataset_rows, load_species_accessions
@@ -65,13 +66,16 @@ from MapKinase_WebApp.mk_runtime_env import env_truthy, is_production_mode, runt
 from MapKinase_WebApp.d2_psp_regulatorysites import load_regulatory_sites
 from MapKinase_WebApp.d2_psp_kinasesubstrates import load_kinase_substrate_map
 from MapKinase_WebApp.mk_ptm_annotations import annotate_selected_ptm_dataset
-from MapKinase_WebApp.mk_ptm_datasets import PTM_INPUT_SLOTS, combined_ptm_table, ptm_engine_configs, ptm_only_protein_table, unmeasured_protein_table
+from MapKinase_WebApp.mk_ptm_datasets import PTM_INPUT_SLOTS, combined_ptm_table, merge_protein_tables, ptm_engine_configs, ptm_only_protein_table, ptm_supplement_protein_table, unmeasured_protein_table
 from MapKinase_WebApp.mk_custom_ptm_layout import sanitize_ptm_layout, layout_from_snapshot, apply_ranked_ptm_layout
 from MapKinase_WebApp.mk_input_layouts import SIGNIFICANCE_HEADER, apply_layout_colors, significance_state
 from MapKinase_WebApp.mk_appearance_settings import sanitize_appearance_settings as _sanitize_appearance_settings
-from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_FILE_MAX_BYTES
+from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_CODE_MAX_CHARS, APPEARANCE_DEFAULTS, APPEARANCE_VIEWER_DEPENDENT
+from MapKinase_WebApp.mk_appearance_settings import decode_appearance_code as _decode_appearance_code
+from MapKinase_WebApp.mk_appearance_settings import encode_appearance_code as _encode_appearance_code
 from MapKinase_WebApp.mk_appearance_settings import validate_appearance_settings_document as _validate_appearance_settings_document
 from MapKinase_WebApp.mk_ptm_types import PTM_TYPES, normalize_ptm_type
+from MapKinase_WebApp.mk_legend_templates import legend_template_catalog, ptm_names_by_shape, ptm_legend_context, significance_legend_text
 from MapKinase_WebApp.d1_transfer_kegg_annotations import load_kegg_map, annotate_protein_with_kegg
 from MapKinase_WebApp.m6_rank_pathways import (
     build_gene_to_uniprot_map,
@@ -85,7 +89,7 @@ from MapKinase_WebApp.m6_rank_pathways import (
     resolve_node_scores,
 )
 
-from MapKinase_WebApp.m3_svg_viewer import create_pathway_svg, _build_blank_canvas
+from MapKinase_WebApp.m3_svg_viewer import create_pathway_svg, _build_blank_canvas, edge_legend_entries
 from MapKinase_WebApp.mk_selection_rules import PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, aligned_columns, comparison_headers, is_regulatory, maximum_change, parse_site_positions, site_priority, representative_columns
 from MapKinase_WebApp.version import __version__ as MAPKINASE_VERSION
 from MapKinase_WebApp.m7_cst_viewer import (
@@ -109,7 +113,6 @@ def _count_site_observations(site_rows: pd.DataFrame, key: str, mask: Optional[p
     return int(valid.sum())
 
 
-from MapKinase_WebApp.m11_cst_pathway_index import iter_effective_cst_modules
 from MapKinase_WebApp.pathway_banlist import (
     filter_kegg_options_for_species,
     filter_wikipathways_options,
@@ -158,6 +161,13 @@ def _resolve_icons_dir() -> str:
 
 
 ICONS_DIR = _resolve_icons_dir()
+# URL prefix -> folder for the app's static files (also used to embed Help screenshots in the Word copy).
+STATIC_ASSET_DIRS = {
+    "/layout-images": Path(CURRENT_DIR) / "icons" / "layout" / "layout_pngs",
+    "/info-images": Path(CURRENT_DIR) / "icons" / "info",
+    "/viewer-help-images": Path(ICONS_DIR) / "mk_viewersettings_screenshots",
+    "/viewer-help-assets": Path(ICONS_DIR),
+}
 
 
 def _resolve_outline_font_file(filename: str) -> Optional[Path]:
@@ -369,7 +379,7 @@ MODE_PRESET_DEFAULTS: Dict[str, Dict[str, bool]] = {
     "analysis": {
         "show_background_image": True,
         "show_groups": True,
-        "show_multi_protein_indicator": True,
+        "show_multi_protein_indicator": False,
         "show_arrows": True,
         "show_text_boxes": False,
     },
@@ -1820,6 +1830,9 @@ def collect_settings(input, cfg: Dict[str, Any], *, example_settings: Optional[D
         multi_comparison = _get_input_value(input, "settings_temporal_mode")
     default_multi_comparison = example_layout.get("multi_comparison", DEFAULT_SETTINGS.get("temporal_mode", False))
     overrides["temporal_mode"] = _to_bool(multi_comparison, default_multi_comparison)
+    # Multi-Comparison PTM label and icon outside the PTM (docs/multi_comparison_ptm_labels_outside_plan.md).
+    overrides["mc_ptm_text_outside"] = overrides["temporal_mode"] and _to_bool(
+        _get_input_value(input, "settings_mc_ptm_text_outside"), False)
     layout = str(example_layout.get("layout", _get_input_value(input, "input_layout")) or "basic")
     overrides["input_layout"] = layout if layout in {"basic", "two_dimensions", "outline_significance", "static_significance"} else "basic"
     overrides["significance_source"] = str(example_layout.get("significance_source", _get_input_value(input, "input_significance_source")) or "p_q")
@@ -2264,9 +2277,19 @@ CUSTOM_STYLES = ui.tags.style(
     .input-preview-guide-required { color: #dc2626; margin-left: 3px; font-weight: 800; }
     .input-preview-guide-pill-text { font-size: 12px; line-height: 1.45; color: #334155; }
     .mk-mode-help-row { position: relative; overflow: visible; }
+    .mk-mc-sub-option { margin: -4px 0 6px 22px; font-size: 0.95em; }
+    .mk-mc-sub-option.is-disabled { opacity: .55; }
     .mk-mode-help-row .shiny-input-container { margin-bottom: 0; overflow: visible; }
     .mk-mode-help-row .form-check { overflow: visible; }
     .mk-mode-help-row label { overflow: visible; }
+    .mk-mode-toggle-group { display: flex; flex-direction: column; gap: 2px; }
+    .mk-mode-help-row.mk-badge-row { display: flex; align-items: center; gap: 8px; }
+    .mk-badge-row .mk-row-action-btn { margin-left: auto; flex: 0 0 auto; white-space: nowrap; }
+    .mk-row-action-btn.is-disabled { opacity: 0.55; }
+    .mk-download-diagram-row { display: flex; justify-content: flex-end; }
+    .mk-download-diagram-btn.is-disabled { opacity: 0.55; }
+    .mk-badge-row .shiny-input-container { width: auto; flex: 0 1 auto; min-width: 0; }
+    .mk-mode-toggle-group .form-check { margin-bottom: 0; }
     .mk-inline-help-wrap { position: relative; display: inline-flex; align-items: center; vertical-align: middle; margin-left: 6px; overflow: visible; }
     .mk-inline-help { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
         border-radius: 999px; background: #2563eb; color: #ffffff; font-size: 12px; font-weight: 800; line-height: 1;
@@ -2275,6 +2298,7 @@ CUSTOM_STYLES = ui.tags.style(
         min-width: 310px; max-width: 360px; padding: 10px 12px; border-radius: 12px; background: rgba(15, 23, 42, 0.96);
         color: #ffffff; font-size: 12px; line-height: 1.45; box-shadow: 0 18px 38px rgba(15, 23, 42, 0.28); z-index: 1200; }
     .mk-floating-help-tooltip, .mk-floating-help-tooltip * { color: #ffffff !important; }
+    .mk-floating-help-tooltip img { display: block; width: 100%; height: auto; margin-top: 8px; border-radius: 6px; }
     .mk-floating-help-tooltip code { background: rgba(255, 255, 255, 0.12); border-radius: 3px; padding: 1px 3px; }
     .mk-floating-help-tooltip::before { content: ""; position: absolute; left: -6px; top: 50%; width: 12px; height: 12px;
         background: rgba(15, 23, 42, 0.96); transform: translateY(-50%) rotate(45deg); }
@@ -2295,6 +2319,9 @@ CUSTOM_STYLES = ui.tags.style(
     .viewer-overlay-btn { min-width: 36px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 16px; line-height: 1; }
     .viewer-overlay-btn.is-off { background: rgba(31, 41, 55, 0.72); border-color: rgba(31, 41, 55, 0.9); color: #ffffff; }
     .viewer-overlay-btn.viewer-overlay-text { font-size: 13px; font-weight: 700; }
+    .viewer-overlay-btn[hidden] { display: none !important; }
+    .viewer-multi-protein-icon { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+        border-radius: 50%; background: #1d4ed8; color: #ffffff; border: 1px solid #ffffff; font: 700 11px Arial, sans-serif; }
     .viewer-overlay-icon, .viewer-create-icon, .viewer-create-select-icon { width: 18px; height: 18px; display: block; color: currentColor; }
     .viewer-create-icon { width: 20px; height: 20px; }
     .viewer-create-panel { position: relative; z-index: 24; width: 100%; max-width: 100%; min-width: 0;
@@ -2312,12 +2339,42 @@ CUSTOM_STYLES = ui.tags.style(
     .viewer-create-section.is-disabled { opacity: 0.5; }
     .viewer-create-section-label { display: block; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; margin-bottom: 2px; }
     .viewer-create-more-section { min-width: 54px; }
-    .viewer-create-more-button { font-size: 23px; font-weight: 800; line-height: 1; }
+    .viewer-create-action.viewer-create-more-button, .viewer-create-action.viewer-create-legend-button { border-color: #93b7e8; background: linear-gradient(180deg, #f5faff, #e4f0ff);
+        color: #1d4f91; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.16); }
+    .viewer-create-action.viewer-create-more-button:hover, .viewer-create-action.viewer-create-more-button:focus-visible,
+    .viewer-create-action.viewer-create-more-button[aria-expanded="true"],
+    .viewer-create-action.viewer-create-legend-button:hover, .viewer-create-action.viewer-create-legend-button:focus-visible { border-color: #4388dd; background: linear-gradient(180deg, #e7f2ff, #cfe3ff);
+        color: #17427d; box-shadow: 0 3px 9px rgba(37, 99, 235, 0.22); }
+    .viewer-create-more-icon { width: 21px; height: 21px; }
     .viewer-more-popup { display: none; position: fixed; top: 80px; bottom: 12px; left: 12px;
         width: 33.333vw; min-width: 0; box-sizing: border-box; z-index: 1100; pointer-events: auto;
         background: rgba(255,255,255,0.97); border: 1px solid #cbd5e1; border-radius: 16px;
         box-shadow: 0 18px 48px rgba(15,23,42,0.22); }
     .viewer-more-popup.is-open { display: block; }
+    .mk-legend-popup { display: none; overflow: hidden; }
+    .mk-legend-popup.is-open { display: flex; flex-direction: column; overflow: hidden; }
+    .mk-legend-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start;
+        flex: 1 1 auto; min-height: 0; gap: 9px; margin: 12px 0; overflow-y: auto; overscroll-behavior: contain;
+        scrollbar-gutter: stable; scrollbar-color: #94a3b8 transparent; }
+    .mk-legend-editor { flex: 0 0 auto; min-width: 0; padding-top: 10px; border-top: 1px solid #d6e0ee; background: #fff; }
+    .mk-legend-fields { display: grid; gap: 6px 8px; margin-top: 8px; }
+    .mk-legend-fields.is-multi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .mk-legend-choice { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; padding: 9px; border: 1px solid #d6e0ee; border-radius: 12px; background: #fff; color: #223047; text-align: left; font-size: 12px; font-weight: 650; cursor: pointer; }
+    .mk-legend-choice:hover, .mk-legend-choice.is-selected { border-color: #2563eb; background: #eff6ff; }
+    .mk-legend-choice-art { display: flex; align-items: center; justify-content: center; height: 66px; overflow: hidden; background: #f8fafc; border-radius: 7px; }
+    .mk-legend-choice-art svg { max-width: 100%; max-height: 62px; }
+    .mk-legend-preview { display: flex; align-items: center; justify-content: center; min-height: clamp(64px, 12vh, 110px); padding: 8px; border: 1px solid #d6e0ee; border-radius: 12px; background: #f8fafc; overflow: hidden; }
+    .mk-legend-preview svg { max-width: 100%; max-height: clamp(64px, 12vh, 110px); }
+    .mk-legend-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; color: #334155; font-size: 12px; font-weight: 650; }
+    .mk-legend-field input { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 8px; font-weight: 400; }
+    .mk-legend-actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+    .mk-legend-card-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .mk-legend-size-input { display: flex; align-items: center; gap: 6px; }
+    .mk-legend-size-input input { width: 100%; }
+    .mk-legend-card-controls select { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 8px; font-weight: 400; }
+    .mk-legend-card-transparent { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; color: #1f2937; cursor: pointer; }
+    .mk-legend-card-transparent input { margin: 0; width: 16px; height: 16px; }
+    .mk-legend-actions button { padding: 8px 12px; border: 1px solid #2563eb; border-radius: 9px; color: white; background: #2563eb; }
     .viewer-more-popup { padding: 14px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; scrollbar-width: auto; scrollbar-color: #94a3b8 transparent; }
     .viewer-more-popup::-webkit-scrollbar { width: 12px; }
     .viewer-more-popup::-webkit-scrollbar-track { background: transparent; }
@@ -2332,6 +2389,8 @@ CUSTOM_STYLES = ui.tags.style(
     .mk-appearance-tab.is-active { background: #fff; border-color: #dbeafe; color: #1d4ed8; box-shadow: 0 1px 4px rgba(15,23,42,.1); }
     .mk-appearance-panel { display: none; grid-template-columns: minmax(0,1fr); gap: 7px; }
     .mk-appearance-panel.is-active { display: grid; }
+    .mk-appearance-group-heading { margin: 8px 2px 0; font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #64748b; }
+    .mk-appearance-group-heading:first-child { margin-top: 0; }
     .mk-appearance-control { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px 10px; padding: 9px 10px; border: 1px solid #e2e8f0; border-radius: 11px; background: #fff; transition: border-color .15s,box-shadow .15s; }
     .mk-appearance-control:focus-within { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(59,130,246,.1); }
     .mk-appearance-control label { font-size: 11px; font-weight: 700; color: #334155; }
@@ -2359,7 +2418,11 @@ CUSTOM_STYLES = ui.tags.style(
     .mk-appearance-reset-tab, .mk-appearance-reset-all { border: 1px solid #d5dee9; border-radius: 9px; padding: 7px 10px; background: #fff; color: #475569; font-size: 11px; font-weight: 650; cursor: pointer; transition: border-color .15s,background .15s; }
     .mk-appearance-reset-tab:hover, .mk-appearance-reset-all:hover { border-color: #93c5fd; background: #f8fbff; }
     .mk-appearance-reset-tab { justify-self: start; }
-    .mk-appearance-file-actions { display: flex; gap: 8px; margin-top: 12px; }
+    .mk-appearance-code { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+    .mk-appearance-code-box { width: 100%; resize: vertical; min-height: 54px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 10px;
+        font: 11px/1.35 Consolas, 'Courier New', monospace; color: #0f172a; background: #f8fafc; word-break: break-all; }
+    .mk-appearance-code-box:focus { outline: none; border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(59,130,246,.1); }
+    .mk-appearance-file-actions { display: flex; gap: 8px; }
     .mk-appearance-file-actions .mk-appearance-reset-all { flex: 1; }
     .mk-appearance-actions { position: sticky; bottom: -14px; display: flex; align-items: center; gap: 8px; margin: 12px -14px -14px; padding: 10px 14px; border-top: 1px solid #e2e8f0; background: rgba(255,255,255,.97); }
     .mk-appearance-status { flex: 1; color: #64748b; font-size: 11px; }
@@ -2412,6 +2475,13 @@ CUSTOM_STYLES = ui.tags.style(
     .viewer-create-protein-popover-overlay { display: none; position: absolute; z-index: 40; min-width: 240px; max-width: 300px; max-height: 220px; overflow-y: auto; }
     .viewer-create-legend-popover-overlay { display: none; position: absolute; z-index: 50; min-width: 150px; }
     .pathway-viewer-body { min-width: 0; position: relative; }
+    .mk-cst-ortholog-notice { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px 0; padding: 6px 6px 6px 10px; background: #fff8e1; border: 1px solid #f2c94c; border-left: 4px solid #f2a600; border-radius: 6px; color: #3d2e00; font-size: 12.5px; line-height: 1.4; }
+    .mk-cst-ortholog-notice[hidden] { display: none; }
+    .mk-cst-ortholog-notice-icon { flex: 0 0 auto; margin-top: 1px; }
+    .mk-cst-ortholog-notice p { flex: 1 1 auto; margin: 0; }
+    .mk-cst-ortholog-notice-close { flex: 0 0 auto; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #3d2e00; font-size: 18px; line-height: 1; cursor: pointer; }
+    .mk-cst-ortholog-notice-close:hover { background: rgba(138, 93, 0, 0.14); }
+    .mk-cst-ortholog-notice-close:focus-visible { outline: 2px solid #8a5d00; outline-offset: 1px; }
     .viewer-create-panel.is-hidden-for-cst,
     .pathway-viewer-card:fullscreen .viewer-create-panel.is-hidden-for-cst { display: none !important; }
     .viewer-create-option.viewer-create-protein-option { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -2420,7 +2490,7 @@ CUSTOM_STYLES = ui.tags.style(
     .viewer-create-metabolite-swatch { width: 12px; height: 12px; border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.16); flex: 0 0 auto; }
     .pathway-viewer-card:fullscreen { background: #ffffff; padding: 16px; overflow: auto; box-sizing: border-box;
         width: 100vw; height: 100vh; max-width: none; display: flex; flex-direction: column; align-items: stretch; }
-    .pathway-viewer-card:fullscreen > *:not(.viewer-fullscreen-btn):not(.viewer-overlay-panel) { width: 100%; max-width: none; }
+    .pathway-viewer-card:fullscreen > *:not(.viewer-fullscreen-btn):not(.viewer-overlay-panel):not(.mk-legend-context-menu):not(.mk-legend-popup):not(.mk-es-overlay) { width: 100%; max-width: none; }
     .pathway-viewer-card:fullscreen .viewer-create-panel { display: block !important; visibility: visible !important; flex: 0 0 auto;
         align-self: stretch; width: 100%; max-width: 100%; min-width: 0; }
     .pathway-viewer-card:fullscreen .pathway-viewer-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
@@ -2431,16 +2501,112 @@ CUSTOM_STYLES = ui.tags.style(
     .pathway-viewer-card:fullscreen .viewer-fullscreen-btn { top: 16px; right: 16px; z-index: 60; }
     .pathway-viewer-card:fullscreen .viewer-create-more-section,
     .pathway-viewer-card:fullscreen .viewer-more-popup { display: none !important; }
+    /* Legend card settings are the one side popup shown over a full-screen viewer. */
+    :fullscreen .viewer-more-popup.mk-legend-popup.mk-fullscreen-card-settings.is-open { display: flex !important; z-index: 10001; }
     .pathway-viewer-card:fullscreen .viewer-overlay-panel { top: 58px; right: 16px; }
     .pathway-viewer-card:fullscreen .cst-viewer-shell { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
     .pathway-viewer-card:fullscreen .cst-viewer-stage { flex: 1 1 auto; min-height: 0; height: 100% !important; }
     .pathway-viewer-card:fullscreen .cst-viewer-viewport { height: 100%; max-height: 100%; overflow: auto; }
-    .svg-download-row { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .svg-download-row .svg-download-label { font-weight: 700; color: #1f2937; margin-right: 4px; }
-    .svg-download-row .btn { font-weight: 600; padding: 6px 12px; }
+    .mk-viewer-status-row { display: flex; justify-content: flex-end; }
+    .mk-viewer-status-row .mk-tooltip-pin-indicator { margin-top: 10px; }
+    .viewer-fullscreen-download-btn { display: none !important; }
+    .pathway-viewer-card:fullscreen .viewer-fullscreen-download-btn { display: inline-flex !important; position: absolute; top: 16px; right: 138px; z-index: 60; }
     .mk-tooltip-pin-indicator { display: none; align-items: center; margin-left: auto; padding: 5px 9px;
         border: 1px solid #1d4ed8; border-radius: 7px; background: #dbeafe; color: #1e3a8a;
         font-size: 12px; font-weight: 700; }
+    /* ---- Download Diagram window (mk_export_studio.js) ---- */
+    html.mk-es-open, html.mk-es-open body { overflow: hidden; }
+    .mk-es-overlay { position: fixed; inset: 0; z-index: 10050; background: rgba(15, 23, 42, 0.52); padding: 16px;
+        box-sizing: border-box; display: flex; font-family: Segoe UI, Tahoma, sans-serif; color: #0f172a; }
+    .mk-es-window { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; overflow: hidden;
+        background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%); border: 1px solid #cbd5e1; border-radius: 16px;
+        box-shadow: 0 30px 70px rgba(15, 23, 42, 0.28); }
+    .mk-es-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px;
+        border-bottom: 1px solid #e2e8f0; }
+    .mk-es-title { margin: 0; font-size: 22px; font-weight: 800; color: #0b1f33; }
+    .mk-es-subtitle { margin-top: 2px; font-size: 13px; color: #475569; }
+    .mk-es-close { width: 32px; height: 32px; border: 1px solid #cbd5e1; background: #ffffff; border-radius: 999px;
+        font-size: 20px; line-height: 1; cursor: pointer; color: #334155; flex: 0 0 auto; }
+    .mk-es-close:hover, .mk-es-close:focus-visible { background: #eef2f7; border-color: #94a3b8; }
+    .mk-es-body { flex: 1 1 auto; min-height: 0; display: flex; }
+    .mk-es-side { flex: 0 0 380px; max-width: 42vw; overflow-y: auto; padding: 16px 18px 20px; border-right: 1px solid #e2e8f0;
+        display: flex; flex-direction: column; gap: 14px; background: #ffffff; }
+    .mk-es-section { border: 1px solid #dbeafe; border-radius: 12px; padding: 12px 14px; background: #ffffff;
+        display: flex; flex-direction: column; gap: 10px; }
+    .mk-es-section-title { margin: 0; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #475569; }
+    .mk-es-note { margin: 0; font-size: 13px; line-height: 1.45; color: #334155; }
+    .mk-es-citations { font-size: 13px; }
+    .mk-es-citations section { padding: 10px 12px !important; }
+    .mk-es-citations h3 { font-size: 15px !important; margin-bottom: 4px !important; }
+    .mk-es-citations p { margin: 6px 0 !important; line-height: 1.45; }
+    .mk-es-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .mk-es-row-split { justify-content: space-between; }
+    .mk-es-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .mk-es-field { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+    .mk-es-field-label { font-size: 12px; font-weight: 700; color: #1f2937; }
+    .mk-es-field-hint { margin: 0; font-size: 12px; line-height: 1.4; color: #64748b; }
+    .mk-es-check { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
+    .mk-es-check .form-check-input { margin: 0; }
+    .mk-es-pixels { font-size: 12px; color: #1e3a8a; background: #eff6ff; border: 1px solid #dbeafe; border-radius: 8px;
+        padding: 5px 9px; align-self: flex-start; }
+    .mk-es-pixels.is-capped { color: #92400e; background: #fffbeb; border-color: #fde68a; }
+    .mk-es-formats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .mk-es-format { font-weight: 600; position: relative; }
+    .mk-es-format.is-busy .mk-es-format-label { visibility: hidden; }
+    .mk-es-format.is-busy::after { content: ""; position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+        border: 2px solid rgba(255, 255, 255, 0.45); border-top-color: #ffffff; border-radius: 999px; animation: mk-es-spin 0.8s linear infinite; }
+    @keyframes mk-es-spin { to { transform: rotate(360deg); } }
+    .mk-es-custom-row { display: flex; align-items: center; gap: 10px; }
+    .mk-es-custom-row .mk-es-custom { flex: 1 1 auto; }
+    .mk-es-custom-row .mk-inline-help { flex: 0 0 auto; }
+    .mk-es-status { min-height: 18px; font-size: 12px; color: #475569; }
+    .mk-es-status.is-error { color: #b91c1c; }
+    .mk-es-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+    .mk-es-toolbar { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid #e2e8f0; flex-wrap: wrap; }
+    .mk-es-toolbar-label { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #475569; }
+    .mk-es-tools { display: inline-flex; align-items: center; gap: 6px; }
+    .mk-es-tool { min-width: 32px; height: 30px; padding: 0 10px; border: 1px solid #d7dee8; border-radius: 10px; background: #f8fafc;
+        color: #0f172a; font-size: 13px; font-weight: 700; cursor: pointer; }
+    .mk-es-tool:hover, .mk-es-tool:focus-visible { background: #eef2f7; border-color: #94a3b8; }
+    .mk-es-zoom-value { min-width: 46px; text-align: center; font-size: 12px; font-weight: 700; color: #334155; }
+    .mk-es-legend { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #475569; }
+    .mk-es-stamp-toggle { font-size: 12px; color: #334155; cursor: pointer; user-select: none; }
+    /* Version & settings stamp preview: drawn inside the crop box (sized in JS to match the export). */
+    .mk-es-stamp { position: absolute; left: 0; bottom: 0; margin: 0; color: #8C939D; white-space: pre; line-height: 1.3;
+        font-family: Consolas, 'Courier New', monospace; pointer-events: none; user-select: none; }
+    .mk-es-stamp[hidden] { display: none; }
+    .mk-es-swatch { width: 18px; height: 11px; border-radius: 2px; display: inline-block; }
+    .mk-es-swatch + .mk-es-swatch, .mk-es-legend .mk-es-swatch-page { margin-left: 8px; }
+    .mk-es-swatch-crop { border: 2px solid #2563eb; }
+    .mk-es-swatch-page { border: 1.5px dashed #64748b; }
+    .mk-es-stage { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none;
+        background-color: #e2e8f0; }
+    .mk-es-stage.is-panning { cursor: grabbing; }
+    .mk-es-world { position: absolute; background: #ffffff; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.18); }
+    .mk-es-stage.is-transparent .mk-es-world { background-color: #ffffff;
+        background-image: linear-gradient(45deg, #e5e7eb 25%, transparent 25%), linear-gradient(-45deg, #e5e7eb 25%, transparent 25%),
+            linear-gradient(45deg, transparent 75%, #e5e7eb 75%), linear-gradient(-45deg, transparent 75%, #e5e7eb 75%);
+        background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }
+    .mk-es-image { display: block; width: 100%; height: 100%; pointer-events: none; }
+    .mk-es-page { position: absolute; border: 1.5px dashed #64748b; pointer-events: none; box-sizing: border-box; }
+    .mk-es-crop { position: absolute; box-sizing: border-box; border: 2px solid #2563eb; cursor: move;
+        box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.42); }
+    .mk-es-handle { position: absolute; background: #ffffff; border: 2px solid #2563eb; box-sizing: border-box; border-radius: 2px; }
+    .mk-es-handle.is-corner { width: 12px; height: 12px; border-radius: 999px; }
+    .mk-es-handle-n, .mk-es-handle-s { width: 18px; height: 8px; left: calc(50% - 9px); cursor: ns-resize; }
+    .mk-es-handle-e, .mk-es-handle-w { width: 8px; height: 18px; top: calc(50% - 9px); cursor: ew-resize; }
+    .mk-es-handle-n { top: -5px; } .mk-es-handle-s { bottom: -5px; }
+    .mk-es-handle-w { left: -5px; } .mk-es-handle-e { right: -5px; }
+    .mk-es-handle-nw { left: -7px; top: -7px; cursor: nwse-resize; } .mk-es-handle-se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+    .mk-es-handle-ne { right: -7px; top: -7px; cursor: nesw-resize; } .mk-es-handle-sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+    .mk-es-size { position: absolute; top: calc(100% + 10px); left: 50%; transform: translateX(-50%); white-space: nowrap;
+        padding: 3px 9px; border-radius: 999px; background: #1d4ed8; color: #ffffff; font-size: 12px; font-weight: 700; pointer-events: none; }
+    .mk-es-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px;
+        font-weight: 600; color: #334155; background: rgba(248, 250, 252, 0.85); pointer-events: none; }
+    @media (max-width: 900px) {
+        .mk-es-body { flex-direction: column; }
+        .mk-es-side { flex: 0 0 auto; max-width: none; max-height: 45vh; border-right: 0; border-bottom: 1px solid #e2e8f0; }
+    }
     """
 )
 
@@ -2630,6 +2796,8 @@ INLINE_HELP_TOOLTIP_SCRIPT = ui.tags.script(
             if (!html) return;
             const el = ensureTooltip();
             activeTarget = target;
+            const host = target.closest('.mk-es-overlay') || document.fullscreenElement || document.body;
+            if (el.parentNode !== host) host.appendChild(el);
             el.innerHTML = html;
             el.style.display = 'block';
             positionTooltip(target);
@@ -2686,7 +2854,7 @@ MODE_BEHAVIOR_SCRIPT = ui.tags.script(
             analysis: {
                 show_background_image: true,
                 show_groups: true,
-                show_multi_protein_indicator: true,
+                show_multi_protein_indicator: false,
                 show_arrows: true,
                 show_text_boxes: false
             },
@@ -3092,8 +3260,75 @@ SVG_OUTLINE_FONT_BOOTSTRAP_SCRIPT = ui.tags.script(
     """
 )
 
-def _download_citation_metadata(data: Dict[str, Any]) -> ui.Tag:
+_CST_ORTHOLOG_NOTICE_ICON = ui.HTML(
+    '<svg class="mk-cst-ortholog-notice-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">'
+    '<path d="M12 2.5 1.5 21h21L12 2.5z" fill="#f2a600" stroke="#8a5d00" stroke-width="1.2" stroke-linejoin="round"/>'
+    '<path d="M12 9v6" stroke="#1f1600" stroke-width="2.2" stroke-linecap="round"/>'
+    '<circle cx="12" cy="18" r="1.3" fill="#1f1600"/></svg>'
+)
+
+
+def _cst_ortholog_notice(prefix: str, cst_payload: Dict[str, Any]) -> Optional[ui.TagList]:
+    """Warn mouse and rat users that CST diagrams are human pathways with DIOPT-assigned orthologs.
+
+    The notice sits above the diagram, in the page flow, so it never covers the pathway or its controls.
+    It stays until the user closes it, and stays closed for that pathway and species for the browser
+    session, so redrawing the same diagram does not bring it back.
+    """
+    species = str(cst_payload.get("ortholog_species") or "").strip()
+    if species not in {"Mouse", "Rat"}:
+        return None
+    organism = species.lower()
+    notice_id = _prefixed_id(prefix, "cst_ortholog_notice")
+    dismiss_key = f"mk-cst-ortholog-notice:{species}:{cst_payload.get('id') or cst_payload.get('name') or ''}"
+    return ui.TagList(
+        ui.div(
+            {"id": notice_id, "class": "mk-cst-ortholog-notice", "role": "status", "hidden": True,
+             "data-dismiss-key": dismiss_key},
+            _CST_ORTHOLOG_NOTICE_ICON,
+            ui.tags.p(
+                ui.tags.strong("Human pathway, shown with " + organism + " data. "),
+                f"CST pathways were drawn for human biology, and the {organism} orthologs for their proteins "
+                f"were assigned with DIOPT. The diagram may not fully represent {organism} biology, so assess "
+                f"the pathway and its nodes yourself before drawing conclusions for your organism.",
+            ),
+            ui.tags.button(
+                {"type": "button", "class": "mk-cst-ortholog-notice-close",
+                 "aria-label": "Dismiss the human pathway notice", "title": "Dismiss"},
+                "×",
+            ),
+        ),
+        ui.tags.script(
+            f"""
+            (function(){{
+                const notice = document.getElementById({json.dumps(notice_id)});
+                if (!notice) return;
+                const key = notice.dataset.dismissKey;
+                let dismissed = false;
+                try {{ dismissed = window.sessionStorage.getItem(key) === '1'; }} catch (error) {{}}
+                if (dismissed) {{ notice.remove(); return; }}
+                notice.hidden = false;
+                notice.querySelector('.mk-cst-ortholog-notice-close').addEventListener('click', function(){{
+                    try {{ window.sessionStorage.setItem(key, '1'); }} catch (error) {{}}
+                    notice.remove();
+                }});
+            }})();
+            """
+        ),
+    )
+
+
+def _download_citation_metadata(data: Dict[str, Any], prefix: str = "") -> ui.Tag:
     """Keep export attribution next to the rendered pathway, scoped to its viewer."""
+    if prefix == "ks":
+        # Kinase-Substrate diagrams come from PhosphoSitePlus, not from the default pathway settings.
+        return ui.tags.span({
+            "hidden": True,
+            "data-mk-citation": json.dumps({
+                "source": "phosphositeplus", "id": "", "title": "Kinase-Substrate network",
+                "url": "https://www.phosphosite.org",
+            }),
+        })
     settings = data.get("general_data", {}).get("settings", {})
     cst = data.get("_cst_payload") or {}
     source = "cst" if data.get("_viewer_kind") == "cst_pdf" else str(settings.get("pathway_source") or "").lower()
@@ -3226,13 +3461,16 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             document.body.appendChild(overlay);
             return overlay;
         }
-        function showCitationPopup(btn){
-            var overlay = ensureCitationPopup();
-            var card = btn.closest(".pathway-viewer-card");
+        function citationInfoFor(el){
+            var card = el && el.closest(".pathway-viewer-card");
             var metadata = card && card.querySelector("[data-mk-citation]");
             var info = {};
             try { info = JSON.parse(metadata.getAttribute("data-mk-citation")); } catch (_err) {}
-            var content = overlay.querySelector("#mk-citation-popup-content");
+            return info || {};
+        }
+        // Citation sections for one pathway; shared by this popup and the Download Diagram window.
+        function renderCitations(content, info){
+            info = info || {};
             content.replaceChildren();
             content.style.cssText = "display:grid;gap:16px;font-size:14px;line-height:1.6;overflow-wrap:anywhere;";
             function section(title){
@@ -3280,6 +3518,11 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             } else if (info.source === "kegg"){
                 source = section("KEGG");
                 link(line(source, "Permission information", ""), "https://www.kegg.jp/feedback/copyright.html", "https://www.kegg.jp/feedback/copyright.html");
+            } else if (info.source === "phosphositeplus"){
+                source = section("PhosphoSitePlus");
+                var psp = line(source, "Database citation", "Hornbeck, P. V.; Zhang, B.; Murray, B.; Kornhauser, J. M.; Latham, V.; Skrzypek, E. PhosphoSitePlus, 2014: Mutations, PTMs and Recalibrations. Nucleic Acids Res. 2015, 43 (D1), D512–D520. ");
+                link(psp, "https://doi.org/10.1093/nar/gku1267", "https://doi.org/10.1093/nar/gku1267");
+                link(line(source, "Kinase-substrate and regulatory-site data", ""), info.url, info.url);
             } else if (info.source === "cst"){
                 source = section("CST");
                 var pathway = line(source, "Pathway source", "Cell Signaling Technology, " + info.title + " · ");
@@ -3287,6 +3530,10 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 link(line(source, "Permission Information", ""), "https://www.cellsignal.com/pathways/science-pathways-permission", "https://www.cellsignal.com/pathways/science-pathways-permission");
             }
             line(section("Map-Kinase"), "Citation", "[Map-Kinase citation]");
+        }
+        function showCitationPopup(btn){
+            var overlay = ensureCitationPopup();
+            renderCitations(overlay.querySelector("#mk-citation-popup-content"), citationInfoFor(btn));
             (document.fullscreenElement || document.body).appendChild(overlay);
             overlay.style.display = "flex";
             overlay.setAttribute("aria-hidden", "false");
@@ -3427,21 +3674,86 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 } catch (_bboxErr) {}
             }
         }
-        function serializeSvg(svg){
+        // Elements that only exist for editing (handles, guides, selection outlines).
+        var EXPORT_EXCLUDE = "[data-export-exclude]";
+        function exportExcludeSelector(extra){
+            return extra ? EXPORT_EXCLUDE + "," + extra : EXPORT_EXCLUDE;
+        }
+        function stripExportExcluded(root, extra){
+            Array.prototype.slice.call(root.querySelectorAll(exportExcludeSelector(extra))).forEach(function(el){ el.remove(); });
+        }
+        // Screen rectangle -> {x, y, width, height} in the svg's own (viewBox) units.
+        function screenRectToUser(svg, rect){
+            var ctm = svg && svg.getScreenCTM && svg.getScreenCTM();
+            if (!ctm || !rect) return null;
+            var inv = ctm.inverse();
+            var pt = svg.createSVGPoint();
+            var xs = [], ys = [];
+            [[rect.left, rect.top], [rect.right, rect.top], [rect.left, rect.bottom], [rect.right, rect.bottom]].forEach(function(c){
+                pt.x = c[0]; pt.y = c[1];
+                var p = pt.matrixTransform(inv);
+                xs.push(p.x); ys.push(p.y);
+            });
+            var x = Math.min.apply(null, xs), y = Math.min.apply(null, ys);
+            return { x: x, y: y, width: Math.max.apply(null, xs) - x, height: Math.max.apply(null, ys) - y };
+        }
+        var NON_DRAWN_TAGS = { defs: 1, clippath: 1, mask: 1, marker: 1, symbol: 1, pattern: 1, lineargradient: 1, radialgradient: 1, filter: 1, style: 1, title: 1, desc: 1, metadata: 1, script: 1 };
+        // Bounding box of everything drawn in the svg (diagram units), editing UI and hidden items left out.
+        function exportContentBounds(svg, extra){
             if (!svg) return null;
+            var selector = exportExcludeSelector(extra);
+            var box = null;
+            function visit(el){
+                if (el.nodeType !== 1) return;
+                var tag = String(el.tagName || "").toLowerCase();
+                if (NON_DRAWN_TAGS[tag]) return;
+                if (el.matches && el.matches(selector)) return;
+                if (tag === "g" || tag === "a" || tag === "switch"){
+                    Array.prototype.forEach.call(el.children, visit);
+                    return;
+                }
+                var rect = el.getBoundingClientRect();
+                if (!rect || (!rect.width && !rect.height)) return;
+                var style = window.getComputedStyle(el);
+                if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return;
+                var user = screenRectToUser(svg, rect);
+                if (!user) return;
+                if (!box){ box = { x0: user.x, y0: user.y, x1: user.x + user.width, y1: user.y + user.height }; return; }
+                box.x0 = Math.min(box.x0, user.x); box.y0 = Math.min(box.y0, user.y);
+                box.x1 = Math.max(box.x1, user.x + user.width); box.y1 = Math.max(box.y1, user.y + user.height);
+            }
+            Array.prototype.forEach.call(svg.children, visit);
+            return box ? { x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0 } : null;
+        }
+        // options: crop {x, y, width, height} in diagram units, exclude (extra selector), includeTooltips.
+        function serializeSvg(svg, options){
+            if (!svg) return null;
+            options = options || {};
             var clone = svg.cloneNode(true);
             if (!clone.getAttribute("xmlns")){
                 clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
             }
             replaceForeignObjectsForExport(clone);
             annotatePublicationLabelMetrics(svg, clone);
-            var vb = clone.viewBox && clone.viewBox.baseVal;
-            var rect = svg.getBoundingClientRect();
-            var width = (vb && vb.width) ? vb.width : (rect.width || 1200);
-            var height = (vb && vb.height) ? vb.height : (rect.height || 900);
+            stripExportExcluded(clone, options.exclude);
+            var crop = options.crop;
+            var width, height;
+            if (crop && crop.width > 0 && crop.height > 0){
+                clone.setAttribute("viewBox", [crop.x, crop.y, crop.width, crop.height].join(" "));
+                clone.setAttribute("preserveAspectRatio", "xMidYMid meet");
+                clone.style.removeProperty("width");
+                clone.style.removeProperty("height");
+                width = crop.width;
+                height = crop.height;
+            } else {
+                var vb = clone.viewBox && clone.viewBox.baseVal;
+                var rect = svg.getBoundingClientRect();
+                width = (vb && vb.width) ? vb.width : (rect.width || 1200);
+                height = (vb && vb.height) ? vb.height : (rect.height || 900);
+            }
             clone.setAttribute("width", width);
             clone.setAttribute("height", height);
-            appendPinnedTooltipToSvg(svg, clone, width, height);
+            if (options.includeTooltips !== false) appendPinnedTooltipToSvg(svg, clone, width, height);
             var serializer = new XMLSerializer();
             var text = serializer.serializeToString(clone);
             return { text: text, width: width, height: height };
@@ -4095,10 +4407,12 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             var text = payload.text;
             var width = payload.width;
             var height = payload.height;
-            var rasterScale = 4;
+            var rasterScale = Number(payload.rasterScale) > 0 ? Number(payload.rasterScale) : 4;
+            // Transparent backgrounds only make sense for PNG; PDF and JPEG stay white.
+            var clearWhite = !(payload.transparent && format === "png");
             var maxRasterPixels = format === "pdf" ? 24000000 : 48000000;
             if (format === "svg"){
-                makeOfficeSafeSvgText(text).then(function(svgText){
+                return makeOfficeSafeSvgText(text).then(function(svgText){
                     var blob = new Blob([svgText], { type: "image/svg+xml" });
                     var href = URL.createObjectURL(blob);
                     downloadHref(href, name + ".svg");
@@ -4113,7 +4427,7 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 return;
             }
             if (format === "svgprint"){
-                makePublicationSafeSvgText(text).then(function(svgText){
+                return makePublicationSafeSvgText(text).then(function(svgText){
                     var blob = new Blob([svgText], { type: "image/svg+xml" });
                     var href = URL.createObjectURL(blob);
                     downloadHref(href, name + "_print.svg");
@@ -4144,7 +4458,7 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                 });
                 return;
             }
-            inlineSvgImageResources(text).then(function(inlinedText){
+            return inlineSvgImageResources(text).then(function(inlinedText){
                 var exportScale = rasterScale;
                 var scaledWidth = Math.max(1, Math.round(width * exportScale));
                 var scaledHeight = Math.max(1, Math.round(height * exportScale));
@@ -4182,7 +4496,7 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                         image.onload = function(){
                             try {
                                 ctx.setTransform(1, 0, 0, 1, 0, 0);
-                                ctx.fillStyle = "white";
+                                ctx.fillStyle = clearWhite ? "white" : "rgba(0,0,0,0)";
                                 ctx.fillRect(0, 0, canvas.width, canvas.height);
                                 ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
                                 finish();
@@ -4197,7 +4511,7 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                         if (!canvgLib || !canvgLib.Canvg) throw new Error("canvg unavailable");
                         ctx.save();
                         ctx.setTransform(1, 0, 0, 1, 0, 0);
-                        ctx.fillStyle = "white";
+                        ctx.fillStyle = clearWhite ? "white" : "rgba(0,0,0,0)";
                         ctx.fillRect(0, 0, canvas.width, canvas.height);
                         ctx.scale(exportScale, exportScale);
                         return canvgLib.Canvg.fromString(ctx, inlinedText, {
@@ -4206,9 +4520,9 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
                         }).render().finally(function(){ ctx.restore(); });
                     });
                 };
-                (hasVectorPathwayBackground ? renderWithBrowser() : renderWithCanvg()).then(function(){
+                return (hasVectorPathwayBackground ? renderWithBrowser() : renderWithCanvg()).then(function(){
                     if (format === "pdf"){
-                        ensureJsPdf().then(function(jsPDF){
+                        return ensureJsPdf().then(function(jsPDF){
                             if (!jsPDF){ console.error("jsPDF unavailable"); return; }
                             var orientation = width >= height ? "l" : "p";
                             var pdf = new jsPDF({ orientation: orientation, unit: "pt", format: [width, height] });
@@ -4274,9 +4588,27 @@ SVG_DOWNLOAD_SCRIPT = ui.tags.script(
             }
         });
         window.mkExportPathwaySvg = exportSvg;
+        // Used by the Download Diagram window (mk_export_studio.js) and the viewers' export sources.
+        window.mkExportPipeline = {
+            serializeSvg: serializeSvg,
+            exportSerializedSvg: exportSerializedSvg,
+            contentBounds: exportContentBounds,
+            screenRectToUser: screenRectToUser,
+            stripExcluded: stripExportExcluded,
+            renderCitations: renderCitations,
+            citationInfoFor: citationInfoFor,
+            inlineImages: inlineSvgImageResources
+        };
     })();
     """
 )
+
+# Download Diagram window: citations, crop preview and the download buttons.
+EXPORT_STUDIO_SCRIPT = ui.tags.script(
+    f"window.MAPKINASE_VERSION = {json.dumps(MAPKINASE_VERSION)};\n"
+    + (Path(CURRENT_DIR) / "mk_export_studio.js").read_text(encoding="utf-8")
+)
+
 
 def _pathway_search_ui(prefix: str) -> ui.div:
     placeholder = "Type regex to search KEGG pathways..." if prefix != "web" else "Search pathways (regex or text)..."
@@ -4757,6 +5089,8 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
                         ui.tags.i({"class": "fa fa-sliders"}), "Settings",
                         {"id": _prefixed_id(prefix, "ks_layout_btn"), "type": "button", "class": "ks-filter-button"}
                     ),
+                    # Here rather than at the card's end, where the substrate table would push it out of view.
+                    ui.div({"style": "margin-left:auto;"}, _download_diagram_button(prefix)),
                 ),
                 ui.div(
                     {"id": _prefixed_id(prefix, "ks_layout_popup"), "class": "ks-filter-popup"},
@@ -4988,11 +5322,16 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
         export_btn_id = _prefixed_id(prefix, "export_custom_pathway")
         export_spinner_id = _prefixed_id(prefix, "export_custom_pathway_spinner")
         export_action_btn = ui.input_action_button(export_btn_id, export_label, width="auto")
-        export_btn = ui.div(
-            {"style": "display:flex; align-items:center; gap:8px;"},
-            export_action_btn,
-            ui.tags.span({"id": export_spinner_id, "class": "mk-export-spinner", "style": "display:none;"}, "Preparing..."),
+        # Hidden: the Download Diagram window's "Export as Custom Pathway" button clicks it.
+        controls.append(
+            ui.div(
+                {"class": "mk-custom-export-host", "hidden": "hidden", "aria-hidden": "true"},
+                export_action_btn,
+                ui.tags.span({"id": export_spinner_id, "class": "mk-export-spinner", "style": "display:none;"}, "Preparing..."),
+            )
         )
+        # Download Diagram takes the Export button's place.
+        export_btn = _download_diagram_button(prefix)
         export_script = ui.tags.script(
             f"""
             (function(){{
@@ -5051,6 +5390,51 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
                     ),
                 )
             )
+            # Badges are always rendered; this checkbox only shows/hides them in the loaded pathway.
+            toggle_controls.append(
+                ui.div(
+                    {"class": "mk-mode-help-row mk-badge-row"},
+                    ui.input_checkbox(
+                        _prefixed_id(prefix, "viewer_toggle_multiProteins"),
+                        ui.TagList(
+                            "Show Protein Number Badges",
+                            ui.tags.span(
+                                {"class": "mk-inline-help-wrap"},
+                                ui.tags.span(
+                                    {
+                                        "class": "mk-inline-help",
+                                        "aria-label": "Protein number badge help",
+                                        "tabindex": "0",
+                                        "data-help-tooltip-html": (
+                                            "<strong>Protein number badges</strong><br/>"
+                                            "The number shows how many proteins could map to this pathway node. "
+                                            "The node displays one selected protein, whose values are used in every comparison. "
+                                            "Check the box to show badges instantly; uncheck it to hide them. They start hidden."
+                                            "<img src='/viewer-help-assets/info/protein_number_badge.png' "
+                                            "alt='Example pathway node with a blue badge showing two candidate proteins.'/>"
+                                        ),
+                                    },
+                                    "i",
+                                ),
+                            ),
+                        ),
+                        value=False,
+                    ),
+                    # Adds one card with every legend sticker available for the open pathway.
+                    ui.tags.button(
+                        {
+                            "type": "button",
+                            "class": "btn btn-primary btn-sm mk-legend-card-btn mk-row-action-btn",
+                            "data-mk-legend-card": prefix,
+                            "title": "Add a card with every legend sticker for the open pathway",
+                        },
+                        "Add Legend",
+                    ),
+                    ui.tags.script(_LEGEND_CARD_BUTTON_SCRIPT),
+                )
+            )
+            # One card child keeps the two checkboxes tight instead of using the card's section gap.
+            toggle_controls = [ui.div({"class": "mk-mode-toggle-group"}, *toggle_controls)]
         if cfg.get("key") not in {"web", "figure"}:
             toggle_controls.extend([
                 ui.input_checkbox(_prefixed_id(prefix, "show_arrows"), "Show arrows", value=_bool_default(cfg, "show_arrows")),
@@ -5058,6 +5442,8 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
                 ui.input_checkbox(_prefixed_id(prefix, "show_background_image"), "Background Image", value=_bool_default(cfg, "show_background_image")),
             ])
         controls.extend(toggle_controls)
+    if export_btn is None and not is_ks:
+        controls.append(ui.div({"class": "mk-download-diagram-row"}, _download_diagram_button(prefix)))
     header_rows: List[Any] = []
     if is_ks:
         if ks_mode_toggle:
@@ -5106,6 +5492,21 @@ def _settings_panel(cfg: Dict[str, Any]) -> ui.card:
     )
 
 
+def _download_diagram_button(prefix: str, *, classes: str = "btn btn-default") -> ui.Tag:
+    """Opens the Download Diagram window (mk_export_studio.js) for this bookmark's viewer."""
+    return ui.tags.button(
+        {
+            "type": "button",
+            "class": f"{classes} mk-download-diagram-btn",
+            "style": "width:auto;",
+            "data-mk-download-diagram": prefix,
+            "data-mk-name": f"{prefix}_pathway",
+            "title": "Crop the diagram and download it as SVG, PDF, PNG or JPEG",
+        },
+        "Download Diagram",
+    )
+
+
 def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
     prefix = cfg["key"]
     download_name = f"{prefix}_pathway"
@@ -5132,6 +5533,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
         legend_add_id = _prefixed_id(prefix, "viewer_create_legend_add")
         legend_item_id = _prefixed_id(prefix, "viewer_create_legend_item")
         legend_popover_id = _prefixed_id(prefix, "viewer_create_legend_popover")
+        legend_menu_id = _prefixed_id(prefix, "viewer_legend_menu")
         undo_btn_id = _prefixed_id(prefix, "viewer_create_undo")
         redo_btn_id = _prefixed_id(prefix, "viewer_create_redo")
         delete_btn_id = _prefixed_id(prefix, "viewer_create_delete")
@@ -5158,6 +5560,18 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             ("groups", "combine", "Hide or show group shapes."),
             ("tooltips", "edit-pencil", "Turn pathway tooltips on or off."),
         ]
+        overlay_buttons = []
+        for key, icon_name, title in control_specs:
+            overlay_buttons.append(ui.tags.button(
+                {
+                    "id": _prefixed_id(prefix, f"viewer_toggle_{key}"),
+                    "class": "viewer-overlay-btn",
+                    "type": "button",
+                    "title": title,
+                    "aria-label": title,
+                },
+                _icon_markup(icon_name, "viewer-overlay-icon"),
+            ))
         fullscreen_btn = ui.tags.button(
             {
                 "id": btn_id,
@@ -5179,19 +5593,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             ),
             ui.div(
                 {"class": "viewer-overlay-controls"},
-                *[
-                    ui.tags.button(
-                        {
-                            "id": _prefixed_id(prefix, f"viewer_toggle_{key}"),
-                            "class": "viewer-overlay-btn",
-                            "type": "button",
-                            "title": title,
-                            "aria-label": title,
-                        },
-                        _icon_markup(label, "viewer-overlay-icon"),
-                    )
-                    for key, label, title in control_specs
-                ],
+                *overlay_buttons,
             ),
         )
         create_panel = ui.div(
@@ -5221,9 +5623,15 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                                     ui.tags.option(" ", value="", selected=True, disabled=True),
                                     ui.tags.option("→ Arrow", value="arrow"),
                                     ui.tags.option("⊣ Inhibitor", value="inhibition"),
+                                    ui.tags.option("─○ Circle", value="circle"),
+                                    ui.tags.option("─➤ Binding", value="binding"),
+                                    ui.tags.option("─⟋ Cleavage", value="cleavage"),
                                     ui.tags.option("─ Line", value="line"),
                                     ui.tags.option("⇢ Dashed Arrow", value="dashed_arrow"),
                                     ui.tags.option("╌⊣ Dashed Inhibitor", value="dashed_inhibition"),
+                                    ui.tags.option("╌○ Dashed Circle", value="dashed_circle"),
+                                    ui.tags.option("╌➤ Dashed Binding", value="dashed_binding"),
+                                    ui.tags.option("╌⟋ Dashed Cleavage", value="dashed_cleavage"),
                                     ui.tags.option("╌ Line", value="dashed_line"),
                                 ),
                             ),
@@ -5261,7 +5669,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                         ui.div({"class": "viewer-create-group-label"}, "Legend"),
                         ui.div(
                             {"class": "viewer-create-inline"},
-                            ui.tags.button({"id": legend_add_id, "class": "viewer-create-action viewer-create-icon-action", "type": "button", "title": "Add Legend", "aria-label": "Add Legend"}, _icon_markup("key-plus", "viewer-create-icon")),
+                            ui.tags.button({"id": legend_add_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-legend-button", "type": "button", "title": "Add Legend", "aria-label": "Add Legend"}, _icon_markup("key-plus", "viewer-create-icon")),
                         ),
                     ),
                     ui.div(
@@ -5320,12 +5728,13 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                         ui.div({"class": "viewer-create-section-label"}, "More"),
                         ui.div(
                             {"class": "viewer-create-inline"},
-                            ui.tags.button({"id": more_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-more-button", "type": "button", "title": "More", "aria-label": "More", "aria-expanded": "false"}, ui.HTML("&hellip;")),
+                            ui.tags.button({"id": more_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-more-button", "type": "button", "title": "More settings", "aria-label": "More settings", "aria-expanded": "false"}, _icon_markup("settings2", "viewer-create-icon viewer-create-more-icon")),
                         ),
                     ),
                 ),
             ),
             _appearance_editor(prefix, more_popup_id, more_close_id),
+            _legend_editor(legend_menu_id),
             ui.div(
                 {"id": protein_popover_id, "class": "viewer-create-popover viewer-create-protein-popover-overlay"},
             ),
@@ -5417,9 +5826,23 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                         syncToggleButtons(api.toggle(key));
                     }});
                 }});
+                // The badge checkbox is the source of truth: it is applied instantly and to every newly loaded pathway.
+                const badgeCheckbox = document.getElementById('{_prefixed_id(prefix, "viewer_toggle_multiProteins")}');
+                const applyBadgeChoice = () => {{
+                    if (!badgeCheckbox) return;
+                    const api = getApi();
+                    if (!api || typeof api.toggle !== 'function' || typeof api.getState !== 'function') return;
+                    const shown = (api.getState() || {{}}).multiProteins === true;
+                    if (shown !== !!badgeCheckbox.checked) api.toggle('multiProteins');
+                }};
+                badgeCheckbox?.addEventListener('change', applyBadgeChoice);
+                window.addEventListener('mk-cst-controls-ready', (evt) => {{
+                    if (String(evt?.detail?.viewerKey || '') === getViewerKey()) applyBadgeChoice();
+                }});
                 document.addEventListener('mk-viewer-controls-ready', (evt) => {{
                     if (evt?.detail?.key === getViewerKey()) {{
                         syncToggleButtons(evt.detail.state || {{}});
+                        applyBadgeChoice();
                     }}
                 }});
                 btn.dataset.bound = '1';
@@ -5430,6 +5853,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                     if (api && typeof api.getState === 'function') {{
                         syncToggleButtons(api.getState());
                     }}
+                    applyBadgeChoice();
                 }}, 0);
             }})();
             """
@@ -5460,6 +5884,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                 }};
                 const setMoreOpen = (open) => {{
                     const visible = !!open && document.fullscreenElement !== viewerCard;
+                    if (visible) window.mkLegendMenu?.close();
                     if (visible) positionMorePopup();
                     morePopup?.classList.toggle('is-open', visible);
                     morePopup?.setAttribute('aria-hidden', visible ? 'false' : 'true');
@@ -5872,16 +6297,8 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                     }}
                 }});
                 legendAdd?.addEventListener('click', () => {{
-                    const opening = !legendItem?.classList.contains('is-open');
-                    if (!opening) {{
-                        closeLegendPopover();
-                        return;
-                    }}
-                    positionLegendPopover();
-                    if (legendPopover) {{
-                        legendPopover.style.display = 'block';
-                    }}
-                    legendItem?.classList.add('is-open');
+                    setMoreOpen(false);
+                    window.mkLegendMenu?.toggle('{legend_menu_id}', morePopup, getApi());
                 }});
                 proteinItem?.addEventListener('click', (evt) => evt.stopPropagation());
                 legendItem?.addEventListener('click', (evt) => evt.stopPropagation());
@@ -5955,59 +6372,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             """
         )
     download_controls = ui.div(
-        {"class": "svg-download-row"},
-        ui.span({"class": "svg-download-label"}, "Download:"),
-        ui.tags.button(
-            {
-                "class": "btn btn-primary btn-sm",
-                "data-mk-download": "svg",
-                "data-mk-prefix": prefix,
-                "data-mk-name": download_name,
-                "type": "button",
-            },
-            "SVG",
-        ),
-        ui.tags.button(
-            {
-                "class": "btn btn-outline-primary btn-sm",
-                "data-mk-download": "svgprint",
-                "data-mk-prefix": prefix,
-                "data-mk-name": download_name,
-                "type": "button",
-                "title": "Print-ready SVG with outlined label paths for consistent publisher rendering",
-            },
-            "SVG Print",
-        ),
-        ui.tags.button(
-            {
-                "class": "btn btn-outline-primary btn-sm",
-                "data-mk-download": "pdf",
-                "data-mk-prefix": prefix,
-                "data-mk-name": download_name,
-                "type": "button",
-            },
-            "PDF",
-        ),
-        ui.tags.button(
-            {
-                "class": "btn btn-outline-primary btn-sm",
-                "data-mk-download": "png",
-                "data-mk-prefix": prefix,
-                "data-mk-name": download_name,
-                "type": "button",
-            },
-            "PNG",
-        ),
-        ui.tags.button(
-            {
-                "class": "btn btn-outline-primary btn-sm",
-                "data-mk-download": "jpeg",
-                "data-mk-prefix": prefix,
-                "data-mk-name": download_name,
-                "type": "button",
-            },
-            "JPEG",
-        ),
+        {"class": "mk-viewer-status-row"},
         ui.tags.span(
             {"class": "mk-tooltip-pin-indicator", "data-mk-tooltip-pin-indicator": "1", "role": "status"},
             "Tooltip pin mode on · Ctrl+Alt+T to clear",
@@ -6026,6 +6391,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
             ui.div(
                 {"class": "pathway-viewer-body"},
                 *( [fullscreen_btn] if fullscreen_btn is not None else [] ),
+                *( [_download_diagram_button(prefix, classes="btn btn-primary btn-sm viewer-fullscreen-download-btn")] if fullscreen_btn is not None else [] ),
                 *( [viewer_controls] if viewer_controls is not None else [] ),
                 ui.output_ui(_prefixed_id(prefix, "pathway_preview")),
             ),
@@ -6051,6 +6417,7 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
     legend_item_id = _prefixed_id(prefix, "cst_create_legend_item")
     legend_add_id = _prefixed_id(prefix, "cst_create_legend_add")
     legend_popover_id = _prefixed_id(prefix, "cst_create_legend_popover")
+    legend_menu_id = _prefixed_id(prefix, "cst_legend_menu")
     arrow_select_id = _prefixed_id(prefix, "cst_create_arrow_select")
     shape_select_id = _prefixed_id(prefix, "cst_create_shape_select")
     text_add_id = _prefixed_id(prefix, "cst_create_text_add")
@@ -6061,9 +6428,11 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
     edge_type_btn_id = _prefixed_id(prefix, "cst_create_edge_type")
     edge_dash_btn_id = _prefixed_id(prefix, "cst_create_edge_dash")
     edge_flip_btn_id = _prefixed_id(prefix, "cst_create_edge_flip")
+    drag_mode_btn_id = _prefixed_id(prefix, "cst_create_drag_mode")
     select_mode_btn_id = _prefixed_id(prefix, "cst_create_select_mode")
-    front_btn_id = _prefixed_id(prefix, "cst_create_front")
-    back_btn_id = _prefixed_id(prefix, "cst_create_back")
+    protbox_snap_btn_id = _prefixed_id(prefix, "cst_create_protbox_snap")
+    protbox_align_btn_id = _prefixed_id(prefix, "cst_create_protbox_align")
+    arrow_snap_btn_id = _prefixed_id(prefix, "cst_create_arrow_snap")
     return ui.TagList(
         ui.div(
             {"class": "viewer-create-panel", "id": panel_id},
@@ -6072,7 +6441,7 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                 ui.div(
                     {"class": "viewer-create-card"},
                     ui.div(
-                        {"class": "viewer-create-group viewer-create-item", "id": protein_item_id},
+                        {"class": "viewer-create-group viewer-create-item viewer-create-protein-item", "id": protein_item_id},
                         ui.div({"class": "viewer-create-group-label viewer-create-main-label"}, "Add Objects"),
                         ui.div(
                             {"class": "viewer-create-inline"},
@@ -6092,9 +6461,15 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                                     ui.tags.option(" ", value="", selected=True, disabled=True),
                                     ui.tags.option("→ Arrow", value="arrow"),
                                     ui.tags.option("⊣ Inhibitor", value="inhibition"),
+                                    ui.tags.option("─○ Circle", value="circle"),
+                                    ui.tags.option("─➤ Binding", value="binding"),
+                                    ui.tags.option("─⟋ Cleavage", value="cleavage"),
                                     ui.tags.option("─ Line", value="line"),
                                     ui.tags.option("⇢ Dashed Arrow", value="dashed_arrow"),
                                     ui.tags.option("╌⊣ Dashed Inhibitor", value="dashed_inhibition"),
+                                    ui.tags.option("╌○ Dashed Circle", value="dashed_circle"),
+                                    ui.tags.option("╌➤ Dashed Binding", value="dashed_binding"),
+                                    ui.tags.option("╌⟋ Dashed Cleavage", value="dashed_cleavage"),
                                     ui.tags.option("╌ Line", value="dashed_line"),
                                 ),
                             ),
@@ -6132,7 +6507,7 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                         ui.div({"class": "viewer-create-group-label"}, "Legend"),
                         ui.div(
                             {"class": "viewer-create-inline"},
-                            ui.tags.button({"id": legend_add_id, "class": "viewer-create-action viewer-create-icon-action", "type": "button", "title": "Add Legend", "aria-label": "Add Legend"}, _icon_markup("key-plus", "viewer-create-icon")),
+                            ui.tags.button({"id": legend_add_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-legend-button", "type": "button", "title": "Add Legend", "aria-label": "Add Legend"}, _icon_markup("key-plus", "viewer-create-icon")),
                         ),
                     ),
                     ui.div(
@@ -6163,9 +6538,21 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                                 {"id": delete_btn_id, "class": "viewer-create-action viewer-create-icon-action", "type": "button", "title": "Delete selected object", "aria-label": "Delete Selected Object", "disabled": "disabled"},
                                 ui.span({"class": "viewer-create-icon-pair"}, _icon_markup("xmark (1)", "viewer-create-icon viewer-create-icon-primary"), _icon_markup("xmark (2)", "viewer-create-icon viewer-create-icon-secondary")),
                             ),
+                            ui.tags.button({"id": drag_mode_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-mode-btn", "type": "button", "title": "Drag Mode", "aria-label": "Drag Mode"}, _icon_markup("drag-hand-gesture", "viewer-create-icon")),
                             ui.tags.button({"id": select_mode_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-mode-btn", "type": "button", "title": "Selection Mode", "aria-label": "Selection Mode"}, _icon_markup("frame-select", "viewer-create-icon")),
-                            ui.tags.button({"id": back_btn_id, "class": "viewer-create-action", "type": "button", "title": "Send selected module behind the others", "disabled": "disabled"}, "Back"),
-                            ui.tags.button({"id": front_btn_id, "class": "viewer-create-action", "type": "button", "title": "Bring selected module in front of the others", "disabled": "disabled"}, "Front"),
+                        ),
+                    ),
+                    ui.div(
+                        {"class": "viewer-create-section"},
+                        ui.div({"class": "viewer-create-section-label"}, "Snapping"),
+                        ui.div(
+                            {"class": "viewer-create-inline"},
+                            ui.tags.button({"id": protbox_snap_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-snap-btn", "type": "button", "aria-label": "Protbox Snapping"},
+                                           ui.span({"class": "viewer-create-icon-pair"}, _icon_markup("protboxes_align", "viewer-create-icon viewer-create-icon-primary"), _icon_markup("protboxes_not_align", "viewer-create-icon viewer-create-icon-secondary"))),
+                            ui.tags.button({"id": protbox_align_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-snap-btn", "type": "button", "aria-label": "Protbox Alignment"},
+                                           ui.span({"class": "viewer-create-icon-pair"}, _icon_markup("align_on", "viewer-create-icon viewer-create-icon-primary"), _icon_markup("align_off", "viewer-create-icon viewer-create-icon-secondary"))),
+                            ui.tags.button({"id": arrow_snap_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-snap-btn", "type": "button", "aria-label": "Arrow Snapping"},
+                                           ui.span({"class": "viewer-create-icon-pair"}, _icon_markup("Arrow_snap", "viewer-create-icon viewer-create-icon-primary"), _icon_markup("Arrow_not_snap", "viewer-create-icon viewer-create-icon-secondary"))),
                         ),
                     ),
                     ui.div(
@@ -6173,12 +6560,13 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                         ui.div({"class": "viewer-create-section-label"}, "More"),
                         ui.div(
                             {"class": "viewer-create-inline"},
-                            ui.tags.button({"id": more_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-more-button", "type": "button", "title": "More", "aria-label": "More", "aria-expanded": "false"}, "⋯"),
+                            ui.tags.button({"id": more_btn_id, "class": "viewer-create-action viewer-create-icon-action viewer-create-more-button", "type": "button", "title": "More settings", "aria-label": "More settings", "aria-expanded": "false"}, _icon_markup("settings2", "viewer-create-icon viewer-create-more-icon")),
                         ),
                     ),
                 ),
             ),
             _appearance_editor(prefix, more_popup_id, more_close_id),
+            _legend_editor(legend_menu_id),
             ui.div(
                 {"id": protein_popover_id, "class": "viewer-create-popover viewer-create-protein-popover-overlay"},
             ),
@@ -6216,6 +6604,7 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                 }};
                 const setMoreOpen = (open) => {{
                     const visible = !!open && document.fullscreenElement !== card;
+                    if (visible) window.mkLegendMenu?.close();
                     if (visible) positionMorePopup();
                     morePopup?.classList.toggle('is-open', visible);
                     morePopup?.setAttribute('aria-hidden', visible ? 'false' : 'true');
@@ -6248,9 +6637,11 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                 const edgeTypeBtn = document.getElementById('{edge_type_btn_id}');
                 const edgeDashBtn = document.getElementById('{edge_dash_btn_id}');
                 const edgeFlipBtn = document.getElementById('{edge_flip_btn_id}');
+                const dragModeBtn = document.getElementById('{drag_mode_btn_id}');
                 const selectModeBtn = document.getElementById('{select_mode_btn_id}');
-                const frontBtn = document.getElementById('{front_btn_id}');
-                const backBtn = document.getElementById('{back_btn_id}');
+                const protboxSnapBtn = document.getElementById('{protbox_snap_btn_id}');
+                const protboxAlignBtn = document.getElementById('{protbox_align_btn_id}');
+                const arrowSnapBtn = document.getElementById('{arrow_snap_btn_id}');
                 if (!panel || !card || panel.dataset.bound === '1') return;
                 const proteinMatches = new Map();
                 const proteinSearchDelayMs = 1500;
@@ -6404,9 +6795,14 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                     setEnabled(edgeTypeBtn, !!state.canEdgeEdit);
                     setEnabled(edgeDashBtn, !!state.canEdgeEdit);
                     setEnabled(edgeFlipBtn, !!state.canEdgeEdit);
-                    setEnabled(frontBtn, !!state.canArrange);
-                    setEnabled(backBtn, !!state.canArrange);
+                    if (dragModeBtn) dragModeBtn.classList.toggle('is-active', String(state.mouseMode || 'drag') === 'drag');
                     if (selectModeBtn) selectModeBtn.classList.toggle('is-active', String(state.mouseMode || 'drag') === 'selection');
+                    protboxSnapBtn?.classList.toggle('is-active', state.protboxSnap !== false);
+                    protboxAlignBtn?.classList.toggle('is-active', state.protboxAlign !== false);
+                    arrowSnapBtn?.classList.toggle('is-active', state.arrowSnap !== false);
+                    if (protboxSnapBtn) protboxSnapBtn.title = `Protbox snapping is ${{state.protboxSnap !== false ? 'on' : 'off'}}. Nearby nodes snap together.`;
+                    if (protboxAlignBtn) protboxAlignBtn.title = `Protbox alignment is ${{state.protboxAlign !== false ? 'on' : 'off'}}. Nearby node edges align.`;
+                    if (arrowSnapBtn) arrowSnapBtn.title = `Arrow snapping is ${{state.arrowSnap !== false ? 'on' : 'off'}}. Arrow ends snap to nearby protein nodes.`;
                 }};
                 proteinSearch?.addEventListener('input', scheduleProteinResults);
                 proteinSearch?.addEventListener('keydown', (evt) => {{
@@ -6469,14 +6865,8 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                 if (textAdd) textAdd.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.addText === 'function') api.addText(); syncState(); }});
                 if (legendAdd) {{
                     legendAdd.addEventListener('click', () => {{
-                        const opening = !legendItem?.classList.contains('is-open');
-                        if (!opening) {{
-                            closeLegendPopover();
-                            return;
-                        }}
-                        positionLegendPopover();
-                        if (legendPopover) legendPopover.style.display = 'block';
-                        legendItem?.classList.add('is-open');
+                        setMoreOpen(false);
+                        window.mkLegendMenu?.toggle('{legend_menu_id}', morePopup, getApi());
                     }});
                 }}
                 if (undoBtn) undoBtn.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.undo === 'function') api.undo(); syncState(); }});
@@ -6486,6 +6876,7 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                 if (edgeTypeBtn) edgeTypeBtn.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.cycleSelectedEdgeType === 'function') api.cycleSelectedEdgeType(); syncState(); }});
                 if (edgeDashBtn) edgeDashBtn.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.toggleSelectedEdgeDash === 'function') api.toggleSelectedEdgeDash(); syncState(); }});
                 if (edgeFlipBtn) edgeFlipBtn.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.flipSelectedEdgeDirection === 'function') api.flipSelectedEdgeDirection(); syncState(); }});
+                if (dragModeBtn) dragModeBtn.addEventListener('click', () => {{ getApi()?.setMouseMode?.('drag'); syncState(); }});
                 if (selectModeBtn) selectModeBtn.addEventListener('click', () => {{
                     const api = getApi();
                     if (api && typeof api.setMouseMode === 'function' && typeof api.getMouseMode === 'function') {{
@@ -6494,8 +6885,9 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                     }}
                     syncState();
                 }});
-                if (frontBtn) frontBtn.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.bringSelectedToFront === 'function') api.bringSelectedToFront(); syncState(); }});
-                if (backBtn) backBtn.addEventListener('click', () => {{ const api = getApi(); if (api && typeof api.sendSelectedToBack === 'function') api.sendSelectedToBack(); syncState(); }});
+                protboxSnapBtn?.addEventListener('click', () => {{ getApi()?.toggleProtboxSnap?.(); syncState(); }});
+                protboxAlignBtn?.addEventListener('click', () => {{ getApi()?.toggleProtboxAlign?.(); syncState(); }});
+                arrowSnapBtn?.addEventListener('click', () => {{ getApi()?.toggleArrowSnap?.(); syncState(); }});
                 proteinItem?.addEventListener('click', (evt) => evt.stopPropagation());
                 legendItem?.addEventListener('click', (evt) => evt.stopPropagation());
                 panel.querySelectorAll('[data-legend-type]').forEach((el) => {{
@@ -6529,6 +6921,9 @@ def _apply_simple_pathway_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     payload = dict(payload)
     payload["_active_mode"] = "analysis"
     payload.pop("_full_width_canvas", None)
+    # The background image draws the edges; keep their legend rows for the edge-type sticker.
+    # An earlier analysis-mode step may already have emptied the arrows and kept the rows.
+    payload["edge_legend_entries"] = edge_legend_entries(payload.get("arrows")) or list(payload.get("edge_legend_entries") or [])
     payload["arrows"] = []
     for group in payload.get("groups", []) or []:
         if isinstance(group, dict):
@@ -6740,7 +7135,7 @@ def _home_tab() -> ui.nav_panel:
                     "Upload header-based tables and map their columns.",
                     [
                         "Upload CSV, TSV, or tab-delimited TXT files with headers. Protein rows need UniProt ID and gene symbol; PTM rows need UniProt ID and site position.",
-                        "For PTM-only analysis, include a Gene Name column in each PTM file.",
+                        "For PTM-only analysis, include a Gene Name column in each PTM file. With a protein file it is optional: it labels proteins that have PTMs but no protein row.",
                         "Assign comparison and optional tooltip, outline, and significance columns; confirm comparison alignment across files.",
                         "Validate the mappings, then select Run analysis. Sample files and an input-settings profile are available in Input.",
                     ],
@@ -6850,6 +7245,76 @@ def _appearance_preview_document(multi_comparison: bool = False) -> str:
     </body></html>'''
 
 
+# The "Add Legend" button beside Show Protein Number Badges: adds a legend card to
+# whichever viewer (KEGG/WikiPathways or CST) shows the open pathway in that tab.
+_LEGEND_CARD_BUTTON_SCRIPT = """
+(function () {
+  if (window.__mkLegendCardButtonBound) return;
+  window.__mkLegendCardButtonBound = true;
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest && event.target.closest('[data-mk-legend-card]');
+    if (!button) return;
+    var prefix = button.getAttribute('data-mk-legend-card');
+    var scope = button.closest('.tab-pane') || document;
+    var shells = Array.prototype.filter.call(scope.querySelectorAll('.cst-viewer-shell[data-cst-viewer-key]'),
+      function (shell) { return shell.getClientRects().length > 0; });
+    var api = shells.length
+      ? (window.__mkCstViewerControls || {})[shells[0].dataset.cstViewerKey]
+      : (window.__mkViewerControls || {})[prefix];
+    var added = !!(api && typeof api.addLegendCard === 'function' && api.addLegendCard());
+    if (!added) {
+      button.title = 'Load a pathway first';
+      button.classList.add('is-disabled');
+      setTimeout(function () { button.classList.remove('is-disabled');
+        button.title = 'Add a card with every legend sticker for the open pathway'; }, 1500);
+    }
+  });
+})();
+"""
+
+
+def _legend_editor(popup_id: str) -> ui.TagList:
+    catalog_json = json.dumps(legend_template_catalog(), ensure_ascii=True).replace("</", "<\\/")
+    script = (Path(CURRENT_DIR) / "mk_legend_menu.js").read_text(encoding="utf-8")
+    script = script.replace("__MK_LEGEND_CATALOG__", catalog_json)
+    return ui.TagList(
+        ui.div(
+            {"id": popup_id, "class": "viewer-more-popup mk-legend-popup", "aria-hidden": "true"},
+            ui.div({"style": "display:flex;align-items:center;justify-content:space-between;gap:10px"},
+                   ui.tags.h3({"style": "margin:0;font-size:20px"}, "Legend"),
+                   ui.tags.button({"type": "button", "class": "viewer-more-close", "data-legend-close": "", "title": "Close", "aria-label": "Close legend menu"}, ui.HTML("&times;"))),
+            ui.tags.p({"style": "font-size:12px;color:#64748b;margin:8px 0"},
+                      "Choose a design, edit its labels, then add it to the pathway."),
+            # Legend Card Settings only (mk_legend_menu.js shows it in card mode).
+            ui.tags.label({"class": "mk-legend-card-transparent", "data-legend-card-only": "", "style": "display:none"},
+                          ui.tags.input({"type": "checkbox", "data-legend-card-transparent": ""}),
+                          "Transparent card background and outline"),
+            ui.div({"class": "mk-legend-gallery", "data-legend-gallery": ""}),
+            ui.div({"class": "mk-legend-editor"},
+                   ui.tags.h4({"data-legend-heading": "", "style": "font-size:15px;margin:0 0 8px"}),
+                   ui.div({"class": "mk-legend-preview", "data-legend-preview": ""}),
+                   ui.div({"class": "mk-legend-fields", "data-legend-fields": ""}),
+                   # Legend Card Settings only: the selected sticker's size in the card, and the gradient's direction.
+                   ui.div({"class": "mk-legend-card-controls", "data-legend-card-controls": "", "style": "display:none"},
+                          ui.tags.label({"class": "mk-legend-field"}, "Size in card",
+                                        ui.div({"class": "mk-legend-size-input"},
+                                               ui.tags.input({"type": "number", "min": "1", "max": "3000", "step": "1", "value": "100",
+                                                              "data-legend-card-size": "", "aria-label": "Sticker size in the card (percent)"}),
+                                               ui.tags.span("%"))),
+                          ui.tags.label({"class": "mk-legend-field", "data-legend-orientation-row": ""}, "Orientation",
+                                        ui.tags.select({"data-legend-card-orientation": "", "aria-label": "Gradient orientation"},
+                                                       ui.tags.option({"value": "horizontal"}, "Horizontal"),
+                                                       ui.tags.option({"value": "vertical"}, "Vertical")))),
+                   ui.div({"class": "mk-legend-actions"},
+                          ui.tags.select({"data-legend-source": "", "aria-label": "Gradient source"},
+                                         ui.tags.option({"value": "fill"}, "Node fill"),
+                                         ui.tags.option({"value": "outline"}, "Node outline")),
+                          ui.tags.button({"type": "button", "data-legend-add": ""}, "Add to pathway"))),
+        ),
+        ui.tags.script(script),
+    )
+
+
 def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
     """Build the draft-only mini preview and style controls for one viewer."""
     names = {
@@ -6858,43 +7323,63 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
         "metabolite": "Metabolite Nodes",
         "edges": "Edges",
     }
+    # Each tab: node or shape settings, then label settings; ("__heading", text) starts a group.
     fields = {
         "protein": [
+            ("__heading", "Node"),
             ("protein_scale", "Node size", "range", 50, 175, 5, 100, "%"),
-            ("protein_handle_distance", "Handle distance", "range", 0, 50, 1, 5, "px"),
             ("protein_opacity", "Node opacity", "range", 10, 100, 5, 100, "%"),
-            ("protein_outline_width", "Outline width", "range", 0.5, 5, 0.5, 1, "px"),
-            ("protein_label_size", "Label size", "range", 6, 24, 1, DEFAULT_SETTINGS.get("prot_label_size", 9), "px"),
+            ("protein_outline_width", "Node outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("protein_outline", "Node outline color", "color", None, None, None, "#000000", ""),
+            ("__heading", "Label"),
+            ("protein_label_size", "Label text size", "range", 6, 24, 1, DEFAULT_SETTINGS.get("prot_label_size", 9), "px"),
             ("protein_label_font", "Label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
-            ("protein_outline", "Outline", "color", None, None, None, "#000000", ""),
-            ("protein_text", "Text", "color", None, None, None, "#000000", ""),
+            ("protein_text", "Label text color", "color", None, None, None, "#000000", ""),
+            ("protein_text_stroke_width", "Label stroke size", "range", 0, 4, 0.25, APPEARANCE_DEFAULTS["protein_text_stroke_width"], "px"),
+            ("protein_text_stroke_opacity", "Label stroke opacity", "range", 0, 100, 5, APPEARANCE_DEFAULTS["protein_text_stroke_opacity"], "%"),
+            ("protein_text_stroke", "Label stroke color", "stroke_color", None, None, None, "#FFFFFF", ""),
+            ("__heading", "Arrow handles"),
+            ("protein_handle_distance", "Arrow handle distance", "range", 0, 50, 1, 5, "px"),
         ],
         "ptm": [
+            ("__heading", "Shape"),
             ("ptm_scale", "Shape size", "range", 50, 200, 5, 100, "%"),
             ("ptm_opacity", "Shape opacity", "range", 10, 100, 5, 100, "%"),
-            ("ptm_outline_width", "Outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("ptm_outline_width", "Shape outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("ptm_outline", "Shape outline color", "color", None, None, None, "#000000", ""),
+            ("__heading", "Icon and site label"),
             ("ptm_symbol_size", "Icon size", "range", 5, 24, 1, DEFAULT_SETTINGS.get("ptm_label_size", 6), "px"),
-            ("ptm_label_size", "Site label size", "range", 5, 20, 1, DEFAULT_SETTINGS.get("ptm_label_size", 6), "px"),
-            ("ptm_label_offset", "PTM label distance", "range", 0, 20, 1, 0, "px"),
-            ("ptm_label_font", "Label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
-            ("ptm_outline", "Shape outline", "color", None, None, None, "#000000", ""),
-            ("ptm_text", "Icon and label", "color", None, None, None, "#000000", ""),
+            ("ptm_label_size", "Site label text size", "range", 5, 20, 1, DEFAULT_SETTINGS.get("ptm_label_size", 6), "px"),
+            ("ptm_label_offset", "Site label distance", "range", 0, 20, 1, 0, "px"),
+            ("ptm_label_font", "Icon and site label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
+            ("ptm_text", "Icon and site label color", "color", None, None, None, "#000000", ""),
+            ("ptm_text_stroke_width", "Site label stroke size", "range", 0, 4, 0.25, APPEARANCE_DEFAULTS["ptm_text_stroke_width"], "px"),
+            ("ptm_text_stroke_opacity", "Site label stroke opacity", "range", 0, 100, 5, APPEARANCE_DEFAULTS["ptm_text_stroke_opacity"], "%"),
+            ("ptm_text_stroke", "Site label stroke color", "stroke_color", None, None, None, "#FFFFFF", ""),
+            ("ptm_symbol_stroke_width", "Icon stroke size", "range", 0, 4, 0.25, APPEARANCE_DEFAULTS["ptm_symbol_stroke_width"], "px"),
+            ("ptm_symbol_stroke_opacity", "Icon stroke opacity", "range", 0, 100, 5, APPEARANCE_DEFAULTS["ptm_symbol_stroke_opacity"], "%"),
+            ("ptm_symbol_stroke", "Icon stroke color", "stroke_color", None, None, None, "#FFFFFF", ""),
         ],
         "metabolite": [
+            ("__heading", "Node"),
             ("metabolite_scale", "Node size", "range", 50, 175, 5, 100, "%"),
             ("metabolite_opacity", "Node opacity", "range", 10, 100, 5, 100, "%"),
-            ("metabolite_outline_width", "Outline width", "range", 0.5, 5, 0.5, 1, "px"),
-            ("metabolite_label_size", "Label size", "range", 6, 24, 1, 10, "px"),
+            ("metabolite_outline_width", "Node outline width", "range", 0.5, 5, 0.5, 1, "px"),
+            ("metabolite_outline", "Node outline color", "color", None, None, None, "#000000", ""),
+            ("__heading", "Label"),
+            ("metabolite_label_size", "Label text size", "range", 6, 24, 1, 10, "px"),
             ("metabolite_label_font", "Label font", "select", None, None, None, "Arial", ["Arial", "Georgia", "Verdana", "Tahoma", "Trebuchet MS", "Courier New"]),
-            ("metabolite_outline", "Outline", "color", None, None, None, "#000000", ""),
-            ("metabolite_text", "Text", "color", None, None, None, "#000000", ""),
+            ("metabolite_text", "Label text color", "color", None, None, None, "#000000", ""),
+            ("metabolite_text_stroke_width", "Label stroke size", "range", 0, 4, 0.25, APPEARANCE_DEFAULTS["metabolite_text_stroke_width"], "px"),
+            ("metabolite_text_stroke_opacity", "Label stroke opacity", "range", 0, 100, 5, APPEARANCE_DEFAULTS["metabolite_text_stroke_opacity"], "%"),
+            ("metabolite_text_stroke", "Label stroke color", "stroke_color", None, None, None, "#FFFFFF", ""),
         ],
         "edges": [
-            ("edge_opacity", "Opacity", "range", 10, 100, 5, 95, "%"),
+            ("edge_color", "Edge color", "color", None, None, None, "#333333", ""),
+            ("edge_opacity", "Edge opacity", "range", 10, 100, 5, 95, "%"),
             ("edge_width", "Arrowhead stroke width", "range", 1, 8, 0.5, 1, "px"),
-            ("edge_back_trim", "Back end trim", "range", 0, 100, 1, 6, "px"),
-            ("edge_front_trim", "Front end trim", "range", 0, 100, 1, 6, "px"),
-            ("edge_color", "Color", "color", None, None, None, "#333333", ""),
+            ("edge_back_trim", "Edge back end trim", "range", 0, 100, 1, 6, "px"),
+            ("edge_front_trim", "Edge front end trim", "range", 0, 100, 1, 6, "px"),
         ],
     }
     tabs = []
@@ -6912,12 +7397,16 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
             )
         )
         controls = []
-        for field, label, kind, minimum, maximum, step, default, unit in fields[key]:
+        for entry in fields[key]:
+            if entry[0] == "__heading":
+                controls.append(ui.div({"class": "mk-appearance-group-heading"}, entry[1]))
+                continue
+            field, label, kind, minimum, maximum, step, default, unit = entry
             input_id = _prefixed_id(prefix, f"appearance_{field}")
             attrs = {
                 "id": input_id,
                 "class": "mk-appearance-input",
-                "type": kind,
+                "type": "color" if kind == "stroke_color" else kind,
                 "data-appearance-key": field,
                 "value": str(default),
                 "aria-label": label,
@@ -6927,6 +7416,10 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
             if kind == "select":
                 attrs["class"] += " mk-appearance-font-select"
                 control_input = ui.tags.select(attrs, *[ui.tags.option(font, value=font, selected=font == default) for font in unit])
+            elif kind == "stroke_color":
+                # Always editable: the stroke is turned on by giving it a size above 0.
+                attrs["data-appearance-always"] = ""
+                control_input = ui.tags.input(attrs)
             elif kind == "color":
                 control_input = ui.TagList(
                     ui.tags.input(attrs),
@@ -7007,7 +7500,8 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
             const popup = document.getElementById({json.dumps(popup_id)});
             if (!popup || popup.dataset.appearanceBound === '1') return;
             const getCstShell = () => popup.closest('.pathway-viewer-card')?.querySelector('.cst-viewer-shell[data-cst-viewer-key]');
-            const defaults = {{protein_scale:100,protein_handle_distance:5,protein_handle_north_non_ptm:5,protein_handle_north_ptm:10,protein_handle_south_non_ptm:5,protein_handle_south_ptm:10,protein_handle_west_non_ptm:5,protein_handle_west_ptm:10,protein_handle_east_non_ptm:5,protein_handle_east_ptm:10,protein_opacity:100,protein_outline_width:1,protein_label_size:{DEFAULT_SETTINGS.get("prot_label_size", 9)},protein_label_font:'Arial',protein_outline:'#000000',protein_outline_enabled:false,protein_text:'#000000',protein_text_enabled:false,ptm_scale:100,ptm_opacity:100,ptm_outline_width:1,get ptm_symbol_size() {{ return getCstShell() ? {CST_DEFAULT_PTM_ICON_SIZE} : {DEFAULT_SETTINGS.get("ptm_label_size", 6)}; }},ptm_label_size:{DEFAULT_SETTINGS.get("ptm_label_size", 6)},ptm_label_offset:0,ptm_label_font:'Arial',ptm_outline:'#000000',ptm_outline_enabled:false,ptm_text:'#000000',ptm_text_enabled:false,metabolite_scale:100,metabolite_opacity:100,metabolite_outline_width:1,metabolite_label_size:10,metabolite_label_font:'Arial',metabolite_outline:'#000000',metabolite_outline_enabled:false,metabolite_text:'#000000',metabolite_text_enabled:false,edge_opacity:95,edge_width:1,edge_back_trim:6,edge_front_trim:6,edge_color:'#333333',edge_color_enabled:false}};
+            // Generated from mk_appearance_settings.APPEARANCE_CODE_REGISTRY (current schema defaults).
+            const defaults = {{...{json.dumps(APPEARANCE_DEFAULTS)}, get ptm_symbol_size() {{ return getCstShell() ? {CST_DEFAULT_PTM_ICON_SIZE} : {DEFAULT_SETTINGS.get("ptm_label_size", 6)}; }}}};
             window.__mkAppearanceDrafts = window.__mkAppearanceDrafts || {{}};
             window.__mkAppearanceCommitted = window.__mkAppearanceCommitted || {{}};
             const hadDraft = Object.prototype.hasOwnProperty.call(window.__mkAppearanceDrafts, prefix);
@@ -7016,7 +7510,6 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
             let didEdit = hadDraft;
             const status = popup.querySelector('[data-appearance-status]');
             const miniFrame = popup.querySelector('[data-appearance-frame]');
-            const fileInput = popup.querySelector('[data-appearance-file-input]');
             let miniRetryTimer = null;
             let miniRetryCount = 0;
             const applyMini = () => {{
@@ -7034,24 +7527,67 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
             const syncInputs = () => {{
                 popup.querySelectorAll('[data-appearance-key]').forEach((el) => {{
                 const key = el.dataset.appearanceKey; el.value = draft[key] ?? defaults[key];
-                if (el.type === 'color') el.disabled = !draft[`${{key}}_enabled`];
+                if (el.type === 'color' && !el.hasAttribute('data-appearance-always')) el.disabled = !draft[`${{key}}_enabled`];
                 const out = popup.querySelector(`[data-value-for="${{key}}"]`);
                 if (out) out.textContent = `${{el.value}}${{el.type === 'range' ? (key.includes('size') || key.includes('width') || key.includes('offset') || key.includes('trim') ? ' px' : '%') : ''}}`;
                 }});
                 popup.querySelectorAll('[data-appearance-enable]').forEach((el) => {{ el.checked = !!draft[`${{el.dataset.appearanceEnable}}_enabled`]; }});
             }};
             const markDirty = () => {{ if (status) status.textContent = 'Unapplied changes'; }};
-            popup.querySelector('[data-download-appearance]')?.addEventListener('click', () => {{
+            // Settings code (mk_appearance_settings MK3): the server builds and reads codes, so one
+            // implementation decides every byte. Viewer-dependent settings (PTM icon size) are sent
+            // only when they differ from this viewer's own default.
+            const codeBox = popup.querySelector('[data-appearance-code]');
+            const viewerDependent = {json.dumps(list(APPEARANCE_VIEWER_DEPENDENT))};
+            let pendingEncode = null;
+            const requestCode = () => new Promise((resolve, reject) => {{
+                if (!window.Shiny?.setInputValue) {{ reject(new Error('The viewer settings server is unavailable.')); return; }}
+                if (pendingEncode) pendingEncode.reject(new Error('superseded'));
                 const settings = {{}};
-                Object.keys(defaults).forEach((key) => {{
-                    if (Object.prototype.hasOwnProperty.call(draft, key)) settings[key] = draft[key];
+                Object.keys(draft).forEach((key) => {{
+                    if (viewerDependent.includes(key) && Number(draft[key]) === Number(defaults[key])) return;
+                    settings[key] = draft[key];
                 }});
-                const documentData = {{format: 'map-kinase-viewer-appearance', schema_version: 1, settings}};
-                const blobUrl = URL.createObjectURL(new Blob([JSON.stringify(documentData, null, 2)], {{type: 'application/json'}}));
-                const anchor = document.createElement('a');
-                anchor.href = blobUrl; anchor.download = 'map-kinase-viewer-settings.json';
-                document.body.appendChild(anchor); anchor.click(); anchor.remove();
-                window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                const pending = {{requestId: `${{Date.now()}}-${{Math.random()}}`, resolve, reject}};
+                pending.timer = window.setTimeout(() => {{
+                    if (pendingEncode !== pending) return;
+                    pendingEncode = null;
+                    reject(new Error('Making the code timed out. Try Copy code again.'));
+                }}, 15000);
+                pendingEncode = pending;
+                Shiny.setInputValue('viewer_appearance_encode', {{prefix, settings, requestId: pending.requestId}}, {{priority: 'event'}});
+            }});
+            if (!window.__mkAppearanceCodeHandler && window.Shiny?.addCustomMessageHandler) {{
+                window.__mkAppearanceCodeHandler = true;
+                Shiny.addCustomMessageHandler('mk_appearance_code', (message) => {{
+                    document.dispatchEvent(new CustomEvent('mk-appearance-code', {{detail: message}}));
+                }});
+            }}
+            document.addEventListener('mk-appearance-code', (event) => {{
+                const message = event?.detail || {{}};
+                if (message.prefix !== prefix || !pendingEncode || message.requestId !== pendingEncode.requestId) return;
+                const pending = pendingEncode;
+                pendingEncode = null;
+                window.clearTimeout(pending.timer);
+                if (message.error || !message.code) pending.reject(new Error(String(message.error || 'Could not make a settings code.')));
+                else pending.resolve(String(message.code));
+            }});
+            popup.querySelector('[data-appearance-code-copy]')?.addEventListener('click', async () => {{
+                let code;
+                if (status) status.textContent = 'Making settings code...';
+                try {{
+                    code = await requestCode();
+                }} catch (error) {{
+                    if (error?.message !== 'superseded' && status) status.textContent = String(error?.message || error);
+                    return;
+                }}
+                if (codeBox) {{ codeBox.value = code; codeBox.select(); }}
+                try {{
+                    await navigator.clipboard.writeText(code);
+                    if (status) status.textContent = 'Settings code copied. Paste it here later to load these settings.';
+                }} catch (_) {{
+                    if (status) status.textContent = 'Settings code is in the box: copy it from there.';
+                }}
             }});
             let pendingImport = null;
             const setPendingImport = (pending) => {{
@@ -7059,35 +7595,20 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
                 pendingImport = pending;
                 if (applyButton) applyButton.disabled = !!pendingImport;
             }};
-            popup.querySelector('[data-upload-appearance]')?.addEventListener('click', () => fileInput?.click());
-            fileInput?.addEventListener('change', async () => {{
-                const file = fileInput.files && fileInput.files[0];
-                fileInput.value = '';
-                if (!file) return;
+            popup.querySelector('[data-appearance-code-load]')?.addEventListener('click', () => {{
+                const code = String(codeBox?.value || '').trim();
                 setPendingImport(null);
-                if (file.size > {APPEARANCE_FILE_MAX_BYTES}) {{
-                    if (status) status.textContent = 'Settings files must be 64 KiB or smaller.';
-                    return;
-                }}
+                if (!code) {{ if (status) status.textContent = 'Paste a settings code first.'; return; }}
+                if (!window.Shiny?.setInputValue) {{ if (status) status.textContent = 'The viewer settings server is unavailable.'; return; }}
                 const pending = {{requestId: `${{Date.now()}}-${{Math.random()}}`}};
                 setPendingImport(pending);
-                if (status) status.textContent = 'Validating settings file...';
-                try {{
-                    if (!window.Shiny?.setInputValue) throw new Error('The viewer settings server is unavailable.');
-                    const bytes = await file.arrayBuffer();
-                    if (pendingImport !== pending) return;
-                    const documentText = new TextDecoder('utf-8', {{fatal: true}}).decode(bytes);
-                    pending.timer = window.setTimeout(() => {{
-                        if (pendingImport !== pending) return;
-                        setPendingImport(null);
-                        if (status) status.textContent = 'Settings validation timed out. Try uploading the file again.';
-                    }}, 15000);
-                    Shiny.setInputValue('viewer_appearance_import', {{prefix, document: documentText, requestId: pending.requestId}}, {{priority: 'event'}});
-                }} catch (error) {{
+                if (status) status.textContent = 'Checking settings code...';
+                pending.timer = window.setTimeout(() => {{
                     if (pendingImport !== pending) return;
                     setPendingImport(null);
-                    if (status) status.textContent = String(error?.message || 'Could not read settings file.');
-                }}
+                    if (status) status.textContent = 'Checking the code timed out. Try Load code again.';
+                }}, 15000);
+                Shiny.setInputValue('viewer_appearance_import', {{prefix, code, requestId: pending.requestId}}, {{priority: 'event'}});
             }});
             if (!window.__mkAppearanceImportResultHandler && window.Shiny?.addCustomMessageHandler) {{
                 window.__mkAppearanceImportResultHandler = true;
@@ -7107,7 +7628,9 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
                 Object.assign(draft, defaults, message.settings);
                 didEdit = true;
                 syncInputs(); applyMini();
-                if (status) status.textContent = 'Settings loaded into preview. Apply to viewer to use them.';
+                const skipped = Number(message.skipped) || 0;
+                if (status) status.textContent = 'Settings loaded into preview. Apply to viewer to use them.'
+                    + (skipped ? ` ${{skipped}} setting${{skipped === 1 ? ' was' : 's were'}} not recognised (likely from a newer version) and skipped.` : '');
             }});
             popup.querySelectorAll('[data-appearance-tab]').forEach((btn) => btn.addEventListener('click', () => {{
                 popup.querySelectorAll('[data-appearance-tab]').forEach((item) => {{ item.classList.toggle('is-active', item === btn); item.setAttribute('aria-selected', item === btn ? 'true' : 'false'); }});
@@ -7133,7 +7656,7 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
                 const tab = btn.dataset.resetTab;
                 popup.querySelectorAll(`[data-appearance-panel="${{tab}}"] [data-appearance-key]`).forEach((el) => {{
                     draft[el.dataset.appearanceKey] = defaults[el.dataset.appearanceKey];
-                    if (el.type === 'color') draft[`${{el.dataset.appearanceKey}}_enabled`] = false;
+                    if (el.type === 'color' && !el.hasAttribute('data-appearance-always')) draft[`${{el.dataset.appearanceKey}}_enabled`] = false;
                 }});
                 didEdit = true; syncInputs(); applyMini(); markDirty();
             }}));
@@ -7202,11 +7725,19 @@ def _appearance_editor(prefix: str, popup_id: str, close_id: str) -> ui.TagList:
             ),
             ui.div({"class": "mk-appearance-tabs", "role": "tablist"}, *tabs),
             *panels,
+            # Settings code: copy these settings as text, or paste a code to load them into the preview.
             ui.div(
-                {"class": "mk-appearance-file-actions"},
-                ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-download-appearance": "true"}, "Download settings"),
-                ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-upload-appearance": "true"}, "Upload settings"),
-                ui.tags.input({"type": "file", "accept": ".json,application/json", "data-appearance-file-input": "true", "hidden": True}),
+                {"class": "mk-appearance-code"},
+                ui.div({"class": "mk-appearance-group-heading"}, "Settings code"),
+                ui.tags.textarea({"class": "mk-appearance-code-box", "data-appearance-code": "true", "rows": "3",
+                                  "spellcheck": "false", "maxlength": str(APPEARANCE_CODE_MAX_CHARS),
+                                  "aria-label": "Settings code",
+                                  "placeholder": "Copy a code to save these settings, or paste one here and choose Load code."}),
+                ui.div(
+                    {"class": "mk-appearance-file-actions"},
+                    ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-appearance-code-copy": "true"}, "Copy code"),
+                    ui.tags.button({"type": "button", "class": "mk-appearance-reset-all", "data-appearance-code-load": "true"}, "Load code"),
+                ),
             ),
             ui.div(
                 {"class": "mk-appearance-actions"},
@@ -7417,6 +7948,7 @@ app_ui = ui.page_fluid(
     GRADIENT_APPLY_FEEDBACK,
     SVG_OUTLINE_FONT_BOOTSTRAP_SCRIPT,
     SVG_DOWNLOAD_SCRIPT,
+    EXPORT_STUDIO_SCRIPT,
     ui.navset_tab(
         _home_tab(),
         input_tab,
@@ -7455,6 +7987,49 @@ app_ui = ui.page_fluid(
                             value=DEFAULT_SETTINGS.get("temporal_mode", False),
                         ),
                     ),
+                    ui.div(
+                        {"class": "mk-mode-help-row mk-mc-sub-option"},
+                        ui.input_checkbox(
+                            "settings_mc_ptm_text_outside",
+                            ui.TagList(
+                                "Multi-Comparison: PTM labels and icons outside",
+                                ui.tags.span(
+                                    {"class": "mk-inline-help-wrap"},
+                                    ui.tags.span(
+                                        {
+                                            "class": "mk-inline-help",
+                                            "aria-label": "PTM labels and icons outside help",
+                                            "tabindex": "0",
+                                            "data-help-tooltip-html": (
+                                                "<strong>When on:</strong> in Multi-Comparison Mode, each PTM's site label sits outside the PTM "
+                                                "with its icon to the right of the label. PTMs are placed where the label and icon do not "
+                                                "cover more than 10% of other objects; PTMs you moved yourself stay where you put them.<br/><br/>"
+                                                "<strong>When off:</strong> PTMs with three or more comparisons show the label and icon inside the PTM.<br/><br/>"
+                                                "Available while Multi-Comparison Mode is on. Applies when a pathway is loaded or Run."
+                                            ),
+                                        },
+                                        "i",
+                                    ),
+                                ),
+                            ),
+                            value=False,
+                        ),
+                    ),
+                    ui.tags.script("""
+                        (function () {
+                            const sync = () => {
+                                const multi = document.getElementById('settings_temporal_mode');
+                                const outside = document.getElementById('settings_mc_ptm_text_outside');
+                                if (!multi || !outside) return;
+                                outside.disabled = !multi.checked;
+                                const row = outside.closest('.mk-mc-sub-option');
+                                if (row) row.classList.toggle('is-disabled', !multi.checked);
+                            };
+                            document.addEventListener('change', (event) => { if (event.target && event.target.id === 'settings_temporal_mode') sync(); });
+                            document.addEventListener('DOMContentLoaded', sync);
+                            window.setTimeout(sync, 0);
+                        })();
+                    """),
                     ui.input_numeric(
                         "settings_ptm_max_display",
                         "PTM Max Display",
@@ -7663,8 +8238,12 @@ def server(input, output, session):  # type: ignore[override]
     unmeasured_proteins = reactive.Value(None)
 
     def _pathway_proteins():
+        # The viewers' protein table. With a protein file, unmeasured_proteins holds
+        # rows for PTM proteins the file does not list (pathway scores never see them).
         measured = protein_dataset.get()
-        return measured or unmeasured_proteins.get()
+        if measured:
+            return merge_protein_tables(measured, unmeasured_proteins.get())
+        return unmeasured_proteins.get()
 
     def _metabolite_only_run():
         return bool(metabolite_dataset.get()) and not (protein_dataset.get() or processed_ptm_datasets.get())
@@ -7727,6 +8306,7 @@ def server(input, output, session):  # type: ignore[override]
         analysis_runtime.set(runtime)
 
     pipeline_ready = reactive.Value(False)
+    legend_run_context = reactive.Value({})
     pipeline_running = reactive.Value(False)
     run_guard_message = reactive.Value("")
     last_accepted_run_monotonic = reactive.Value(None)
@@ -7841,6 +8421,7 @@ def server(input, output, session):  # type: ignore[override]
         return sizes
 
     def _clear_live_user_datasets(score_status: str = "Validation complete. Click Run to process datasets.") -> None:
+        legend_run_context.set({})
         processed_ptm_datasets.set(())
         unmeasured_proteins.set(None)
         protein_dataset.set(None)
@@ -8537,6 +9118,32 @@ def server(input, output, session):  # type: ignore[override]
         overrides[prefix] = appearance
 
     @reactive.Effect
+    @reactive.event(input.viewer_appearance_encode)
+    async def _encode_viewer_appearance():
+        message = _get_input_value(input, "viewer_appearance_encode") or {}
+        if not isinstance(message, dict):
+            return
+        prefix = str(message.get("prefix") or "")
+        if prefix not in bookmark_state:
+            return
+        reply = {"prefix": prefix, "requestId": message.get("requestId")}
+        settings = message.get("settings")
+        viewer = str(message.get("viewer") or "")
+        if viewer and isinstance(settings, dict):
+            # Viewer-dependent defaults (Download Diagram sends the viewer's live appearance):
+            # leave them out when they equal that viewer's own default.
+            viewer_defaults = {
+                "ptm_symbol_size": CST_DEFAULT_PTM_ICON_SIZE if viewer == "cst" else DEFAULT_SETTINGS.get("ptm_label_size", 6),
+            }
+            settings = {key: value for key, value in settings.items()
+                        if not (key in viewer_defaults and value == viewer_defaults[key])}
+        try:
+            reply["code"] = _encode_appearance_code(settings)
+        except (TypeError, ValueError):
+            reply["error"] = "Could not make a settings code from these settings."
+        await session.send_custom_message("mk_appearance_code", reply)
+
+    @reactive.Effect
     @reactive.event(input.viewer_appearance_import)
     async def _validate_viewer_appearance_import():
         message = _get_input_value(input, "viewer_appearance_import") or {}
@@ -8547,7 +9154,12 @@ def server(input, output, session):  # type: ignore[override]
             return
         reply = {"prefix": prefix, "requestId": message.get("requestId")}
         try:
-            reply["settings"] = _validate_appearance_settings_document(message.get("document"))
+            if "code" in message:
+                decoded = _decode_appearance_code(message.get("code"))
+                reply["settings"] = decoded["settings"]
+                reply["skipped"] = decoded["skipped"]
+            else:
+                reply["settings"] = _validate_appearance_settings_document(message.get("document"))
         except ValueError as exc:
             reply["error"] = str(exc)
         await session.send_custom_message("mk_appearance_import_result", reply)
@@ -8813,6 +9425,14 @@ def server(input, output, session):  # type: ignore[override]
     @render.download(filename="map-kinase-input-settings.json", media_type="application/json")
     def download_input_mapping_settings():
         yield _input_mapping["download"]()
+
+    # Help tab as Word: converted from the live Help page on every click, so it never goes stale.
+    @render.download(
+        filename=lambda: f"Map-Kinase_Help_v{MAPKINASE_VERSION}.docx",
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    def help_download_docx():
+        yield build_help_docx(STATIC_ASSET_DIRS, MAPKINASE_VERSION)
 
     @reactive.Effect
     @reactive.event(input.settings_apply_gradient)
@@ -9255,6 +9875,14 @@ def server(input, output, session):  # type: ignore[override]
                 if not derived_proteins["rows"]:
                     message = "No individual PTM UniProt accessions matched the selected species for pathway display."
                     species_filter_warning.set(" ".join([species_filter_warning.get(), message]).strip())
+            elif processed_protein and processed_ptms:
+                # PTMs whose protein is not in the protein file still get a node to sit on.
+                derived_proteins = ptm_supplement_protein_table(processed_protein, processed_ptms)
+                if derived_proteins:
+                    derived_proteins = annotate_protein_with_kegg(derived_proteins, species_code, {
+                        accession: kegg_map.get(accession) or kegg_map.get(re.sub(r"-\d+$", "", accession), "")
+                        for accession, *_ in derived_proteins["rows"]
+                    })
             elif not raw_protein and processed_metabolite:
                 derived_proteins = unmeasured_protein_table(
                     [column for column in processed_metabolite["headers"] if column.startswith("C:")],
@@ -9274,6 +9902,15 @@ def server(input, output, session):  # type: ignore[override]
                 runtime = dict(analysis_runtime.get() or {})
                 runtime["processing"] = max(0.0, time.monotonic() - started_at)
                 analysis_runtime.set(runtime)
+            protein_headers = (processed_protein or {}).get("main_columns") or [
+                header for header in (processed_protein or {}).get("headers") or ()
+                if str(header).lower().startswith("c:")
+            ]
+            legend_run_context.set({
+                "protein_comparisons": comparison_headers(protein_headers),
+                "ptm_names": ptm_names_by_shape(processed_ptms),
+                "ptm_context": ptm_legend_context(processed_ptms),
+            })
             pipeline_ready.set(True)
         except Exception as exc:
             started_at = processing_started_at.get()
@@ -9817,6 +10454,7 @@ def server(input, output, session):  # type: ignore[override]
             general_settings["max_negative"] = color_override["max_negative"]
             general_settings["max_positive"] = color_override["max_positive"]
             general_settings["main_columns"] = settings_override["main_columns"]
+            general_settings["legend_significance"] = significance_legend_text(settings_override)
             general_settings["protein_tooltip_columns"] = settings_override.get("protein_tooltip_columns", [])
             general_settings["species"] = settings_override.get("species")
             general_settings["species_code"] = settings_override.get("species_code")
@@ -10776,6 +11414,10 @@ def server(input, output, session):  # type: ignore[override]
             return payload
 
         def build_json(apply_pending=False):
+            # Kinase-Substrate has no Load/Run button: every rebuild (choosing a kinase or substrate,
+            # changing its layout) uses the current comparison and Multi-Comparison settings.
+            if cfg.get("key") == "ks":
+                apply_pending = True
             settings_override = collect_viewer_settings(cfg)
             with reactive.isolate():
                 previous = state["json"].get() or {}
@@ -10786,11 +11428,22 @@ def server(input, output, session):  # type: ignore[override]
             else:
                 settings_override["active_fc_index"] = pending_index
             run_scope = {key: settings_override[key] for key in
-                         ("active_fc_index", "temporal_mode", "displayed_comparison_columns") if key in settings_override}
+                         ("active_fc_index", "temporal_mode", "mc_ptm_text_outside", "displayed_comparison_columns") if key in settings_override}
             def publish(payload):
                 payload["_active_fc_index"] = run_scope.get("active_fc_index", 1)
                 payload["_applied_comparison_settings"] = dict(run_scope)
-                payload.setdefault("general_data", {}).setdefault("settings", {}).update(run_scope)
+                if payload.get("_viewer_kind") != "cst_pdf":
+                    general_settings = payload.setdefault("general_data", {}).setdefault("settings", {})
+                    with reactive.isolate():
+                        run_legend = legend_run_context.get() or {}
+                    ptm_datasets = _current_ptm_datasets()
+                    general_settings.update({
+                        "legend_protein_comparisons": run_legend.get("protein_comparisons", []),
+                        "legend_ptm_names": ptm_names_by_shape(ptm_datasets) if ptm_datasets else run_legend.get("ptm_names", {}),
+                        "legend_ptm_context": ptm_legend_context(ptm_datasets) if ptm_datasets else run_legend.get("ptm_context", {}),
+                        "legend_significance": significance_legend_text(settings_override),
+                    })
+                    general_settings.update(run_scope)
                 state["json"].set(payload)
             settings_override["session_workspace_dir"] = str(_current_session_workspace())
             if DEBUG_FILE_OUTPUT_ENABLED:
@@ -10854,6 +11507,11 @@ def server(input, output, session):  # type: ignore[override]
                             "ptm_circle_spacing": settings_override.get("ptm_circle_spacing", DEFAULT_SETTINGS["ptm_circle_spacing"]),
                             "ptm_outline_width": settings_override.get("ptm_outline_width", DEFAULT_SETTINGS["ptm_outline_width"]),
                             "ptm_shape": (_get_input_value(input, "input_ptm_shape") or "circle"),
+                            "input_layout": settings_override.get("input_layout", "basic"),
+                            "significance_source": settings_override.get("significance_source", "p_q"),
+                            "significance_threshold": settings_override.get("significance_threshold", 0.05),
+                            "significance_fold_cutoff_enabled": settings_override.get("significance_fold_cutoff_enabled", False),
+                            "significance_fold_cutoff": settings_override.get("significance_fold_cutoff", 1.0),
                         },
                         negative_color=settings_override.get("negative_color", DEFAULT_SETTINGS["negative_color"]),
                         positive_color=settings_override.get("positive_color", DEFAULT_SETTINGS["positive_color"]),
@@ -11030,6 +11688,7 @@ def server(input, output, session):  # type: ignore[override]
                 merged_settings["ptm_outline_width"] = settings_override.get("ptm_outline_width", DEFAULT_SETTINGS.get("ptm_outline_width", 1))
                 merged_settings["use_black_protein_outlines"] = bool(settings_override.get("use_black_protein_outlines", DEFAULT_SETTINGS.get("use_black_protein_outlines", False)))
                 merged_settings["main_columns"] = settings_override.get("main_columns", [])
+                merged_settings["legend_significance"] = significance_legend_text(settings_override)
                 merged_settings["protein_tooltip_columns"] = settings_override.get("protein_tooltip_columns", DEFAULT_SETTINGS.get("protein_tooltip_columns", []))
                 merged_settings["species"] = settings_override.get("species")
                 merged_settings["species_code"] = settings_override.get("species_code")
@@ -11100,6 +11759,8 @@ def server(input, output, session):  # type: ignore[override]
                 if cfg["key"] in {"figure", "web"}:
                     payload["_full_width_canvas"] = True
                 if str(active_mode).lower() == "analysis":
+                    # Keep the edge-type legend rows before the arrows are dropped.
+                    payload["edge_legend_entries"] = edge_legend_entries(payload.get("arrows"))
                     payload["arrows"] = []
                 if cfg["key"] == "simple":
                     for group in payload.get("groups", []) or []:
@@ -12897,15 +13558,13 @@ def server(input, output, session):  # type: ignore[override]
             if data.get("_viewer_kind") == "cst_pdf":
                 cst_payload = dict(data.get("_cst_payload") or {})
                 cst_payload["_active_fc_index"] = fc_idx or 1
-                cst_payload["_show_multi_protein_indicator"] = bool(
-                    (data.get("general_data", {}).get("settings", {}) or {}).get("show_multi_protein_indicator", True)
-                )
+                cst_payload["mc_ptm_text_outside"] = bool((data.get("_applied_comparison_settings") or {}).get("mc_ptm_text_outside"))
                 appearance_overrides = (data.get("general_data", {}).get("settings", {}) or {}).get("appearance_overrides", {})
                 cst_payload["_appearance_settings"] = _sanitize_appearance_settings(
                     appearance_overrides.get(prefix, {}) if isinstance(appearance_overrides, dict) else {}
                 )
                 return ui.TagList(
-                    _download_citation_metadata(data),
+                    _download_citation_metadata(data, prefix),
                     ui.tags.script(
                         f"""
                         (function(){{
@@ -12919,6 +13578,7 @@ def server(input, output, session):  # type: ignore[override]
                         """
                     ),
                     _cst_create_panel(prefix),
+                    _cst_ortholog_notice(prefix, cst_payload),
                     create_cst_pathway_viewer(
                         cst_payload,
                         save_input_id=_prefixed_id(prefix, "cst_save_state"),
@@ -12944,7 +13604,7 @@ def server(input, output, session):  # type: ignore[override]
             data_with_fc["_active_fc_index"] = fc_idx
             return ui.TagList(
                 hide_cst_script,
-                _download_citation_metadata(data),
+                _download_citation_metadata(data, prefix),
                 create_pathway_svg(data_with_fc, show_kegg_bg=show_bg),
             )
 
@@ -13032,6 +13692,11 @@ def server(input, output, session):  # type: ignore[override]
                     "ptm_circle_spacing": settings_override.get("ptm_circle_spacing", DEFAULT_SETTINGS["ptm_circle_spacing"]),
                     "ptm_outline_width": settings_override.get("ptm_outline_width", DEFAULT_SETTINGS["ptm_outline_width"]),
                     "ptm_shape": (_get_input_value(input, "input_ptm_shape") or "circle"),
+                    "input_layout": settings_override.get("input_layout", "basic"),
+                    "significance_source": settings_override.get("significance_source", "p_q"),
+                    "significance_threshold": settings_override.get("significance_threshold", 0.05),
+                    "significance_fold_cutoff_enabled": settings_override.get("significance_fold_cutoff_enabled", False),
+                    "significance_fold_cutoff": settings_override.get("significance_fold_cutoff", 1.0),
                 },
                 negative_color=settings_override.get("negative_color", DEFAULT_SETTINGS["negative_color"]),
                 positive_color=settings_override.get("positive_color", DEFAULT_SETTINGS["positive_color"]),
@@ -13227,12 +13892,7 @@ def server(input, output, session):  # type: ignore[override]
 app = App(
     app_ui,
     server,
-    static_assets={
-        "/layout-images": Path(CURRENT_DIR) / "icons" / "layout" / "layout_pngs",
-        "/info-images": Path(CURRENT_DIR) / "icons" / "info",
-        "/viewer-help-images": Path(ICONS_DIR) / "mk_viewersettings_screenshots",
-        "/viewer-help-assets": Path(ICONS_DIR),
-    },
+    static_assets=STATIC_ASSET_DIRS,
     debug=(not IS_PRODUCTION_MODE and env_truthy("MAPKINASE_APP_DEBUG", False)),
 )
 

@@ -9,6 +9,34 @@ from shiny import ui
 from MapKinase_WebApp.mk_example_citations import example_citation
 
 
+def _edge_type_icon(kind: str) -> str:
+    """Small drawing of a Map-Kinase interaction type, as shown in the viewer."""
+    dashed = kind.startswith("dashed_")
+    base = kind.removeprefix("dashed_")
+    dash = ' stroke-dasharray="5,3"' if dashed else ""
+    stroke = 'stroke="#222" stroke-width="1.5"'
+    if base == "compound":
+        body = (f'<line x1="2" y1="9" x2="20" y2="9" {stroke}/><polygon points="25,9 18,5.5 18,12.5" fill="#222"/>'
+                f'<ellipse cx="33" cy="9" rx="7" ry="5" fill="#fff" {stroke}/>'
+                f'<line x1="40" y1="9" x2="56" y2="9" {stroke}/><polygon points="62,9 55,5.5 55,12.5" fill="#222"/>')
+    else:
+        end = {"arrow": 54, "binding": 54, "circle": 52, "cleavage": 60, "inhibition": 58, "line": 60}[base]
+        heads = {
+            "arrow": '<polygon points="61,9 53,4.5 53,13.5" fill="#222"/>',
+            "binding": '<polygon points="61,9 52,4.5 56,9 52,13.5" fill="#222"/>',
+            "circle": f'<circle cx="56" cy="9" r="4" fill="#fff" {stroke}/>',
+            "cleavage": f'<polyline points="53,9 53,2 61,16" fill="none" {stroke}/>',
+            "inhibition": f'<line x1="58" y1="3" x2="58" y2="15" stroke="#222" stroke-width="2"/>',
+            "line": "",
+        }
+        body = f'<line x1="3" y1="9" x2="{end}" y2="9" {stroke}{dash}/>' + heads[base]
+    label = {"compound": "Two edges through the compound"}.get(base, base.replace("inhibition", "inhibitor").title())
+    if dashed:
+        label = "Dashed " + label
+    return (f'<svg class="mk-help-edge-icon" width="64" height="18" viewBox="0 0 64 18" role="img" '
+            f'aria-label="{label}"><title>{label}</title>{body}</svg>')
+
+
 # IDs are stable so a topic can be linked directly. Body HTML is authored here,
 # never derived from an uploaded table or browser input.
 HELP_GROUPS = [
@@ -48,13 +76,47 @@ HELP_GROUPS = [
                 <p>Choose <strong>Other</strong> for modifications that do not have a matching PSP annotation set. Other does not use PSP annotations, but the PTM measurements can still be displayed in pathways. For example, cysteine oxidation can be selected as Other so its sites remain visible without being treated as PSP-annotated regulatory sites.</p>
                 <p>Display shapes include circle, diamond, and square. Each upload keeps its own identity, comparison coverage, PTM inventory, and NES column. The same protein site in two uploads remains two observations.</p>
             """),
+            ("ptm-without-protein", "PTMs whose protein is not in the protein file", """
+                <p>When you upload a protein file and PTM files together, a PTM is shown even if its protein has no protein value: either the protein is missing from the protein file, or every comparison for it is NA. The protein node then has a grey fill (no protein value), and its PTMs are drawn as usual. Pathway scores are not affected: they only use the measurements you uploaded.</p>
+                <p><strong>Optional PTM Gene Name column.</strong> With a protein file, each PTM file can also map a <strong>Gene Name</strong> column. It does not have to match the protein file. It is used for one thing only: the label of a protein that is <em>missing from the protein file</em> but has PTMs. The same rules as PTM-only mode apply:</p>
+                <ul>
+                <li>PTMs belong to a protein by <strong>UniProt ID</strong> alone, even when their gene names disagree.</li>
+                <li>When the gene names disagree, the label is the name that comes <strong>first alphabetically</strong> (ignoring letter case), across all PTM files.</li>
+                <li>Blank or NA gene names are ignored. If no PTM file gives a gene name for that UniProt ID, or no PTM file maps a Gene Name column, the label is the <strong>UniProt ID</strong>.</li>
+                <li>A protein that <em>is</em> in the protein file keeps the protein file's gene name, even when its values are NA.</li>
+                <li>This label replaces the pathway's own name for the node, so the node always names the exact protein whose PTMs it shows. A pathway name can be broader (a protein family) or point to a different protein. For example, a CST node drawn as <em>Glut4</em> reads <em>P14672</em> when that protein is not in the protein file and no PTM file maps a gene name.</li>
+                <li>The node's tooltip says <em>Not in the protein file: shown because it has PTMs</em>.</li>
+                </ul>
+                <p><strong>Example.</strong> The protein file lists P27361 (MAPK3) and Q13153 (PAK1, NA in every comparison). The PTM files contain:</p>
+                <div class="mk-help-table-wrap"><table><thead><tr><th>PTM file</th><th>UniProt ID</th><th>Site</th><th>Gene Name column</th></tr></thead><tbody>
+                <tr><td>Phospho</td><td>P27361</td><td>T202</td><td>ERK1</td></tr>
+                <tr><td>Phospho</td><td>P28482</td><td>T185</td><td>MAPK1</td></tr>
+                <tr><td>Phospho</td><td>P28482</td><td>Y187</td><td>erk2</td></tr>
+                <tr><td>Acetyl</td><td>P28482</td><td>K30</td><td>(not mapped)</td></tr>
+                <tr><td>Phospho</td><td>Q13153</td><td>S144</td><td>PAK1</td></tr>
+                <tr><td>Phospho</td><td>O15530</td><td>S241</td><td>NA</td></tr>
+                </tbody></table></div>
+                <div class="mk-help-table-wrap"><table><thead><tr><th>Protein</th><th>In the protein file?</th><th>Node label</th><th>Fill</th><th>PTMs shown</th><th>Why</th></tr></thead><tbody>
+                <tr><td>P27361</td><td>Yes, measured</td><td>MAPK3</td><td>Protein value</td><td>T202</td><td>Protein file name; the PTM's ERK1 is not used.</td></tr>
+                <tr><td>Q13153</td><td>Yes, all NA</td><td>PAK1</td><td>Grey</td><td>S144</td><td>Protein file name; shown because it has a PTM.</td></tr>
+                <tr><td>P28482</td><td>No</td><td>erk2</td><td>Grey</td><td>T185, Y187, K30</td><td>MAPK1 and erk2 disagree; erk2 comes first alphabetically.</td></tr>
+                <tr><td>O15530</td><td>No</td><td>O15530</td><td>Grey</td><td>S241</td><td>No usable gene name, so the UniProt ID is the label.</td></tr>
+                </tbody></table></div>
+                <p>If none of the PTM files had a Gene Name column, P28482 would also be labelled with its UniProt ID.</p>
+                <p><strong>Several proteins in one node.</strong> A node that matches several proteins shows one of them. Proteins with a protein value always come first (largest absolute change). Proteins without one come next, ranked by their top PTM (regulatory sites first, then the largest absolute PTM change, then the lowest site position). A protein with neither a protein value nor PTMs is never chosen.</p>
+                <div class="mk-help-table-wrap"><table><thead><tr><th>Candidate in one node</th><th>Protein value</th><th>Top PTM</th><th>Result</th></tr></thead><tbody>
+                <tr><td>P11111</td><td>+0.4</td><td>none</td><td><strong>Shown</strong>: it is the only candidate with a protein value.</td></tr>
+                <tr><td>Q22222</td><td>none (not in the protein file)</td><td>regulatory S10, +2.5</td><td>Used only if P11111 were absent.</td></tr>
+                <tr><td>R33333</td><td>NA</td><td>none</td><td>Never chosen.</td></tr>
+                </tbody></table></div>
+            """),
             ("ptm-sites", "PTM site notation and identity", """
                 <p>Enter a site as a positive position, optionally with its amino-acid letter, such as <code>S125</code>. A row explicitly listing <code>S125;T127</code> creates one multi-site PTM shape. Separate <code>S125</code> and <code>T127</code> rows remain separate shapes.</p>
                 <p>Letters stay in displayed labels; numeric positions are used to look up site annotations. Avoid site-level rows when localization is uncertain. Accessions and positions do not by themselves establish isoform-specific or unique peptide-event identity.</p>
             """),
             ("input-layout", "Choose a display layout", """
                 <ul><li><strong>Basic:</strong> fold-change fill with a neutral outline.</li><li><strong>Two-Dimensions:</strong> one mapped value controls fill and a separate mapped value controls outline.</li><li><strong>Outline Significance:</strong> fold-change fill and a colored outline for significant observations.</li><li><strong>Static Significance:</strong> significant observations use endpoint colors; others remain neutral.</li></ul>
-                <p>Multi-Comparison Mode shows available comparisons as segments within nodes and PTMs. The data and comparison mapping determine which segments exist.</p>
+                <p>Multi-Comparison Mode shows available comparisons as segments within nodes and PTMs. The data and comparison mapping determine which segments exist. It works the same for example datasets and your own files. Choosing an example sets the mode saved with that example (Aldehoff starts on; the others start off), and you can change it afterwards in Global Settings. Switching the data source or clearing the input leaves it as it is. A change takes effect when a pathway is loaded or Run.</p>
             """),
             ("assign-columns", "Assign source columns", """
                 <p>Map identifier columns first, then comparison values, optional outline values, significance values, and tooltip fields. Suggested matches are a starting point; review them before applying. Each source column has one role, and unused columns can be ignored.</p>
@@ -106,12 +168,12 @@ HELP_GROUPS = [
                 <p>A strong score does not prove that every member changed, that the pathway is active, or that the result is statistically significant.</p>
             """),
             ("read-map", "Read the loaded pathway", """
-                <p>Node fill represents the mapped comparison value; outlines follow the selected layout. If a pathway node maps to several proteins, the viewer chooses one displayed representative using the largest absolute finite protein change when protein abundance is available. In PTM-only mode, it uses the protein with the top-ranked PTM. In Multi-Comparison Mode, the same representative supplies all displayed segments.</p>
+                <p>Node fill represents the mapped comparison value; outlines follow the selected layout. Check <strong>Show Protein Number Badges</strong> (under the Data Analysis Mode checkbox) to show badges on CST, KEGG, and WikiPathways nodes with multiple candidate proteins. Badges start hidden and appear immediately when switched on. The number is the candidate count (9+ means ten or more); the node displays one representative. If protein abundance is available, the viewer selects the candidate with the largest absolute finite protein change across the displayed comparisons, with accession order breaking ties; candidates without a protein value but with PTMs come after those, ranked by their top PTM (see <em>PTMs whose protein is not in the protein file</em>). In PTM-only mode, it uses the protein with the top-ranked PTM. The label, fill, outline, PTMs, and all comparison segments use that same protein. A missing value for the selected protein stays missing; another candidate does not fill it in.</p>
                 <p>PTMs are initially prioritized by regulatory annotation, change magnitude, and site position. <strong>PTM Max Display</strong> limits visible sites; an asterisk in a protbox means more PTMs are available than are currently shown. PTM values do not replace missing protein values. Node significance styling is separate from pathway NES.</p>
             """),
             ("cst-maps", "CST maps", """
                 <p>CST pathways use static source artwork with an editable overlay. Mapped protein measurements can color supported overlay nodes; added proteins and metabolites may need manual placement. Export the edited view to retain your work. If CST save is enabled in the deployment, its save action stores supported overlay edits.</p>
-                <p>CST enrichment uses saved human UniProt assignments and the stored mouse or rat orthologs, including additional Swiss-Prot accessions. Pathways need at least 10 distinct measured genes for a score.</p>
+                <p>CST enrichment uses saved human UniProt assignments and the stored mouse or rat orthologs. The next CST append run will replace older ortholog records with UniProt IDs selected from DIOPT target genes. Pathways need at least 10 distinct measured genes for a score.</p>
             """),
         ],
     ),
@@ -121,13 +183,44 @@ HELP_GROUPS.extend([
     (
         "display-decisions", "How Map-Kinase chooses what to show",
         "Worked examples of matching, protein and PTM selection, comparisons, and PTM placement.", [
+            ("pathway-edge-types", "How pathway files set interaction types", """
+                <p>When a KEGG or WikiPathways pathway loads, each interaction's type comes from a keyword in the original pathway file. The tables list those keywords and the Map-Kinase interaction they become. Every type can be changed afterwards with the interactor-type button or the interaction's right-click menu.</p>
+                <p><strong>KEGG</strong> (the <code>value</code> of each relation's <code>subtype</code> in the KGML file)</p>
+                <div class="mk-help-table-wrap"><table><thead><tr><th>KEGG keyword</th><th>KEGG meaning</th><th>Edge type</th></tr></thead><tbody>
+                <tr><td><code>--&gt;</code></td><td>activation, expression</td><td>[[edge:arrow]]</td></tr>
+                <tr><td><code>--|</code></td><td>inhibition, repression</td><td>[[edge:inhibition]]</td></tr>
+                <tr><td><code>..&gt;</code> (also <code>.&gt;</code>, <code>...&gt;</code>)</td><td>indirect effect</td><td>[[edge:dashed_arrow]]</td></tr>
+                <tr><td><code>---</code></td><td>binding/association</td><td>[[edge:line]]</td></tr>
+                <tr><td><code>-/-</code></td><td>missing interaction</td><td>[[edge:dashed_line]]</td></tr>
+                <tr><td><code>-o</code></td><td>(rare)</td><td>[[edge:line]]</td></tr>
+                <tr><td>Compound ID (for example <code>C00076</code>)</td><td>the relation passes through a compound: one edge into it and one out of it, each with the type set by the other subtype</td><td>[[edge:compound]]</td></tr>
+                <tr><td><code>+p</code>, <code>-p</code>, <code>+g</code>, <code>+u</code>, <code>+m</code>, <code>-+-</code>, <code>...</code>, other values, or no subtype</td><td>phosphorylation and other modifications, dissociation, state change (another subtype on the same relation sets the type instead, if present)</td><td>[[edge:arrow]]</td></tr>
+                </tbody></table></div>
+                <p><strong>WikiPathways</strong> (the <code>ArrowHead</code> on the interaction's end point in the GPML file)</p>
+                <div class="mk-help-table-wrap"><table><thead><tr><th>WikiPathways keyword</th><th>WikiPathways meaning</th><th>Edge type</th></tr></thead><tbody>
+                <tr><td><code>Arrow</code></td><td>basic arrow</td><td>[[edge:arrow]]</td></tr>
+                <tr><td><code>TBar</code>, <code>mim-inhibition</code></td><td>inhibition</td><td>[[edge:inhibition]]</td></tr>
+                <tr><td><code>mim-catalysis</code></td><td>catalysis</td><td>[[edge:circle]]</td></tr>
+                <tr><td><code>mim-binding</code></td><td>binding</td><td>[[edge:binding]]</td></tr>
+                <tr><td><code>mim-cleavage</code></td><td>cleavage</td><td>[[edge:cleavage]]</td></tr>
+                <tr><td><code>mim-conversion</code>, <code>mim-stimulation</code>, <code>mim-necessary-stimulation</code>, <code>mim-transcription-translation</code>, <code>mim-modification</code>, <code>mim-branching-left</code>/<code>-right</code>, <code>ReceptorRound</code>, <code>LigandRound</code>, other values, or no arrowhead</td><td>conversion, stimulation, transcription/translation, and other notations</td><td>[[edge:arrow]]</td></tr>
+                </tbody></table></div>
+                <p>In WikiPathways, an interaction drawn with a broken line (<code>LineStyle="Broken"</code>) becomes the dashed version of its type, for example [[edge:dashed_inhibition]]. An elbow-shaped interaction is split into a plain line segment and a segment carrying the arrowhead type.</p>
+                <p><strong>Edge-type legend.</strong> The <strong>Pathway edge types</strong> sticker in the Legend menu lists every keyword used by the loaded pathway next to the edge drawn for it, for example "Indirect effect" beside [[edge:dashed_arrow]]. KEGG rows use the relation's subtype name. One exception: a relation that passes through a compound, which KEGG's file only calls <code>compound</code>, is listed as "Compound (Catalysis)". This wording is used only in the sticker. WikiPathways rows use the arrowhead name; <code>Arrow</code> and interactions without an arrowhead are listed as "Interaction". Each edge type gets one row, with all of its keywords stacked one per line and separated by commas. A keyword drawn with two edge types appears in both rows. Changing an interaction's type updates the list the next time the Legend menu opens. CST pathways have no keywords. Their solid arrows are listed as "Activation, Interaction" and dashed arrows as "Translocation"; other CST edges are named by edge type. Interactions you add yourself, and pathway interactions with no keyword, are listed the same way. Each row's text can be edited before you add the sticker; type commas between keywords to put them on separate lines. The sticker is offered whether Data Analysis Mode is on or off. With it on, the pathway's own image draws the interactions, and the sticker lists the keywords and edge types they would have in the editable view.</p>
+            """),
             ("matching-before-display", "Match pathway nodes to uploaded data", """
                 <p>A pathway node may name several proteins. Map-Kinase matches pathway identifiers to uploaded protein rows using its UniProt-based matching. PTMs are attached to the <em>selected protein accession</em>. If that representative changes, its available PTMs can change too.</p>
                 <p>A matched node with no finite value in the active comparison is not the same as a measured zero. Missing measurements are kept missing. Figure Creation can request specific PTM sites when adding a protbox; that explicit request is different from automatic site selection on a pathway.</p>
             """),
             ("protein-representative", "Choose one protein for a multi-protein node", """
                 <p>When a protein file is included, Map-Kinase chooses the protein row with the largest <strong>absolute finite fold change</strong> in the active single comparison. The sign does not affect this choice. If values tie, accession order breaks the tie. In Multi-Comparison Mode, it uses the largest absolute value across the displayed comparisons and keeps <strong>one representative protein</strong> for all of that node's segments.</p>
-                <p>In <strong>PTM-only mode</strong>, the protein with the highest-ranked PTM becomes the representative. The viewer ranks regulatory sites first, then the largest absolute PTM fold change across available comparisons, then the lowest site position. It considers all matching PTMs across uploads, including sites beyond the display limit.</p>
+                <p><strong>Isoforms in CST pathways.</strong> How a CST node matches your data depends on how its mapping names each protein:</p>
+                <ul>
+                <li><strong>Plain accession (for example P12345):</strong> every isoform of that protein in your data matches the node: P12345, P12345-1, P12345-2, and so on. Each one is listed in the node's protein menu and can be chosen, and each counts toward the protein number badge when there is more than one.</li>
+                <li><strong>Specific isoform (for example P12345-1):</strong> only that exact isoform in your data matches. Other isoforms such as P12345-2 are not used for that node.</li>
+                </ul>
+                <p>The automatic choice then follows the rule above: among all matching rows, including isoforms, the one with the largest absolute fold change is shown. KEGG and WikiPathways match proteins by the genes listed in the pathway file and are not affected by this rule.</p>
+                <p>In <strong>PTM-only mode</strong>, the protein with the highest-ranked PTM becomes the representative. The viewer ranks regulatory sites first, then the largest absolute PTM fold change across available comparisons, then the lowest site position. It considers all matching PTMs across uploads, including sites beyond the display limit. The same PTM ranking is used with a protein file, for candidates that have PTMs but no protein value; measured candidates always come first.</p>
                 <div class="mk-help-table-wrap"><table><thead><tr><th>Protein in one pathway node</th><th>Comparison A</th><th>Comparison B</th><th>Largest absolute value across A/B</th></tr></thead><tbody>
                 <tr><td>P11111</td><td>+3.0</td><td>+0.2</td><td>3.0</td></tr>
                 <tr><td>Q22222</td><td>+1.0</td><td>−4.0</td><td>4.0</td></tr>
@@ -138,7 +231,14 @@ HELP_GROUPS.extend([
                 <tr><td>Single comparison B</td><td>Q22222</td><td>Q22222's −4.0 value</td></tr>
                 <tr><td>Multi-Comparison Mode</td><td>Q22222</td><td>Q22222's +1.0 and −4.0 values, in separate A/B segments</td></tr>
                 </tbody></table></div>
-                <p>These are illustrative values. Changing a selector does not silently replace a node in an already loaded pathway; load or Run the pathway with the intended comparison or mode to apply the selection.</p>
+                <p>These are illustrative values. The <strong>Show Protein Number Badges</strong> checkbox under the Data Analysis Mode checkbox instantly shows or hides candidate-count badges in CST, KEGG, and WikiPathways; badges start hidden (9+ means ten or more candidates). The displayed name, fill, outline, PTMs, and every comparison segment come from the same selected protein. Missing measurements remain missing for that protein. Changing a selector does not silently replace a node in an already loaded pathway; load or Run the pathway with the intended comparison or mode to apply the selection.</p>
+            """),
+            ("protein-number-badges", "Protein number badges", """
+                <p>A blue number on a pathway protein node means that more than one protein could map to that node. The number gives the candidate count; <strong>9+</strong> means ten or more. Map-Kinase displays one selected protein, and its label, fill, outline, PTMs, and comparison segments all refer to that protein. Open the node's protein menu to see or choose another candidate.</p>
+                <p><strong>What the number counts:</strong> the badge counts every protein the <em>pathway itself</em> assigns to that node, not only the proteins found in your uploaded dataset. For KEGG and WikiPathways, this is the number of genes listed for the node in the pathway file. For CST, it starts from the number of proteins in the node's CST mapping. If the mapping lists a protein without an isoform (for example P12345) and your data contains more than one isoform of it (for example P12345-1 and P12345-2), each of those isoforms counts as its own option. A single isoform in your data does not add to the count. See <em>Choose one protein for a multi-protein node</em> for how CST matches isoforms. As a result, a node can show a <strong>3</strong> even if only one of those proteins (or none) was measured in your data. When the node is colored, the color comes from a protein measured in your data.</p>
+                <p><strong>The protein menu lists every candidate.</strong> Right-click the node and open <strong>Protein</strong> to see all the proteins the badge counts. Proteins measured in your data have a color swatch and can be chosen. Proteins the pathway assigns to the node but that are not in your data are shown in gray, marked <em>(not in your data)</em>, and cannot be chosen, because there are no values to display for them. For KEGG pathways these are shown by their KEGG gene ID (for example hsa:5594); for WikiPathways and CST they are shown by UniProt accession.</p>
+                <p>Check or uncheck <strong>Show Protein Number Badges</strong>, directly under the Data Analysis Mode checkbox, to show or hide these badges. It works whether Data Analysis Mode is on or off. They start hidden, update without reloading the pathway, and appear above other pathway objects. The adjacent information bubble gives a quick explanation.</p>
+                <figure class="mk-help-protein-badge-figure"><img src="/viewer-help-assets/info/protein_number_badge.png" alt="Example pathway node marked with a blue 2 badge and a protein menu listing MDH1 and MDH2." loading="eager"/><figcaption>The blue 2 badge marks two candidate proteins for this node.</figcaption></figure>
             """),
             ("ptm-selection", "Choose which PTMs appear", """
                 <p>For the selected protein, Map-Kinase combines matching observations from the uploaded PTM datasets. It ranks regulatory sites first, then larger absolute measured changes, then site position and stable tie-breakers. The change used for PTM priority is the <strong>largest absolute value across the available comparisons</strong>, so a small value in the current comparison can still be displayed. The PTM Max Display setting caps how many automatically appear; it does not discard the other observations.</p>
@@ -151,10 +251,13 @@ HELP_GROUPS.extend([
             """),
             ("multi-comparison-display", "What Multi-Comparison Mode changes", """
                 <p>Multi-Comparison Mode divides protein and PTM shapes into segments for the aligned comparison names. With a protein file, the representative is chosen once across the displayed comparisons and each segment shows that protein's value. In PTM-only mode, both the representative and its visible PTMs use the PTM ranking across available comparisons. A PTM upload that lacks one comparison stays missing for that comparison; Map-Kinase does not turn it into zero.</p>
+                <p><strong>PTM labels and icons outside.</strong> By default, a PTM with three or more comparisons shows its site label and icon inside the PTM: the label on the left and the icon on the right, centred together in the PTM at any PTM size. Turn on <strong>Multi-Comparison: PTM labels and icons outside</strong> in Global Settings (under Multi-Comparison Mode) to draw every PTM's site label outside the PTM instead, with its icon just to the right of the label, in Web Pathways (KEGG, WikiPathways and CST), Kinase-Substrate and Figure Creation. The label and icon move together: drag the label and the icon follows.</p>
+                <p>With this option on, Map-Kinase places each PTM where its label and icon cover no more than 10% of other objects (protein boxes and nodes, metabolites, text, and other PTMs) and never touch another PTM's label. It tries the PTM's usual position first, then other sides of the same position, then the next free positions. If nowhere is clear, the PTM goes to the least crowded spot. Pathway arrows and text in a pathway's background picture are not checked. PTMs you moved yourself stay where you put them. The option applies when a pathway is loaded or Run.</p>
                 <p>Segments describe measurements, not separate proteins or separate PTM-site selections. Protein and PTM pathway NES columns are independent of how many PTM shapes are visible in the viewer.</p>
             """),
             ("ptm-placement-rules", "Where automatically placed PTMs go", """
                 <p>PTMs use named positions around their protbox: north (N), south (S), west (W), and east (E). The figure shows their approximate geometry; <strong>S1 is lower left</strong> and <strong>S3 is lower right</strong>. Map-Kinase assigns available slots to the displayed PTMs, taking occupied positions, nearby objects, and pathway-specific layout rules into account. Multi-Comparison Mode avoids the middle N2 and S2 slots. Kinase-Substrate uses a different position preference.</p>
+                <p><strong>Protein number badges and placement:</strong> if <strong>Show Protein Number Badges</strong> is checked when a pathway loads, PTMs are placed so they do not cover the badge on nodes that have one. On KEGG and WikiPathways protboxes the badge sits on the top-left corner, so W1 is left empty for automatic PTMs; on CST nodes, automatic PTMs avoid the spot where the badge is drawn. If no other place is free, the PTM goes where it normally would rather than being hidden. This applies only while the pathway loads. Turning the badges on or off afterwards does not move PTMs that are already placed, and PTMs you add or move later can use any position. Nodes without a badge are not affected.</p>
                 <figure class="mk-help-placement-figure"><svg viewBox="0 0 480 270" role="img" aria-label="Protbox with N1 N2 N3 above, S1 S2 S3 below, W1 W2 left, and E1 E2 right. N2 and S2 are avoided in Multi-Comparison Mode.">
                   <rect x="150" y="100" width="180" height="70" rx="7" fill="#eaf4fc" stroke="#1e4e70" stroke-width="2"/>
                   <text x="240" y="141" text-anchor="middle" font-size="18" fill="#163b56">Protein</text>
@@ -162,7 +265,7 @@ HELP_GROUPS.extend([
                   <g fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 3"><circle cx="240" cy="74" r="12"/><circle cx="240" cy="196" r="12"/></g>
                   <g fill="#163b56" font-size="13" text-anchor="middle"><text x="185" y="51">N1</text><text x="240" y="51">N2</text><text x="295" y="51">N3</text><text x="185" y="226">S1</text><text x="240" y="226">S2</text><text x="295" y="226">S3</text><text x="86" y="124">W1</text><text x="86" y="155">W2</text><text x="394" y="124">E1</text><text x="394" y="155">E2</text></g>
                 </svg><figcaption>Illustrative slot map. Dashed center positions are avoided in Multi-Comparison Mode; actual spacing and occupied positions vary by pathway.</figcaption></figure>
-                <p>Automatic placement is a starting point. You can move a PTM shape, its label, and its symbol separately. A pinned manual placement is preserved when the viewer is redrawn. PTM label distance and connection-handle spacing can be changed in More.</p>
+                <p>Automatic placement is a starting point. You can move a PTM shape, its label, and its symbol separately. A pinned manual placement is preserved when the viewer is redrawn. Site label distance and connection-handle spacing can be changed in More.</p>
             """),
             ("display-versus-analysis", "Display choices versus analysis", """
                 <p>Hiding a node, limiting PTM Max Display, or moving a label changes the figure, not the uploaded table. PTM enrichment uses measured sites from the dataset rather than only the sites currently drawn. A pathway's NES is an exploratory ranking score; it is not a pathway p-value, q-value, or activation call.</p>
@@ -177,7 +280,7 @@ HELP_GROUPS.extend([
                 <p>Choose grid or concentric placement, spacing, ring radius, and optional center arrows before adding boxes. A site suffix draws matching PTMs from every applicable upload; without it, normal automatic PTM limits apply. <strong>Clear Canvas</strong> starts the figure again.</p>
             """),
             ("custom-layouts", "Import and export a custom layout", """
-                <p><strong>Import Custom Pathway</strong> opens a compatible custom pathway file for editing. <strong>Export Pathway</strong> saves a layout JSON. A layout carries diagram objects and placements; it does not contain all uploaded measurements or reproduce a whole analysis session by itself.</p>
+                <p><strong>Import Custom Pathway</strong> opens a compatible custom pathway file for editing. <strong>Export as Custom Pathway</strong>, in the Download Diagram window, saves a layout JSON. A layout carries diagram objects and placements; it does not contain all uploaded measurements or reproduce a whole analysis session by itself.</p>
                 <p>Check the downloaded file and keep the source data before closing the session.</p>
             """),
             ("ks-evidence", "Kinase–Substrate data and evidence", """
@@ -196,7 +299,7 @@ HELP_GROUPS.extend([
                 <p>Use the viewer controls to zoom, pan, reset the view, or enter Full Screen. A protbox containing alternative proteins can display a selected representative; hover its tooltip to identify it. <code>Ctrl+Alt+T</code> pins an open tooltip for a figure download.</p>
             """),
             ("viewer-objects", "Objects, shapes, and symbols", """
-                <p><strong>Protboxes</strong> represent proteins. PTM circles, diamonds, or squares represent dataset-specific modification observations; nearby text is the site label, and an internal mark can show a regulatory symbol. Metabolite nodes, arrows, inhibitors, lines, free shapes, text boxes, groups, and legends are other editable objects.</p>
+                <p><strong>Protboxes</strong> represent proteins. PTM circles, diamonds, or squares represent dataset-specific modification observations; nearby text is the site label, and an internal mark can show a regulatory symbol. Metabolite nodes, arrows, inhibitors, circle, binding, and cleavage interactions, lines, free shapes, text boxes, groups, and legends are other editable objects.</p>
                 <p>Color comes from mapped measurements or an explicit appearance override. The PTM shape is chosen for its input dataset; the shape alone is not a significance mark.</p>
             """),
             ("viewer-edit", "Edit and arrange objects", """
@@ -217,11 +320,14 @@ HELP_GROUPS.extend([
                 <p>Global Settings also controls PTM Max Display, PhosphoSitePlus tooltips, group visibility, and the significant-outline color. Use the viewer's <strong>More</strong> popup for protein label size and protein/PTM outline widths. These settings change how a view is drawn, not its measured values or NES.</p>
             """),
             ("viewer-appearance", "More: appearance controls", """
-                <p>Appearance controls include size, opacity, outlines, fonts, label/icon sizes, PTM label distance, and edge width, color, and line trim. Fixed-color options replace data-driven or default colors where enabled. These controls change presentation, not measurements or pathway NES. Protein handle distances can differ by side and by whether a PTM occupies that side.</p>
+                <p>Appearance controls include size, opacity, outlines, fonts, label/icon sizes, site label distance, and edge width, color, and line trim. Fixed-color options replace data-driven or default colors where enabled. These controls change presentation, not measurements or pathway NES. Protein handle distances can differ by side and by whether a PTM occupies that side.</p>
+                <p>Labels and PTM icons can have a stroke drawn behind them so they stay readable over lines and colored nodes. Set a stroke size above 0 to turn it on, then choose its opacity and color: <strong>Label stroke</strong> on the Protein and Metabolite tabs, and <strong>Site label stroke</strong> and <strong>Icon stroke</strong> (the arrow, cross, or plus drawn on a PTM) on the PTM tab. All strokes are off by default and appear in downloads.</p>
             """),
             ("viewer-legends", "Legends, gradients, and comparison segments", """
                 <p>Global Settings defines node-gradient color stops and, optionally, a separate outline gradient. Apply each gradient to save it. Negative, zero, and positive values map across these stops; significance outlines follow the selected Input layout instead. In Multi-Comparison Mode, colored segments represent different named comparisons.</p>
-                <p>Add a key to an exported figure to explain its color scale, and keep comparison names with the figure.</p>
+                <p>Click the Legend button in Add Objects to open the sticker gallery. Choose a gradient or another available legend, edit its text beneath the preview, then click <strong>Add to pathway</strong>. The gallery shows stickers relevant to the loaded pathway and input datasets; gradient colors and values follow the current settings. For a gradient, choose Node fill or Outline when a separate outline gradient is configured. Text 1 and Text 2 start blank; Text 3 starts as <code>log2(fold-change)</code>. All three can be edited.</p>
+                <p>PTM, significance, and multi-comparison stickers start with labels from the current analysis, which you can change. Drag a placed legend to position it, or drag a corner handle to resize it proportionally. Right-click a legend for <strong>Size</strong> and <strong>Delete</strong>; Size lets you enter a percentage of its original size and apply it with <strong>Change Size</strong>.</p>
+                <p><strong>Legend card.</strong> The blue <strong>Add Legend</strong> button, on the same row as Show Protein Number Badges, adds one card holding every sticker the Legend gallery offers for the open pathway. The gradient appears once, in its horizontal version. The stickers are read top to bottom in columns and share one size, so their text matches. Stickers cannot be resized one at a time. Drag the small bar on any side of the card to reshape it: making it narrower moves stickers into fewer, taller columns, and making it shorter spreads them across more columns. The card always shrinks to fit its stickers, with no extra white space. Drag a round corner handle to scale the whole card, stickers included, without changing its layout. Reshaping afterwards keeps that scale. Right-click the card for <strong>Show Settings</strong> and <strong>Delete</strong>. Show Settings opens the Legend popup with only the card's stickers. Choose one, edit its text, or for the gradient choose Node fill or Outline, then click <strong>Apply to card</strong>. Only the values you change are stored. Everything else keeps following the pathway and your settings, and the card keeps its columns and size.</p>
             """),
             ("viewer-shortcuts", "Shortcut reference", """
                 <div class="mk-help-table-wrap"><table><thead><tr><th>Shortcut</th><th>Action</th></tr></thead><tbody>
@@ -242,7 +348,16 @@ HELP_GROUPS.extend([
     (
         "reference", "Outputs and reference", "Choose a useful export, troubleshoot a missing result, and look up terms.", [
             ("downloads", "Downloads and what they contain", """
-                <p>Viewer figure formats include <strong>SVG</strong>, <strong>SVG Print</strong>, <strong>PDF</strong>, <strong>PNG</strong>, and <strong>JPEG</strong> where offered. SVG is useful for later vector editing; SVG Print and PDF suit print workflows; PNG/JPEG are raster images. Visible backgrounds, objects, legends, and pinned tooltips may affect the figure export. Check the downloaded result at its intended size.</p>
+                <p><strong>Download Help as Word</strong>, at the top of this Help page, saves this whole guide as a Word document (.docx) with its screenshots, tables and a linked contents list. It is made from the Help page at the moment you click, so it always matches what you see here. Pictures saved as SVG need Word 2016 or later.</p>
+                <p><strong>Download Diagram</strong> (in each bookmark's settings card, and beside Exit Full Screen in full screen) opens a full-screen export window. The left card shows the citations and permissions for the pathway source and Map-Kinase, with a <strong>Copy citations</strong> button. The right side shows the whole diagram with the export area outlined in blue and the original diagram page dashed.</p>
+                <p>By default the export area is the diagram page, grown to include anything placed outside it plus 20 units of padding. Drag the small rectangles on the sides to move one edge, drag the round corners to move two, or drag inside the area to move it. Edges snap to the page and to the objects; hold <strong>Shift</strong> to keep the shape and <strong>Alt</strong> to turn off snapping. You can also type a width and height, choose a preset (<strong>Diagram + objects</strong>, <strong>Diagram page only</strong>, <strong>Objects only</strong>, <strong>Current view</strong>), lock an aspect ratio such as 16:9 or A4, and change the padding. The area is remembered for the pathway until a different pathway is loaded.</p>
+                <p><strong>Show version &amp; settings code</strong>, in the bar above the preview (on by default), adds small grey text to the lower-left corner of the export area: the Map-Kinase version and the settings code of the appearance currently applied to the pathway. Paste that code into <strong>More &gt; Settings code</strong> to reuse the same look later. The text moves with the export area in the preview, long codes wrap onto a second line, and the presets leave a thin strip at the bottom for it so it does not cover the diagram. Untick the box to leave it out of the preview and the downloads.</p>
+                <div class="mk-help-stamp-figures">
+                <figure class="mk-help-stamp-figure mk-help-stamp-checkbox"><a href="/viewer-help-assets/download_diagram_screenshots/download_diagram_stamp_checkbox.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: The Show version &amp; settings code checkbox in the bar above the preview."><img src="/viewer-help-assets/download_diagram_screenshots/download_diagram_stamp_checkbox.png" alt="Download Diagram preview bar with zoom buttons and a ticked Show version &amp; settings code checkbox." loading="lazy" decoding="async"/></a><figcaption>The Show version &amp; settings code checkbox in the bar above the preview.</figcaption></figure>
+                <figure class="mk-help-stamp-figure "><a href="/viewer-help-assets/download_diagram_screenshots/download_diagram_stamp_preview.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: In the preview the text sits inside the blue export area and moves with it."><img src="/viewer-help-assets/download_diagram_screenshots/download_diagram_stamp_preview.png" alt="Zoomed preview of the export area's lower-left corner: grey text reading Map-Kinase v1.1.0, Settings, and a code starting MK3, in a strip below the KEGG credit line." loading="lazy" decoding="async"/></a><figcaption>In the preview the text sits inside the blue export area and moves with it.</figcaption></figure>
+                <figure class="mk-help-stamp-figure "><a href="/viewer-help-assets/download_diagram_screenshots/download_diagram_stamp_export.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: The same text in a downloaded PNG."><img src="/viewer-help-assets/download_diagram_screenshots/download_diagram_stamp_export.png" alt="Lower-left corner of a downloaded PNG with the grey version and settings code text below the diagram border." loading="lazy" decoding="async"/></a><figcaption>The same text in a downloaded PNG.</figcaption></figure>
+                </div>
+                <p>Formats are <strong>SVG</strong> (editable vector), <strong>SVG Print</strong> (text turned into outlines for printing and journals), <strong>PDF</strong>, <strong>PNG</strong>, and <strong>JPEG</strong>. Under Output you can set the file name, the resolution for PNG, JPEG and PDF (the final pixel size is shown, and very large images are lowered to stay under the size limit), a transparent PNG background, and whether pinned tooltips are included. Selection handles and other editing marks are never exported. Check the downloaded result at its intended size. In Web Pathways and Figure Creation, <strong>Export as Custom Pathway</strong> sits under the format buttons; it saves the whole diagram as an editable layout file that Import Custom Pathway in Figure Creation can open.</p>
                 <p>The Web Pathways table can download a CSV with signed NES, source comparisons, coverage, and status. Input settings JSON preserves mappings, while custom pathway JSON preserves an editable diagram. Exact download controls vary by viewer; none replaces the original uploaded tables.</p>
             """),
             ("troubleshooting", "Common Problems", """
@@ -253,7 +368,7 @@ HELP_GROUPS.extend([
                 <tr><td>No kinase annotation</td><td>Check phosphorylation type, evidence filter, species, and PhosphoSitePlus resource warning.</td></tr>
                 <tr><td>Metabolite not matched</td><td>Check HMDB ID, comparison alignment, and the Home HMDB resource warning.</td></tr>
                 <tr><td>Object seems missing</td><td>Check Hide Objects, viewport/zoom, and whether the object was deleted.</td></tr>
-                <tr><td>PTM label overlaps</td><td>Move/pin its label independently, adjust PTM label distance, or reduce visible PTMs.</td></tr>
+                <tr><td>PTM label overlaps</td><td>Move/pin its label independently, adjust site label distance, or reduce visible PTMs.</td></tr>
                 <tr><td>Work missing after restart</td><td>Session data are not a durable project file; reopen saved exports and reupload original data.</td></tr>
                 </tbody></table></div>
                 <p>Map-Kinase works in current Chrome, Edge, and Firefox. When reporting a rendering problem, include the browser, app version, dataset type, pathway/row ID, and steps that reproduce it. Do not send sensitive data.</p>
@@ -261,6 +376,17 @@ HELP_GROUPS.extend([
         ],
     ),
 ])
+
+
+def _insert_edge_icons(groups):
+    import re
+    token = re.compile(r"\[\[edge:([a-z_]+)\]\]")
+    for group in groups:
+        group[3][:] = [(tid, title, token.sub(lambda m: _edge_type_icon(m.group(1)), body))
+                       for tid, title, body in group[3]]
+
+
+_insert_edge_icons(HELP_GROUPS)
 
 
 VIEWER_SUBSECTIONS = (
@@ -285,7 +411,7 @@ HELP_SCREENSHOTS = {
         ("viewer_bar_editcontrols_selectionmode_example_boxesselected.png", "The protboxes selected by the rectangle."),
     ],
     "viewer-edit": [
-        ("viewer_bar_addobjects.png", "Add Objects toolbar: search, interactions, shapes, text, and keys."),
+        ("viewer_bar_addobjects.png", "Add Objects toolbar: search, interactions, shapes, text, and legends."),
         ("viewer_bar_addobjects_addobjectmenu.png", "The shape menu offers square, rounded, circle, and bracket objects."),
         ("viewer_bar_addobjects_addingtextbox.png", "A text box with resize handles while editing."),
         ("viewer_bar_editcontrols.png", "Edit Controls toolbar: Undo, Redo, Delete, Drag Mode, and Selection Mode."),
@@ -294,7 +420,7 @@ HELP_SCREENSHOTS = {
         ("viewer_bar_editcontrols_deleteobjectbutton.png", "Delete selected object button."),
     ],
     "viewer-edges": [
-        ("viewer_bar_addobjects_addarrowmenu.png", "Add Objects interaction menu: arrows, inhibitors, lines, and dashed variants."),
+        ("viewer_bar_addobjects_addarrowmenu.png", "Add Objects interaction menu: arrows, inhibitors, circles, binding, cleavage, lines, and dashed variants."),
         ("viewer_bar_interactions.png", "Interactions toolbar for a selected edge."),
         ("viewer_bar_interactions_changeinteractortype_button.png", "Change the selected interaction type."),
         ("viewer_bar_interactions_changeinteractortype_arrow.png", "Arrow interaction example."),
@@ -323,11 +449,11 @@ HELP_SCREENSHOTS = {
     "viewer-appearance": [
         ("viewer_bar_more.png", "More button in the viewer toolbar."),
         ("viewer_bar_more_popupmenu_whatitlookslike.png", "Appearance preview and the Protein, PTM, Metabolite, and Edge tabs."),
-        ("viewer_bar_more_popupmenu_downloaduploadsettingsbuttons.png", "Reset, Download settings, Upload settings, and Apply to viewer controls."),
+        ("viewer_bar_more_popupmenu_downloaduploadsettingsbuttons.png", "Settings code box with Copy code and Load code, plus the Reset all and Apply to viewer controls."),
     ],
     "viewer-legends": [
-        ("viewer_bar_addobjects_addkeymenu.png", "Choose a horizontal or vertical key from Add Objects."),
-        ("viewer_bar_addobjects_vertical&horizontalkeysinviewer.png", "Vertical and horizontal keys placed in the viewer."),
+        ("add_key_button.png", "Legend button in Add Objects."),
+        ("add_key_and_legends_popup.png", "Legend gallery, preview, editable text, and Add to pathway button."),
     ],
 }
 
@@ -342,7 +468,7 @@ VIEWER_TOOL_CARDS = {
          ["viewer_bar_editcontrols_selectionmode_example_dragboxoverboxes.png", "viewer_bar_editcontrols_selectionmode_example_boxesselected.png"]),
     ],
     "viewer-edit": [
-        ("Find and add objects", "The Add Objects toolbar starts with a regex search for UniProt IDs, gene symbols, HMDB IDs, or Wiki IDs. Its remaining controls add interactions, shapes, text, and keys to the canvas.",
+        ("Find and add objects", "The Add Objects toolbar starts with a regex search for UniProt IDs, gene symbols, HMDB IDs, or Wiki IDs. Its remaining controls add interactions, shapes, text, and legends to the canvas.",
          ["viewer_bar_addobjects.png"], []),
         ("Add a shape", "Open the shapes control and choose Square, Rounded, Circle, or Bracket. Place the new shape in the viewer, then drag or resize it as needed.",
          ["viewer_bar_addobjects_addobjectmenu.png"], []),
@@ -358,13 +484,13 @@ VIEWER_TOOL_CARDS = {
          ["viewer_bar_editcontrols_deleteobjectbutton.png"], []),
     ],
     "viewer-edges": [
-        ("Add an interaction", "Open the arrow control in Add Objects and choose Arrow, Inhibitor, Line, or one of their dashed variants. Place its endpoints in the viewer, or select protboxes and use an auto-connect command.",
+        ("Add an interaction", "Open the arrow control in Add Objects and choose Arrow, Inhibitor, Circle (a line ending in an open circle), Binding (a notched arrowhead), Cleavage (a tick-and-slash cut mark), Line, or one of their dashed variants. These follow the WikiPathways MIM notation, and WikiPathways pathways load their catalysis, inhibition, binding, and cleavage edges with the matching type. Place its endpoints in the viewer, or select protboxes and use an auto-connect command.",
          ["viewer_bar_addobjects_addarrowmenu.png"], []),
         ("Interactions toolbar", "Select protboxes to auto-connect them along a short path, or select an existing edge to change its type, line style, or direction. A pale button is unavailable for the current selection.",
          ["viewer_bar_interactions.png"], []),
         ("Shortest auto-connect", "Select protboxes and click the first Interactions button to add arrows using the shortest side-to-side path. Shortcut: Ctrl+Shift+A.",
          ["viewer_bar_interactions.png#shortest"], []),
-        ("Change interaction type", "Select an interaction and click this button to cycle its endpoint type. The examples show an arrow head and an inhibitor bar. This changes the drawing, not the measured data.",
+        ("Change interaction type", "Select an interaction and click this button to cycle its endpoint type: arrow head, inhibitor bar, open circle, binding head, cleavage mark, then plain line. The examples show an arrow head and an inhibitor bar. This changes the drawing, not the measured data.",
          ["viewer_bar_interactions_changeinteractortype_button.png"],
          ["viewer_bar_interactions_changeinteractortype_arrow.png", "viewer_bar_interactions_changeinteractortype_inhibitor.png"]),
         ("Toggle dashed or solid", "Select an interaction and click this button to change its stroke between dashed and solid. The arrow stays attached to the same objects.",
@@ -388,21 +514,21 @@ VIEWER_TOOL_CARDS = {
          ["viewer_bar_snapping_arrowsnapping_exon_arrownearedge.png", "viewer_bar_snapping_arrowsnapping_exon_arrowsnapped.png"]),
     ],
     "viewer-appearance": [
-        ("More: preview and apply", "Click More to open appearance settings. Use the Protein, PTM, Metabolite, and Edge tabs, then inspect the preview. Apply to viewer commits the draft; Reset this tab and Reset all restore controls. Download settings saves the appearance choices as JSON, and Upload settings restores them.",
+        ("More: preview and apply", "Click More to open appearance settings. Use the Protein, PTM, Metabolite, and Edge tabs, then inspect the preview. Apply to viewer commits the draft; Reset this tab and Reset all restore controls. Copy code turns your appearance choices into a short settings code (it starts with MK3) that you can save or share; the same choices always give the same code. Paste a code into the Settings code box and choose Load code to bring those choices back into the preview. Codes keep working after updates: settings added since a code was made keep their defaults, and a mistyped code is reported as damaged instead of loading the wrong settings.",
          ["viewer_bar_more.png"],
          ["viewer_bar_more_popupmenu_whatitlookslike.png", "viewer_bar_more_popupmenu_downloaduploadsettingsbuttons.png"]),
     ],
     "viewer-legends": [
-        ("Add a color key", "Click the key button in Add Objects and choose Horizontal or Vertical. Position the key beside the figure so its color scale is visible in the export.",
-         ["viewer_bar_addobjects_addkeymenu.png"],
-         ["viewer_bar_addobjects_vertical&horizontalkeysinviewer.png"]),
+        ("Add a legend", "Click the Legend button in Add Objects. The stickers shown depend on the data you uploaded and the type of pathway currently displayed, so your gallery may differ from this example (for example, the Statistically significant sticker appears only with the Outline Significance layout, and the Two-Dimensions stickers only with the Two-Dimensions layout). Choose a sticker, edit its labels beneath the preview, and click Add to pathway. Gradient stickers use the current color stops; choose Node fill or Outline when both gradients are available. Drag the placed legend to position it and use its corner handles to resize it.",
+         ["add_key_button.png"],
+         ["add_key_and_legends_popup.png"]),
     ],
 }
 
 VIEWER_BAR_SECTIONS = (
     ("viewer-edit", "Add Objects", "Find and add objects",
-     ("Add a shape", "Add a text box", "Add an interaction", "Add a color key"),
-     "Protboxes represent proteins. PTM circles, diamonds, and squares represent observations from their input datasets; the shape alone does not mark significance. You can move a PTM shape, site label, and symbol separately. The key uses the colors configured for the figure.",
+     ("Add a shape", "Add a text box", "Add an interaction", "Add a legend"),
+     "Protboxes represent proteins. PTM circles, diamonds, and squares represent observations from their input datasets; the shape alone does not mark significance. You can move a PTM shape, site label, and symbol separately. Gradient legends use the colors configured for the figure.",
      ("viewer-objects", "viewer-legends")),
     ("viewer-navigation", "Edit Controls", "Edit Controls toolbar",
      ("Drag Mode", "Selection Mode", "Undo", "Redo", "Delete selected object"),
@@ -454,22 +580,35 @@ WIDE_TOOL_IMAGES = WIDE_TOOL_CONTROLS | {
     "viewer_bar_snapping_arrowsnapping_exon_arrownearedge.png",
     "viewer_bar_snapping_arrowsnapping_exon_arrowsnapped.png",
 }
+SMALL_TOOL_BUTTON_WIDTHS = {
+    "viewer_bar_editcontrols_undobutton.png": 79,
+    "viewer_bar_editcontrols_redobutton.png": 75,
+    "viewer_bar_editcontrols_deleteobjectbutton.png": 74,
+}
 
 
 def _tool_image(filename: str, caption: str, *, directory: str = "/viewer-help-images", loading: str = "eager"):
     image_name, _, crop = filename.partition("#")
     src = f"{directory}/{quote(image_name)}"
-    image = ui.tags.img(src=src, alt=caption, loading=loading, decoding="async")
+    image = ui.tags.img(
+        src=src, alt=caption, loading=loading, decoding="async",
+        **({"style": f"width:{SMALL_TOOL_BUTTON_WIDTHS[image_name]}px"} if image_name in SMALL_TOOL_BUTTON_WIDTHS else {}),
+    )
     if crop in {"shortest", "text"}:
         image = ui.div(image, class_=f"mk-help-tool-crop mk-help-tool-crop-{crop}")
+    figure_class = (
+        "mk-help-legend-gallery-image" if image_name == "add_key_and_legends_popup.png"
+        else "mk-help-tool-wide-image" if image_name in WIDE_TOOL_IMAGES and not crop
+        else None
+    )
     return ui.tags.figure(
         ui.tags.a(
             image,
             href=src, target="_blank", rel="noopener",
             **{"aria-label": f"Open full-size screenshot: {caption}"},
         ),
-        ui.tags.figcaption(caption),
-        class_="mk-help-tool-wide-image" if image_name in WIDE_TOOL_IMAGES and not crop else None,
+        ui.tags.figcaption(caption) if image_name not in SMALL_TOOL_BUTTON_WIDTHS else None,
+        class_=figure_class,
     )
 
 
@@ -531,7 +670,7 @@ def _common_problem_walkthroughs():
                 ui.tags.li(screenshot("1_PTMlabelsize_pressMoreSettingsbutton.png", "Open More in the pathway viewer.")),
                 ui.tags.li(screenshot("2_PTMlabelsize_clickonPTMsettings.png", "Select the PTM tab.")),
                 ui.tags.li(
-                    ui.p("Increase ", ui.strong("Shape size"), ", ", ui.strong("Site label size"), ", and ", ui.strong("PTM label distance"),
+                    ui.p("Increase ", ui.strong("Shape size"), ", ", ui.strong("Site label text size"), ", and ", ui.strong("Site label distance"),
                          ", then click ", ui.strong("Apply to viewer"), "."),
                     ui.div(
                         screenshot("3.1_PTMlabelsize_editsetings_before.png", "Before changing the PTM settings."),
@@ -562,7 +701,7 @@ def _common_problem_walkthroughs():
                  "Open ", ui.strong("More"), " in the pathway viewer to make protein and PTM outlines thicker."),
             ui.tags.ol(
                 ui.tags.li(
-                    ui.p("On the ", ui.strong("Protein"), " tab, increase ", ui.strong("Outline width"), " to 2 px."),
+                    ui.p("On the ", ui.strong("Protein"), " tab, increase ", ui.strong("Node outline width"), " to 2 px."),
                     ui.div(
                         screenshot("1.1_outline_proteinoutlinesettings_1px.png", "Protein outline width at 1 px."),
                         screenshot("1.2_outline_proteinoutlinesettings_2px.png", "Protein outline width at 2 px."),
@@ -570,7 +709,7 @@ def _common_problem_walkthroughs():
                     ),
                 ),
                 ui.tags.li(
-                    ui.p("On the ", ui.strong("PTM"), " tab, increase ", ui.strong("Outline width"),
+                    ui.p("On the ", ui.strong("PTM"), " tab, increase ", ui.strong("Shape outline width"),
                          " to 2 px, then click ", ui.strong("Apply to viewer"), "."),
                     ui.div(
                         screenshot("2.1_outline_ptmoutlinesettings_1px.png", "PTM outline width at 1 px."),
@@ -709,6 +848,9 @@ HELP_STYLES = ui.tags.style("""
   .mk-help-search-field input { width: 100%; min-height: 44px; padding: 10px 13px;
     border: 1px solid #b9cadb; border-radius: 10px; background: #fff; color: #172033; }
   .mk-help-search-status { margin: 0 0 10px; color: #52647a; font-size: 14px; }
+  .mk-help-download { margin: 0 0 6px auto; border: 1px solid #bfd3ea; border-radius: 12px; background: #fff;
+    color: #1d4ed8; font-weight: 700; padding: 9px 14px; white-space: nowrap; }
+  .mk-help-download:hover, .mk-help-download:focus-visible { background: #eff6ff; color: #1e40af; border-color: #93b4dc; }
   .mk-help-grid { display: grid; grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
     gap: 24px; align-items: start; margin-top: 24px; }
   .mk-help-contents { position: sticky; top: 16px; padding: 18px; border: 1px solid #dbe5ef;
@@ -768,6 +910,8 @@ HELP_STYLES = ui.tags.style("""
   .mk-help-tool-examples figure { flex: 1 1 230px; max-width: 100%; }
   .mk-help-tool-examples .mk-help-tool-wide-image { flex-basis: 100%; }
   .mk-help-tool-examples img { max-height: 260px; }
+  .mk-help-tool-examples .mk-help-legend-gallery-image { flex: 1 1 100%; }
+  .mk-help-tool-examples .mk-help-legend-gallery-image img { width: 100%; max-width: 619px; max-height: none; }
   .mk-help-problems { margin: 0 0 20px; }
   .mk-help-problem-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
   .mk-help-problem-steps { grid-template-columns: minmax(0, 1fr); padding-inline-start: 22px; }
@@ -799,6 +943,7 @@ HELP_STYLES = ui.tags.style("""
   .mk-help-topic-body code { padding: 1px 4px; border-radius: 4px; background: #edf4f9;
     color: #124b70; font-size: .94em; }
   .mk-help-table-wrap { max-width: 100%; overflow-x: auto; margin: 8px 0 12px; }
+  .mk-help-edge-icon { display: inline-block; vertical-align: middle; }
   .mk-help-topic-body table { width: 100%; border-collapse: collapse; min-width: 450px; font-size: 14px; }
   .mk-help-topic-body th, .mk-help-topic-body td { padding: 8px 10px; text-align: left;
     vertical-align: top; border-bottom: 1px solid #e1e9f1; }
@@ -807,6 +952,15 @@ HELP_STYLES = ui.tags.style("""
     border: 1px solid #dbe5ef; border-radius: 12px; background: #f8fbfd; }
   .mk-help-placement-figure svg { display: block; width: 100%; height: auto; }
   .mk-help-placement-figure figcaption { color: #52647a; font-size: 13px; line-height: 1.45; }
+  .mk-help-protein-badge-figure { display: inline-block; max-width: 100%; margin: 12px 0 16px; padding: 12px;
+    border: 1px solid #dbe5ef; border-radius: 12px; background: #fff; }
+  .mk-help-protein-badge-figure img { display: block; width: 337px; max-width: 100%; height: auto; }
+  .mk-help-protein-badge-figure figcaption { margin-top: 8px; color: #52647a; font-size: 13px; }
+  .mk-help-stamp-figures { display: flex; flex-direction: column; gap: 14px; margin: 12px 0 18px; }
+  .mk-help-stamp-figure { margin: 0; padding: 10px; border: 1px solid #dbe3ee; border-radius: 10px; background: #fff; max-width: 680px; }
+  .mk-help-stamp-figure img { display: block; width: 100%; height: auto; border-radius: 4px; }
+  .mk-help-stamp-figure.mk-help-stamp-checkbox { max-width: 470px; }
+  .mk-help-stamp-figure figcaption { margin-top: 8px; color: #52647a; font-size: 13px; }
   .mk-help-glossary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; }
   .mk-help-glossary dt { color: #143753; font-weight: 750; }
   .mk-help-glossary dd { margin: 0; }
@@ -1002,6 +1156,12 @@ def build_help_page():
                         class_="mk-help-search-field",
                     ),
                     ui.p(f"{topic_count} topics across {len(HELP_GROUPS)} groups", id="mk-help-search-status", class_="mk-help-search-status", **{"aria-live": "polite"}),
+                    # Built from this page at click time (mk_help_docx.py), so it always matches the Help tab.
+                    ui.download_button(
+                        "help_download_docx",
+                        "Download Help as Word",
+                        class_="mk-help-download",
+                    ),
                     class_="mk-help-search-row",
                 ),
                 class_="mk-help-hero",

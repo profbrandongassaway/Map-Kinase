@@ -1,38 +1,33 @@
-# Headless ortholog mapping
+# DIOPT ortholog mapping
 
-Map a list of Human UniProt accessions to Mouse and Rat. The TSV preserves the original Ensembl mappings and lists qualifying Swiss-Prot alternatives alongside their source orthologs.
+The active CST pathway appender uses [`diopt_best_orthologs.py`](diopt_best_orthologs.py) to map human UniProt accessions to mouse and rat orthologs. It sends UniProt IDs to DIOPT v10, selects every source marked as an AGR source, and requests the **Best** filter. When DIOPT returns tied best genes, the script chooses the highest DIOPT score, then weighted score, then a reciprocal best match. It looks up a UniProt accession linked to the selected target gene, preferring an accession compatible with the local enrichment table, then a reviewed Swiss-Prot entry. It accepts unreviewed TrEMBL entries. A `gene_only` row means DIOPT found a target gene but UniProt returned no accession for it.
 
-## Run the command
+## Run the translator alone
 
-Use Python 3.10 or newer and access to UniProt and Ensembl. Copy the whole `ortholog_mapping` directory for standalone use. Run these commands from that directory.
+From the repository root, install the standalone dependencies and create a UTF-8 text file with one human UniProt accession per line:
 
 ```powershell
-python -m pip install -r requirements.txt
-python map_orthologs.py --input human_uniprot.txt --output orthologs.tsv
+python -m pip install -r ortholog_mapping/requirements.txt
+python ortholog_mapping/diopt_best_orthologs.py --input human_uniprot.txt --output diopt_best.tsv
 ```
 
-Put one Human UniProt accession per line in a UTF-8 text file. Blank lines are ignored, repeats use the first occurrence, and isoform suffixes such as `-2` are preserved. Run with `--ensembl-tsv FILE` to use your own long-format Ensembl `.tsv` or `.tsv.gz` instead of the bundled snapshot. Human accessions absent from that file go through the included live Ensembl mapper.
+The default target species are mouse and rat. Use `--species mouse` or `--species rat` for one target. When the repository's mouse and rat mapping tables are available, the translator first prefers a UniProt accession that the local enrichment mapper can resolve to the DIOPT target gene. Among compatible accessions, it prefers reviewed entries, then stronger UniProt annotation/evidence. The TSV records `Local enrichment mapping` as `compatible`, `not_in_local_mapping`, `not_available`, or `gene_only`. Use `--mapping-dir PATH` to supply another annotation directory. The TSV also includes gene IDs and names, selected UniProt accession and review status, DIOPT and weighted scores, rank, forward/reverse best flags, contributing AGR sources, status, and the text fields from DIOPT's results table. Both DIOPT and UniProt are queried live, so results can change as their data updates.
 
-## How matches are added
+## Append CST pathways and make the workbook
 
-For each original Mouse or Rat ortholog, the command checks UniProtKB to determine whether the accession is reviewed Swiss-Prot or unreviewed TrEMBL. For a confirmed TrEMBL entry, it reads the UniProtKB **Computationally mapped potential isoform sequences** group. An alternative is added only when it appears in that group, is reviewed Swiss-Prot from the same species, and has the exact same nonblank **Gene name** as the TrEMBL entry in the group. [UniProt GeneCentric API](https://www.uniprot.org/api-documentation/proteomes#GeneCentric)
+The pathway append command calls the translator automatically:
 
-For example, Human O14733 maps to rat A0A8L2UMW0 in the snapshot. Its original accession is retained and Q4KSH7 appears in **Added Swiss-Prot IDs**. [Rat Map2k7 isoform table](https://www.uniprot.org/uniprot/A0A8L2UMW0)
+```powershell
+python -m pip install -r requirements-dev.txt
+python MapKinase_WebApp/apply_cst_pathway_changes.py --reviews PATH_TO_REVIEW_JSON --write
+```
 
-## Read the TSV
+After a successful `--write`, the appender replaces [`CST_DIOPT_Orthologs.xlsx`](CST_DIOPT_Orthologs.xlsx) in this directory. The workbook has **Best orthologs**, **DIOPT result table**, and **Run details** sheets. `--report PATH` changes the workbook destination. A preview without `--write` does not create a workbook. The workbook link resolves once an append run has generated it.
 
-Each row represents one Human accession, target species, Ensembl ortholog, and original target accession. The output includes Human gene and protein names when supplied and keeps Mouse and Rat mappings on separate rows.
+The appender needs `openpyxl` to write Excel files; it is included in the repository's `requirements-dev.txt`. The standalone translator needs only this folder's `requirements.txt`.
 
-| Column | Values |
-| --- | --- |
-| `Original UniProt` | The original Mouse or Rat accession, blank for a gene-only or unmapped row. |
-| `Added Swiss-Prot IDs` | Qualifying alternatives for that original accession, separated by semicolons. |
-| `Ortholog lookup status` | `mapped`, `gene_only`, `unmapped`, or `lookup_failed`. |
-| `UniProtKB status` | `Swiss-Prot`, `TrEMBL`, `unresolved`, `not_applicable`, or `lookup_failed`. |
-| `Swiss-Prot lookup status` | `match_found`, `no_match`, `not_applicable`, or `lookup_failed`. |
+New mouse and rat sidecar records carry `ortholog_source: diopt_v10_agr_best`. CST viewing and enrichment use the single UniProt accession selected for DIOPT's target gene; the local enrichment mapping table only ranks UniProt candidates for that same gene. Older saved ortholog records remain usable until the next append run replaces them.
 
-The command retries transient network errors and continues with other accessions. A finished run exits with `0` for a completed TSV or `2` for a TSV with lookup failures. Input or file errors during the run exit with `1`. Check the status columns before treating a blank addition as a completed search.
+## Archived mapper
 
-## Bundled snapshot
-
-`data/hsa_uniprot_map_ortholog_map_long.tsv.gz` is a compressed copy of the mapping snapshot from `MapKinase_WebApp/annotation_files/hsa_uniprot_map_ortholog_map_long.tsv`. The uncompressed SHA-256 is `7bf387c97f10be46365268b1805b6de28998c5d6e1516d94234034f618cedf68`. The included `ensembl_mapper.py` comes from `MapKinase_WebApp/map_human_uniprot_orthologs.py`. [Ensembl REST homology API](https://rest.ensembl.org/documentation/info/homology_species_gene_id)
+The unused Ensembl-based translator, its UniProt helper, the older web-app mapper, their regression test, and the bundled snapshot are kept locally in `old/`. That folder is ignored by both Git variants. The existing `MapKinase_WebApp/annotation_files/hsa_uniprot_map_ortholog_map_long.tsv` remains outside the archive because enrichment still reads human gene names from it. The archived scripts are not called by the CST appender.

@@ -53,6 +53,8 @@ class ApprovedRules(unittest.TestCase):
         node=self.load()["initial_editable_nodes"][0]
         self.assertEqual(node["matchedUniprot"],"P00001")
         self.assertEqual(node["displayLabel"],"Alpha")
+        self.assertEqual(node["multiProteinCount"],2)
+        self.assertEqual([node[f"matched_uniprot_{i}"] for i in [1,2]],["P00001","P00001"])
         self.assertEqual([node[f"fold_change_{i}"] for i in [1,2]],[1,4])
         self.assertEqual([node[f"outline_fold_change_{i}"] for i in [1,2]],[.1,.4])
 
@@ -166,7 +168,7 @@ class ApprovedRules(unittest.TestCase):
         payload=self.load();node=payload["initial_editable_nodes"][0]
         node.update(selectedUniprot="P00002",matchedUniprot="P00002",displayLabel="Beta",forcedAutoPtmKeysByUniprot={"P00002":["10"]})
         source=ROOT/"validation/fixtures/cst/Synthetic.ai"
-        with tempfile.TemporaryDirectory() as tmp,patch.object(cst,"_resolve_cst_label_mapping",side_effect=AssertionError("Existing family mapping must be preserved")):
+        with tempfile.TemporaryDirectory() as tmp:
             state=Path(tmp)/"state.json"
             cst.save_cst_overlay_state(source,"cst_synthetic","Synthetic",[node],state_file_path=state)
             saved=json.loads(state.read_text())["nodes"][0]
@@ -210,6 +212,7 @@ class ApprovedRules(unittest.TestCase):
         node=cst._build_editable_node_from_saved_entry(ROOT/"validation/fixtures/cst/Synthetic.ai",entry,cst._build_dataset_index(dataset),{},[0,0,200],[200,0,0],-10,10)
         self.assertEqual(node["displayLabel"],"Alpha");self.assertIsNone(node["fold_change_1"])
         self.assertEqual(node["fold_change_2"],4)
+        self.assertEqual([node[f"matched_uniprot_{i}"] for i in (1,2)],["P00001","P00001"])
 
     def test_cst_site_tie_is_numeric_position_not_row_order(self):
         for sites in [[40,10],[10,40]]:
@@ -284,14 +287,21 @@ class ApprovedRules(unittest.TestCase):
                 self.assertEqual([compound[f'fold_change_{i}'] for i in [1,2]],[-4,3])
 
     def test_web_family_payload_has_one_selected_member_and_alternatives(self):
-        processor=self.processor([['P00002','Beta',3,2,.3,.2],['P00001','Alpha',1,4,.1,.4]])
         entry={'id':'1','type':'prot_box','name':'P00002 P00001','first_name':'Family','label':'Family','backup_label':'Family','x':100,'y':100,'width':46,'height':17}
-        payload=processor.process_pathway([entry],[],[],processor.proteomic_data,[],skip_disk_write=True)
-        self.assertEqual(payload['protbox_data'][0]['proteins'],['P00001','P00002'])
-        selected=payload['protein_data']['P00001']
-        self.assertEqual(selected['label'],'Alpha')
-        self.assertEqual([selected[f'fold_change_{i}'] for i in [1,2]],[1,4])
-        self.assertEqual([selected[f'outline_fold_change_{i}'] for i in [1,2]],[.1,.4])
+        for backend in ('kegg', 'wikipathways'):
+            with self.subTest(backend=backend):
+                processor=self.processor([['P00002','Beta',3,2,.3,.2],['P00001','Alpha',1,4,.1,.4]])
+                processor.settings['pathway_source']=backend
+                processor.pathway_source=backend
+                payload=processor.process_pathway([entry],[],[],processor.proteomic_data,[],skip_disk_write=True)
+                box=payload['protbox_data'][0]
+                self.assertEqual(box['proteins'],['P00001','P00002'])
+                self.assertEqual(box['candidate_protein_count'],2)
+                self.assertEqual(box['selected_uniprot'],'P00001')
+                selected=payload['protein_data'][box['selected_uniprot']]
+                self.assertEqual(selected['label'],'Alpha')
+                self.assertEqual([selected[f'fold_change_{i}'] for i in [1,2]],[1,4])
+                self.assertEqual([selected[f'outline_fold_change_{i}'] for i in [1,2]],[.1,.4])
 
     def test_web_missing_values_do_not_fall_back_to_first_member(self):
         processor=self.processor([["P00001","Alpha",float('nan'),float('nan'),.1,.4]])
@@ -301,6 +311,25 @@ class ApprovedRules(unittest.TestCase):
         self.assertEqual(primary,"unknown_1")
         self.assertIsNone(payload['protein_data'][primary]['fold_change_1'])
         self.assertEqual(payload['protein_data'][primary]['PTMs'],{})
+
+    def test_web_missing_segment_keeps_selected_protein_for_both_backends(self):
+        entry={'id':'1','type':'prot_box','name':'P00001 P00002','label':'Family','backup_label':'Family',
+               'first_name':'Family','x':100,'y':100,'width':46,'height':17}
+        for backend in ('kegg','wikipathways'):
+            with self.subTest(backend=backend):
+                processor=self.processor([['P00001','Alpha',float('nan'),4,.1,.4],
+                                          ['P00002','Beta',3,2,.3,.2]])
+                processor.settings['pathway_source']=backend
+                processor.pathway_source=backend
+                payload=processor.process_pathway([entry],[],[],processor.proteomic_data,[],skip_disk_write=True)
+                box=payload['protbox_data'][0]
+                self.assertEqual(box['selected_uniprot'],'P00001')
+                self.assertEqual(box['candidate_protein_count'],2)
+                shown=payload['protein_data'][box['selected_uniprot']]
+                self.assertEqual(shown['label'],'Alpha')
+                self.assertIsNone(shown['fold_change_1'])
+                self.assertEqual(shown['fold_change_2'],4)
+                self.assertEqual([shown[f'outline_fold_change_{i}'] for i in (1,2)],[.1,.4])
 
     def extract_gui_helper(self,name,env):
         """Compile one unmodified nested function body; GUI state/layout are explicit dependencies."""

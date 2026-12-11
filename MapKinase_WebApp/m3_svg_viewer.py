@@ -1,7 +1,10 @@
 import copy
 from MapKinase_WebApp.mk_comparison_dividers import COMPARISON_DIVIDERS_JS
 from MapKinase_WebApp.mk_ptm_layout import PTM_SHAPE_JS
+from MapKinase_WebApp.mk_ptm_tag_layout import PTM_TAG_LAYOUT_JS
+from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_STROKE_DEFAULTS
 import json
+STROKE_DEFAULTS_JSON = json.dumps(APPEARANCE_STROKE_DEFAULTS)
 import math
 import os
 import uuid
@@ -138,6 +141,32 @@ def _build_blank_canvas(catalog_info=None):
             base['_global_protein_catalog'] = catalog_info
     base['_global_metabolite_catalog'] = {}
     return base
+
+_EDGE_LEGEND_TYPE_NAMES = {'arrow': 'Arrow', 'inhibition': 'Inhibitor', 'circle': 'Circle',
+                           'binding': 'Binding', 'cleavage': 'Cleavage', 'line': 'Line'}
+
+
+def edge_legend_entries(arrows):
+    """Rows for the edge-type legend sticker, worked out like the viewer's
+    getEdgeLegendEntries. Kept with the payload when Data Analysis Mode drops the
+    arrows (the background image draws them), so the sticker is still offered."""
+    entries, seen = [], set()
+    for arrow in arrows or ():
+        if not isinstance(arrow, dict) or arrow.get('keyword') == '':
+            continue  # '' marks a drawing piece, e.g. the plain half of an elbow connector
+        line = str(arrow.get('line') or 'arrow')
+        base = line.removeprefix('dashed_')
+        if base not in _EDGE_LEGEND_TYPE_NAMES:
+            continue
+        dashed = line.startswith('dashed_') or arrow.get('dashed') is True
+        line = ('dashed_' if dashed else '') + base
+        label = str(arrow.get('keyword') or '').strip() or (('Dashed ' if dashed else '') + _EDGE_LEGEND_TYPE_NAMES[base])
+        key = (label.lower(), line)
+        if key not in seen:
+            seen.add(key)
+            entries.append({'line': line, 'label': label})
+    return entries
+
 
 def create_pathway_svg(json_data, show_kegg_bg=False):
     if not json_data:
@@ -315,6 +344,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             if (container.__mkTooltipPinKeyHandler) document.removeEventListener('keydown', container.__mkTooltipPinKeyHandler);
             container.querySelectorAll('.mk-pinned-tooltip').forEach(node => node.remove());
             if (container.__mkPtmOverflowObserver) container.__mkPtmOverflowObserver.disconnect();
+            if (container.__mkBadgeLayerObserver) container.__mkBadgeLayerObserver.disconnect();
             container.__mkRefreshPtmOverflowIndicators = null;
             while (canvas.firstChild) {{canvas.removeChild(canvas.firstChild);}}
             // Reset client-side caches so switching pathways/modes doesn't keep stale geometry data
@@ -366,13 +396,24 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             }};
             const defaultPtmPositionPriority = ['N1','N3','S1','S3','W1','E1','W2','E2','N2','S2'];
             {PTM_SHAPE_JS}
+            {PTM_TAG_LAYOUT_JS}
             const ksPtmPositionPriority = ['W1','W2','E1','E2','N1','S1','N2','S2','N3','S3'];
             let ptmPositionPriority = defaultPtmPositionPriority;
             let prioritizedPtmPositions = ptmPositionPriority.slice(0, 4);
             let blockedTemporalPtmPositions = new Set();
             const isBlockedPtmPosition = (key) => blockedTemporalPtmPositions.has(String(key || '').toUpperCase());
-            const isAutomaticPtmPositionBlocked = (protboxId, key) => isBlockedPtmPosition(key) ||
+            // While the pathway loads with protein number badges on, keep automatic PTMs off W1
+            // on badged protboxes: the badge sits on the box's top-left corner. Cleared once loading finishes.
+            const badgeCheckboxAtLoad = container.closest('.tab-pane')?.querySelector('input[id$="_viewer_toggle_multiProteins"]') ||
+                document.querySelector('input[id$="_viewer_toggle_multiProteins"]');
+            let badgeSlotGuardActive = !!(badgeCheckboxAtLoad && badgeCheckboxAtLoad.checked);
+            const badgedProtboxIds = new Set();
+            const isBadgeGuardedPtmPosition = (protboxId, key) => badgeSlotGuardActive &&
+                String(key || '').toUpperCase() === 'W1' && badgedProtboxIds.has(String(protboxId));
+            const isAutomaticPtmPositionBlockedIgnoringBadge = (protboxId, key) => isBlockedPtmPosition(key) ||
                 (findProtboxById(protboxId)?.blocked_ptm_positions || []).includes(String(key || '').toUpperCase());
+            const isAutomaticPtmPositionBlocked = (protboxId, key) => isAutomaticPtmPositionBlockedIgnoringBadge(protboxId, key) ||
+                isBadgeGuardedPtmPosition(protboxId, key);
             const filterBlockedPtmPositions = (order) => Array.isArray(order) ? order.filter((key) => !isBlockedPtmPosition(key)) : [];
             const buildProtboxSnapMap = (pbX, pbY, width, height, spacing) => {{
               return {{
@@ -771,6 +812,25 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             }}
             window.__mkExportSnapshotMap = window.__mkExportSnapshotMap || {{}};
             window.__mkExportSnapshotMap[exportKey] = buildExportSnapshot;
+            // Download Diagram window (mk_export_studio.js): page/content bounds and cropped exports.
+            const m3ExportExclude = '[data-type="legend-resize"],[data-type="legend-outline"],[data-type="handle-line"],[data-type="text-resize"],.text-resize-handle';
+            window.__mkExportSourceMap = window.__mkExportSourceMap || {{}};
+            window.__mkExportSourceMap[exportKey] = {{
+                svg: draw.node,
+                isLive: () => draw.node.isConnected && draw.node.getClientRects().length > 0,
+                prepare: () => {{ try {{ deselectElement(); }} catch (_) {{}} }},
+                getBounds: () => ({{
+                    page: {{ x: 0, y: 0, width: {max_x}, height: {max_y} }},
+                    content: window.mkExportPipeline ? window.mkExportPipeline.contentBounds(draw.node, m3ExportExclude) : null,
+                    view: {{ x: viewBox.x, y: viewBox.y, width: viewBox.width, height: viewBox.height }},
+                }}),
+                buildSvg: (options) => window.mkExportPipeline
+                    ? window.mkExportPipeline.serializeSvg(draw.node, Object.assign({{}}, options || {{}}, {{ exclude: m3ExportExclude }}))
+                    : null,
+                // The appearance settings drawn right now (for the version & settings stamp).
+                getAppearance: () => Object.assign({{}}, activeAppearance),
+                viewer: 'svg',
+            }};
             const persistSnapshotToCache = () => {{
                 try {{
                     if (!__mkPersistKey) return;
@@ -857,6 +917,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
             }});
             const showArrows = {str(show_arrows).lower()};
+            // Edge-type legend rows kept from the pathway's arrows when Data Analysis Mode removed them.
+            const pathwayEdgeLegendEntries = {json.dumps(json_data.get('edge_legend_entries') or [])};
             const showTextBoxes = {str(show_text_boxes).lower()};
             const debugMode = !!settings.debug_mode;
             const activeFcIndex = Number(data._active_fc_index || 1);
@@ -864,6 +926,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             const overlayStateDefaults = {{
                 background: true,
                 protboxes: true,
+                multiProteins: false,
                 ptms: true,
                 ptmLabels: true,
                 ptmSymbols: true,
@@ -1158,6 +1221,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }};
                 if ('dashed' in arrow) payload.dashed = !!arrow.dashed;
                 if (arrow.color) payload.color = arrow.color;
+                if (arrow.keyword) payload.keyword = String(arrow.keyword);
                 if (Array.isArray(arrow.control_points) && arrow.control_points.length) {{
                     payload.control_points = arrow.control_points.map((point) => {{
                         return {{
@@ -1264,6 +1328,41 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
                 return Math.atan2(y2 - Number(cp?.y || 0), x2 - Number(cp?.x || 0));
             }};
+            // 'circle' interactions end in an open circle that touches the target at the tip.
+            const ARROW_CIRCLE_RADIUS = 3.5;
+            const getArrowCircleCenter = (tipX, tipY, angle, radius = ARROW_CIRCLE_RADIUS) => ({{
+                x: tipX - radius * Math.cos(angle),
+                y: tipY - radius * Math.sin(angle),
+            }});
+            // Heads drawn from the WikiPathways MIM markers. Offsets are along the line (a, + towards the tip)
+            // and across it (b), relative to the tip.
+            const SHAPED_ARROW_HEAD_TYPES = new Set(['circle', 'binding', 'cleavage']);
+            const getShapedArrowHeadPoints = (type, tipX, tipY, angle) => {{
+                const dx = Math.cos(angle), dy = Math.sin(angle);
+                const at = (a, b) => [tipX + a * dx - b * dy, tipY + a * dy + b * dx];
+                if (type === 'binding') return [at(0, 0), at(-6.5, 3.25), at(-6.5 * 7 / 12, 0), at(-6.5, -3.25)]; // notched arrowhead
+                if (type === 'cleavage') return [at(-4, 0), at(-4, -7.5), at(5, 7.5)]; // tick, then a slash across the line
+                return [];
+            }};
+            const drawShapedArrowHead = (arrowId, type, tipX, tipY, angle, color) => {{
+                const attrs = {{ 'data-id': `${{arrowId}}_head`, 'data-type': 'arrow-head', 'data-head-shape': type }};
+                if (type === 'circle') {{
+                    const center = getArrowCircleCenter(tipX, tipY, angle);
+                    return arrowGroup.circle(ARROW_CIRCLE_RADIUS * 2).center(center.x, center.y).fill('#ffffff').stroke({{ color, width: 1 }}).attr(attrs);
+                }}
+                const points = getShapedArrowHeadPoints(type, tipX, tipY, angle);
+                if (type === 'cleavage') return arrowGroup.polyline(points).fill('none').stroke({{ color, width: 1 }}).attr(attrs);
+                return arrowGroup.polygon(points).fill(color).stroke({{ color, width: 0 }}).attr(attrs);
+            }};
+            const updateShapedArrowHead = (head, type, tipX, tipY, angle) => {{
+                if (!head) return;
+                if (type === 'circle') {{
+                    const center = getArrowCircleCenter(tipX, tipY, angle);
+                    if (typeof head.center === 'function') head.center(center.x, center.y);
+                }} else if (typeof head.plot === 'function') {{
+                    head.plot(getShapedArrowHeadPoints(type, tipX, tipY, angle));
+                }}
+            }};
             const getArrowDecorPoints = (tipX, tipY, angle, size) => {{
                 return {{
                     left: {{
@@ -1343,6 +1442,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         const barAngle = getArrowInhibitorBarAngle(arrow, angle);
                         const bar = getArrowInhibitorBar(x2, y2, barAngle, arrowSize);
                         head.plot(bar.left.x, bar.left.y, bar.right.x, bar.right.y);
+                    }} else if (SHAPED_ARROW_HEAD_TYPES.has(baseType)) {{
+                        updateShapedArrowHead(head, baseType, x2, y2, getArrowTangentAngle(arrow, false));
                     }}
                 }}
                 bringArrowControlsToFront(arrowId);
@@ -1777,11 +1878,175 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     centerY
                 }};
             }};
+            // Multi-Comparison PTM tags: site label outside the PTM with its icon on the right
+            // (Global Settings; docs/multi_comparison_ptm_labels_outside_plan.md).
+            const ptmTagModeEnabled = () => temporalModeEnabled() && Boolean(pickSettingValue('mc_ptm_text_outside', false));
             const shouldUseInternalTemporalPtmText = (ptm) => {{
-                if (!temporalModeEnabled()) {{
+                if (!temporalModeEnabled() || ptmTagModeEnabled()) {{
                     return false;
                 }}
                 return !multiplePtmDatasets && getPtmTemporalSegmentCount(ptm) >= 3;
+            }};
+            // Obstacles for automatic tag placement: protein boxes, metabolites, text labels, and the
+            // PTM shapes and tags placed so far. Built once per render; placed PTMs are appended.
+            let ptmTagObstacles = null;
+            const collectPtmTagObstacles = () => {{
+                const list = [];
+                const stretch = typeof boxYStretch === 'number' && Number.isFinite(boxYStretch) ? boxYStretch : 1;
+                (Array.isArray(protBoxes) ? protBoxes : []).forEach((pb) => {{
+                    const id = pb && pb.protbox_id;
+                    if (!id) return;
+                    const rectEl = draw.findOne(`[data-type="prot-box"][data-id="${{id}}"]`);
+                    const rect = rectEl
+                        ? {{ x: Number(rectEl.x()) || 0, y: Number(rectEl.y()) || 0, w: Number(rectEl.width()) || 0, h: Number(rectEl.height()) || 0 }}
+                        : {{ x: Number(pb.x) || 0, y: Math.round((Number(pb.y) || 0) * stretch), w: Number(pb.width) || 46, h: Number(pb.height) || 17 }};
+                    list.push({{ rect, kind: 'box', owner: String(id) }});
+                }});
+                (Array.isArray(compounds) ? compounds : []).forEach((compound) => {{
+                    if (!compound) return;
+                    const w = Number(compound.width) || 14;
+                    const h = Number(compound.height) || 14;
+                    list.push({{ rect: {{ x: (Number(compound.x) || 0) - w / 2, y: (Number(compound.y) || 0) - h / 2, w, h }}, kind: 'object' }});
+                }});
+                (Array.isArray(textBlocks) ? textBlocks : []).forEach((tb) => {{
+                    if (!tb || tb.shape_type || !String(tb.text || tb.label || '').trim()) return;
+                    const w = Number(tb.width) || 0;
+                    const h = Number(tb.height) || 0;
+                    if (w > 0 && h > 0) list.push({{ rect: {{ x: Number(tb.x) || 0, y: Number(tb.y) || 0, w, h }}, kind: 'object' }});
+                }});
+                draw.node.querySelectorAll('[data-type="ptm-shape"], [data-type="ptm-label"], [data-type="ptm-symbol"]').forEach((el) => {{
+                    try {{
+                        const b = el.getBBox();
+                        list.push({{ rect: {{ x: b.x, y: b.y, w: b.width, h: b.height }}, kind: el.getAttribute('data-type') === 'ptm-shape' ? 'ptm' : 'tag' }});
+                    }} catch (_) {{}}
+                }});
+                return list;
+            }};
+            // Chooses the slot and label side for an automatic PTM: the first candidate (preferred slot,
+            // then the slot priority) whose tag covers at most 10% of other objects. null = keep the old rule.
+            const pickPtmTagPlacement = (protboxId, ptm, preferredKey, claimedSnapKeys) => {{
+                if (!ptmTagModeEnabled() || !ptm) return null;
+                const snaps = protboxSnapPoints[protboxId];
+                if (!snaps) return null;
+                const appearance = (typeof activeAppearance === 'object' && activeAppearance) || {{}};
+                const labelSize = Number(appearance.ptm_label_size || settings.ptm_label_size || 10);
+                const iconSize = Number(appearance.ptm_symbol_size || ptm.symbol_size || settings.ptm_label_size || 10);
+                const size = mkPtmTagLayout.tagSize({{
+                    label: String(ptm.label || ''), labelSize, labelFont: appearance.ptm_label_font || settings.ptm_label_font || 'Arial',
+                    iconSize, hasIcon: !!(ptm.symbol || ptm.symbol_icon),
+                }});
+                if (!(size.w > 0)) return null;
+                const order = [];
+                const pushKey = (key) => {{
+                    const normalized = String(key || '').toUpperCase();
+                    if (normalized && snaps[normalized] && !order.includes(normalized)) order.push(normalized);
+                }};
+                pushKey(preferredKey);
+                (ptmPositionPriority || []).forEach(pushKey);
+                Object.keys(snaps).forEach(pushKey);
+                const candidates = order
+                    .filter((key) => !(claimedSnapKeys && claimedSnapKeys.has(key)) && !isAutomaticPtmPositionBlocked(protboxId, key))
+                    .map((key) => {{
+                        const point = snaps[key];
+                        const spec = getPtmRenderSpec(ptm, point.x, point.y);
+                        return {{ key, x: point.x, y: point.y, shape: {{ x: spec.left, y: spec.top, w: spec.width, h: spec.height }} }};
+                    }});
+                if (!candidates.length) return null;
+                if (!ptmTagObstacles) ptmTagObstacles = collectPtmTagObstacles();
+                const pick = mkPtmTagLayout.choose({{ candidates, size, obstacles: ptmTagObstacles, ownerId: String(protboxId) }});
+                if (!pick) return null;
+                const chosen = candidates.find((candidate) => candidate.key === pick.key);
+                ptmTagObstacles.push({{ rect: pick.shape, kind: 'ptm' }}, {{ rect: pick.tag, kind: 'tag' }});
+                const centerY = pick.tag.y + pick.tag.h / 2;
+                return {{
+                    key: pick.key, x: chosen.x, y: chosen.y, crowded: !!pick.crowded,
+                    labelX: pick.tag.x, labelY: centerY,
+                    symbolX: pick.tag.x + size.labelWidth + size.gap + size.icon / 2, symbolY: centerY,
+                }};
+            }};
+            // PTMs drawn without a tag choice (moved by the user) still block later tags.
+            const notePtmTagObstacles = (protboxId, uniprot, ptmKey) => {{
+                if (!ptmTagModeEnabled() || !ptmTagObstacles) return;
+                ['shape', 'label', 'symbol'].forEach((suffix) => {{
+                    const el = draw.node.querySelector(`[data-id="${{CSS.escape(ptmElementId(protboxId, uniprot, ptmKey, suffix))}}"]`);
+                    if (!el) return;
+                    try {{
+                        const b = el.getBBox();
+                        ptmTagObstacles.push({{ rect: {{ x: b.x, y: b.y, w: b.width, h: b.height }}, kind: suffix === 'shape' ? 'ptm' : 'tag' }});
+                    }} catch (_) {{}}
+                }});
+            }};
+            // Keeps each tag's icon just right of its label: after drawing, dragging, undo, layout
+            // reloads and appearance changes (a MutationObserver watches the labels).
+            const syncPtmTagIcon = (labelEl) => {{
+                if (!labelEl || !labelEl.getAttribute || !ptmTagModeEnabled()) return;
+                const labelId = String(labelEl.getAttribute('data-id') || '');
+                if (!/_label$/.test(labelId)) return;
+                const symbol = draw.node.querySelector(`[data-type="ptm-symbol"][data-id="${{CSS.escape(labelId.replace(/_label$/, '_symbol'))}}"]`);
+                if (!symbol) return;
+                const fontSize = Number(labelEl.getAttribute('font-size')) || Number(settings.ptm_label_size) || 10;
+                let box = null;
+                const hidden = labelEl.style.display === 'none' || labelEl.getAttribute('display') === 'none';
+                if (!hidden) {{
+                    try {{ box = labelEl.getBBox(); }} catch (_) {{ box = null; }}
+                }}
+                const usable = box && (box.width > 0 || box.height > 0);
+                const left = usable ? box.x + box.width + fontSize * 0.25 : (Number(labelEl.getAttribute('x')) || 0);
+                const centerY = usable ? box.y + box.height / 2 : (Number(labelEl.getAttribute('y')) || 0);
+                if (String(symbol.localName || '').toLowerCase() === 'image') {{
+                    const h = Number(symbol.getAttribute('height')) || fontSize;
+                    symbol.setAttribute('x', String(left));
+                    symbol.setAttribute('y', String(centerY - h / 2));
+                }} else {{
+                    let w = fontSize;
+                    try {{ w = symbol.getBBox().width || w; }} catch (_) {{}}
+                    const x = String(left + w / 2);
+                    symbol.setAttribute('x', x);
+                    symbol.setAttribute('y', String(centerY));
+                    symbol.querySelectorAll('tspan[x]').forEach((tspan) => tspan.setAttribute('x', x));
+                }}
+                const transform = labelEl.getAttribute('transform');
+                if (transform) symbol.setAttribute('transform', transform); else symbol.removeAttribute('transform');
+                symbol.setAttribute('data-ptm-tag-icon', '');
+            }};
+            const pendingPtmTagLabels = new Set();
+            let ptmTagIconFrame = null;
+            const queuePtmTagIcon = (labelEl) => {{
+                pendingPtmTagLabels.add(labelEl);
+                if (ptmTagIconFrame) return;
+                ptmTagIconFrame = window.requestAnimationFrame(() => {{
+                    ptmTagIconFrame = null;
+                    const labels = [...pendingPtmTagLabels];
+                    pendingPtmTagLabels.clear();
+                    labels.forEach(syncPtmTagIcon);
+                }});
+            }};
+            const watchPtmTagIcons = () => {{
+                if (!ptmTagModeEnabled() || !window.MutationObserver || !draw?.node) return;
+                const labelOf = (node) => {{
+                    if (!node || !node.getAttribute) return null;
+                    if (node.getAttribute('data-type') === 'ptm-label') return node;
+                    const parent = node.parentNode;
+                    return parent && parent.getAttribute && parent.getAttribute('data-type') === 'ptm-label' ? parent : null;
+                }};
+                new MutationObserver((records) => {{
+                    records.forEach((record) => {{
+                        if (record.type === 'attributes') {{
+                            const label = labelOf(record.target);
+                            if (label) queuePtmTagIcon(label);
+                        }} else {{
+                            record.addedNodes.forEach((node) => {{
+                                const label = labelOf(node);
+                                if (label) queuePtmTagIcon(label);
+                                if (node && node.getAttribute && node.getAttribute('data-type') === 'ptm-symbol') {{
+                                    const owner = draw.node.querySelector(`[data-type="ptm-label"][data-id="${{CSS.escape(String(node.getAttribute('data-id') || '').replace(/_symbol$/, '_label'))}}"]`);
+                                    if (owner) queuePtmTagIcon(owner);
+                                }}
+                            }});
+                        }}
+                    }});
+                }}).observe(draw.node, {{ subtree: true, childList: true, attributes: true, attributeFilter: ['x', 'y', 'dx', 'dy', 'transform', 'font-size', 'font-family', 'display', 'style'] }});
+                draw.node.querySelectorAll('[data-type="ptm-label"]').forEach(queuePtmTagIcon);
             }};
             const createPtmShapeObject = (ptm, centerX, centerY, outlineColor) => {{
                 const spec = getPtmRenderSpec(ptm, centerX, centerY);
@@ -2051,16 +2316,20 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 const residueText = String(ptm?.label || '').trim();
                 const symbolText = String(ptm?.symbol || '').trim();
                 const symbolIcon = String(ptm?.symbol_icon || '').trim();
-                const slotLeftX = spec.left + (spec.width * 0.25);
-                const slotRightX = spec.left + (spec.width * 0.75);
                 const centerX = spec.centerX;
                 const centerY = spec.centerY;
-                const makeInternalText = (nodeId, dtype, textValue, xPos, yPos, fontSize, fillColor) => {{
+                // Label on the left, icon on the right, centred together in the PTM (mkPtmTagLayout.centerPair).
+                const keepInShapeOrder = (node) => {{
+                    try {{
+                        if (shapeObj.node?.parentNode && node) shapeObj.node.parentNode.appendChild(node);
+                    }} catch (internalTextOrderErr) {{}}
+                }};
+                const makeInternalText = (nodeId, dtype, textValue, fontSize, fillColor) => {{
                     const textNode = protboxGroup.text(textValue)
                         .font({{
                             size: fontSize,
                             family: dtype === 'ptm-internal-symbol' ? (ptm.symbol_font || settings.ptm_label_font || 'Arial') : (settings.ptm_label_font || 'Arial'),
-                            anchor: 'middle',
+                            anchor: 'start',
                             leading: '1.2em'
                         }})
                         .fill(fillColor)
@@ -2070,68 +2339,77 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                             'data-ptm-shape-id': shapeId,
                             'pointer-events': 'none'
                         }});
-                    textNode.attr({{ x: xPos, y: yPos + (fontSize * 0.35) }});
-                    try {{
-                        if (shapeObj.node?.parentNode && textNode.node) {{
-                            shapeObj.node.parentNode.appendChild(textNode.node);
-                        }}
-                    }} catch (internalTextOrderErr) {{}}
-                    elementGroups[protboxId].push({{
-                        element: textNode,
-                        offsetX: xPos - pbX,
-                        offsetY: yPos - pbY,
-                        jsonX: xPos,
-                        jsonY: yPos
-                    }});
+                    textNode.attr({{ x: centerX, y: centerY + (fontSize * 0.35) }});
+                    keepInShapeOrder(textNode.node);
+                    return textNode;
                 }};
+                const hasSymbol = showSymbol && (symbolIcon || symbolText);
+                let labelItem = null;
+                let symbolItem = null;
+                if (showLabel && residueText) {{
+                    const residueFontSize = Math.max(5, Math.min(spec.height * 0.68, hasSymbol ? (spec.width * 0.2) : (spec.width * 0.4), Number(settings.ptm_label_size || 10)));
+                    labelItem = makeInternalText(
+                        `${{shapeId}}_internal_label`,
+                        'ptm-internal-label',
+                        residueText,
+                        residueFontSize,
+                        Array.isArray(ptm.label_color) && ptm.label_color.length === 3 ? `rgb(${{ptm.label_color.join(',')}})` : 'black'
+                    );
+                }}
                 if (showSymbol && symbolIcon) {{
                     const iconSize = Math.max(7, Math.min(spec.height * 0.8, (spec.width * (residueText ? 0.38 : 0.62))));
-                    const imageX = residueText ? slotLeftX : centerX;
-                    const symbolImage = protboxGroup.image(symbolIcon)
+                    symbolItem = protboxGroup.image(symbolIcon)
                         .size(iconSize, iconSize)
-                        .move(imageX - (iconSize / 2), centerY - (iconSize / 2))
+                        .move(centerX - (iconSize / 2), centerY - (iconSize / 2))
                         .attr({{
                             'data-id': `${{shapeId}}_internal_symbol`,
                             'data-type': 'ptm-internal-symbol',
                             'data-ptm-shape-id': shapeId,
                             'pointer-events': 'none'
                         }});
-                    try {{
-                        if (shapeObj.node?.parentNode && symbolImage.node) {{
-                            shapeObj.node.parentNode.appendChild(symbolImage.node);
-                        }}
-                    }} catch (internalImageOrderErr) {{}}
-                    elementGroups[protboxId].push({{
-                        element: symbolImage,
-                        offsetX: imageX - pbX,
-                        offsetY: centerY - pbY,
-                        jsonX: imageX,
-                        jsonY: centerY
-                    }});
+                    keepInShapeOrder(symbolItem.node);
                 }} else if (showSymbol && symbolText) {{
                     const symbolFontSize = Math.max(6, Math.min(spec.height * 0.72, residueText ? (spec.width * 0.22) : (spec.width * 0.42), Number(ptm.symbol_size || settings.ptm_label_size || 10)));
-                    makeInternalText(
+                    symbolItem = makeInternalText(
                         `${{shapeId}}_internal_symbol`,
                         'ptm-internal-symbol',
                         symbolText,
-                        residueText ? slotLeftX : centerX,
-                        centerY,
                         symbolFontSize,
                         Array.isArray(ptm.symbol_color) && ptm.symbol_color.length === 3 ? `rgb(${{ptm.symbol_color.join(',')}})` : 'black'
                     );
                 }}
-                if (showLabel && residueText) {{
-                    const residueFontSize = Math.max(5, Math.min(spec.height * 0.68, symbolText || symbolIcon ? (spec.width * 0.2) : (spec.width * 0.4), Number(settings.ptm_label_size || 10)));
-                    makeInternalText(
-                        `${{shapeId}}_internal_label`,
-                        'ptm-internal-label',
-                        residueText,
-                        symbolText || symbolIcon ? slotRightX : centerX,
-                        centerY,
-                        residueFontSize,
-                        Array.isArray(ptm.label_color) && ptm.label_color.length === 3 ? `rgb(${{ptm.label_color.join(',')}})` : 'black'
+                mkPtmTagLayout.centerPair(labelItem && labelItem.node, symbolItem && symbolItem.node, centerX, centerY);
+                [labelItem, symbolItem].forEach((item) => {{
+                    if (!item) return;
+                    const itemX = Number(item.node.getAttribute('x')) || centerX;
+                    elementGroups[protboxId].push({{
+                        element: item,
+                        offsetX: itemX - pbX,
+                        offsetY: centerY - pbY,
+                        jsonX: itemX,
+                        jsonY: centerY
+                    }});
+                }});
+            }};
+            // Re-centre every internal label + icon pair on its PTM shape (after appearance or visibility changes).
+            const recenterInternalPtmPairs = () => {{
+                const shapeIds = new Set();
+                draw.node.querySelectorAll('[data-type="ptm-internal-label"], [data-type="ptm-internal-symbol"]').forEach((el) => {{
+                    const id = el.getAttribute('data-ptm-shape-id');
+                    if (id) shapeIds.add(id);
+                }});
+                shapeIds.forEach((id) => {{
+                    const escaped = CSS.escape(id);
+                    const shapeEl = draw.node.querySelector(`[data-id="${{escaped}}"][data-type="ptm-shape"]`);
+                    if (!shapeEl) return;
+                    const center = getPtmShapeCenter(SVG.adopt(shapeEl));
+                    mkPtmTagLayout.centerPair(
+                        draw.node.querySelector(`[data-type="ptm-internal-label"][data-ptm-shape-id="${{escaped}}"]`),
+                        draw.node.querySelector(`[data-type="ptm-internal-symbol"][data-ptm-shape-id="${{escaped}}"]`),
+                        center.x,
+                        center.y
                     );
-                }}
+                }});
             }};
             const trackableMoveTypes = new Set(['prot-box','group','ptm-shape','ptm-label','ptm-symbol','compound','text-box','figure-key','arrow','arrow-start','arrow-end','arrow-mid']);
             const toCoordinateNumber = (value, fallback = 0) => {{
@@ -3157,15 +3435,28 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             }};
             const groupBackgroundLayer = draw.group();
             const foregroundGroup = draw.group();
-            const handleGroup = foregroundGroup.group();
+            const handleGroup = foregroundGroup.group().attr({{ 'data-export-exclude': '1' }});
             const shapeGroup = foregroundGroup.group(); // shapes sit beneath arrows/protboxes
             const arrowGroup = foregroundGroup.group();
             const protboxGroup = foregroundGroup.group();
             const groupOverlay = foregroundGroup.group();
             const figureKeyGroup = foregroundGroup.group();
             const compoundGroup = draw.group();  
+            const badgeLayer = draw.group().attr({{ 'data-type': 'multi-protein-layer' }});
+            // Legend cards sit above everything else in the pathway, badges included.
+            // It shares the foreground's offset, so cards use the same coordinates as other legends.
+            const legendCardLayer = draw.group().attr({{ 'data-type': 'legend-card-layer' }});
+            container.__mkBadgeLayerObserver = new MutationObserver(() => {{
+                const children = draw.node.children;
+                const ordered = children[children.length - 2] === badgeLayer.node && children[children.length - 1] === legendCardLayer.node;
+                if (!ordered && badgeLayer.node.parentNode === draw.node && legendCardLayer.node.parentNode === draw.node) {{
+                    draw.node.appendChild(badgeLayer.node);
+                    draw.node.appendChild(legendCardLayer.node);
+                }}
+            }});
+            container.__mkBadgeLayerObserver.observe(draw.node, {{ childList: true }});
             const textGroup = foregroundGroup.group();     
-            const alignmentGuideGroup = foregroundGroup.group();
+            const alignmentGuideGroup = foregroundGroup.group().attr({{ 'data-export-exclude': '1' }});
             const clearArrowPlacementPreview = () => {{
                 if (arrowPlacementPreviewLine) {{
                     arrowPlacementPreviewLine.hide();
@@ -3258,9 +3549,11 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             const applyViewerOverlayState = () => {{
                 setSelectorVisibility('[data-kegg-bg="1"]', overlayState.background !== false);
                 setSelectorVisibility('[data-type="prot-box"], [data-type="prot-label"], [data-type="ptm-overflow-indicator"]', overlayState.protboxes !== false);
+                setSelectorVisibility('[data-type="multi-protein-layer"]', overlayState.multiProteins === true && overlayState.protboxes !== false);
                 setSelectorVisibility('[data-type="ptm-shape"], [data-type="ptm-shape-segment"], [data-type="ptm-shape-outline"]', overlayState.ptms !== false);
                 setSelectorVisibility('[data-type="ptm-label"], [data-type="ptm-internal-label"]', overlayState.ptms !== false && overlayState.ptmLabels !== false);
                 setSelectorVisibility('[data-type="ptm-symbol"], [data-type="ptm-internal-symbol"]', overlayState.ptms !== false && overlayState.ptmSymbols !== false);
+                recenterInternalPtmPairs();
                 if (typeof container.__mkRefreshPtmOverflowIndicators === 'function') container.__mkRefreshPtmOverflowIndicators();
                 if (overlayState.arrows === false) {{
                     arrowGroup.hide();
@@ -3340,6 +3633,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     const barAngle = getArrowInhibitorBarAngle(arrow, angle);
                     const bar = getArrowInhibitorBar(Number(tip.x), Number(tip.y), barAngle, 5);
                     head.plot(bar.left.x, bar.left.y, bar.right.x, bar.right.y);
+                }} else if (SHAPED_ARROW_HEAD_TYPES.has(baseType)) {{
+                    updateShapedArrowHead(head, baseType, Number(tip.x), Number(tip.y), angle);
                 }}
             }};
             const setAppearanceScaleTransform = (el, scale, centerX, centerY) => {{
@@ -3484,6 +3779,51 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     el.setAttribute(attr, String(original * scale));
                 }};
                 const style = activeAppearance || {{}};
+                // Label and icon stroke from the More popup: drawn behind the text; size 0 restores the original.
+                // kind: protein_text, ptm_text, metabolite_text or ptm_symbol.
+                const strokeLabel = (el, kind) => {{
+                    // Missing settings use the current defaults (mk_appearance_settings.APPEARANCE_STROKE_DEFAULTS).
+                    const strokeDefaults = {STROKE_DEFAULTS_JSON};
+                    const pick = (key, fallback) => style[key] ?? strokeDefaults[key] ?? fallback;
+                    const width = Number(pick(`${{kind}}_stroke_width`, 0));
+                    const on = Number.isFinite(width) && width > 0;
+                    const rawOpacity = Number(pick(`${{kind}}_stroke_opacity`, 100));
+                    const opacity = (Number.isFinite(rawOpacity) ? rawOpacity : 100) / 100;
+                    const color = pick(`${{kind}}_stroke`, '#FFFFFF');
+                    if (String(el.localName || '').toLowerCase() === 'image') {{
+                        paint(el, 'filter', on ? iconHaloFilter(el, width, opacity, color) : '', on);
+                        return;
+                    }}
+                    paint(el, 'stroke', color, on);
+                    paint(el, 'stroke-width', String(width), on);
+                    paint(el, 'stroke-opacity', String(opacity), on);
+                    paint(el, 'stroke-linejoin', 'round', on);
+                    paint(el, 'paint-order', 'stroke fill', on);
+                }};
+                // Image icons (SVG arrows, crosses, plus signs) cannot take a stroke, so a filter grows the icon's
+                // shape by half the stroke size and paints it behind in the stroke color, like a text stroke.
+                // One filter per drawing, kept in its <defs> so exports carry it.
+                const iconHaloFilter = (el, width, opacity, color) => {{
+                    const svg = el.ownerSVGElement;
+                    if (!svg) return '';
+                    const NS = 'http://www.w3.org/2000/svg';
+                    let filter = svg.querySelector('filter[data-mk-icon-halo]');
+                    if (!filter) {{
+                        let defs = svg.querySelector(':scope > defs');
+                        if (!defs) {{ defs = document.createElementNS(NS, 'defs'); svg.insertBefore(defs, svg.firstChild); }}
+                        filter = document.createElementNS(NS, 'filter');
+                        filter.setAttribute('id', 'mk-icon-halo-' + Math.random().toString(36).slice(2, 10));
+                        filter.setAttribute('data-mk-icon-halo', '');
+                        [['x', '-50%'], ['y', '-50%'], ['width', '200%'], ['height', '200%'], ['color-interpolation-filters', 'sRGB']].forEach(([k, v]) => filter.setAttribute(k, v));
+                        filter.innerHTML = '<feMorphology in="SourceAlpha" operator="dilate" result="grown"/><feFlood/><feComposite in2="grown" operator="in" result="halo"/>'
+                            + '<feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>';
+                        defs.appendChild(filter);
+                    }}
+                    filter.querySelector('feMorphology').setAttribute('radius', String(width / 2));
+                    filter.querySelector('feFlood').setAttribute('flood-color', color);
+                    filter.querySelector('feFlood').setAttribute('flood-opacity', String(opacity));
+                    return `url(#${{filter.id}})`;
+                }};
                 canvasNode.querySelectorAll('[data-type="prot-box"]').forEach((el) => {{
                     const proteinScale = Number(style.protein_scale || 100);
                     const previousWidth = Number(el.getAttribute('width'));
@@ -3526,6 +3866,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     if (style.protein_label_size) el.setAttribute('font-size', style.protein_label_size);
                     if (style.protein_label_font) el.setAttribute('font-family', style.protein_label_font);
                     paint(el, 'fill', style.protein_text, style.protein_text_enabled === true);
+                    strokeLabel(el, 'protein_text');
                     if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
                 }});
                 canvasNode.querySelectorAll('[data-type="ptm-shape"], [data-type="ptm-shape-segment"], [data-type="ptm-shape-outline"]').forEach((el) => {{
@@ -3593,6 +3934,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     if (style.ptm_label_size) el.setAttribute('font-size', style.ptm_label_size);
                     if (style.ptm_label_font) el.setAttribute('font-family', style.ptm_label_font);
                     paint(el, 'fill', style.ptm_text, style.ptm_text_enabled === true);
+                    strokeLabel(el, 'ptm_text');
                     if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
                     applyPtmLabelDistance(el);
                 }});
@@ -3618,8 +3960,10 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     }}
                     if (style.ptm_label_font) el.setAttribute('font-family', style.ptm_label_font);
                     paint(el, 'fill', style.ptm_text, style.ptm_text_enabled === true);
+                    strokeLabel(el, 'ptm_symbol');
                     if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
                 }});
+                recenterInternalPtmPairs();
                 canvasNode.querySelectorAll('[data-type="compound"] [data-role="compound-shape"]').forEach((el) => {{
                     const wikiShape = el.dataset.wikiCompoundShape;
                     if (wikiShape && style.metabolite_scale) {{
@@ -3675,11 +4019,12 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     if (style.metabolite_label_size) el.setAttribute('font-size', style.metabolite_label_size);
                     if (style.metabolite_label_font) el.setAttribute('font-family', style.metabolite_label_font);
                     paint(el, 'fill', style.metabolite_text, style.metabolite_text_enabled === true);
+                    strokeLabel(el, 'metabolite_text');
                     if (style.metabolite_opacity !== undefined) el.setAttribute('opacity', String(Number(style.metabolite_opacity) / 100));
                 }});
                 canvasNode.querySelectorAll('[data-type="arrow"], [data-type="arrow"] path, [data-type="arrow"] line, [data-type="arrow"] polygon, [data-type="arrow-head"], path[data-role="arrow-path"]').forEach((el) => {{
                     const isArrowGroup = el.getAttribute('data-type') === 'arrow';
-                    if (el.getAttribute('data-type') === 'arrow-head') paint(el, 'fill', style.edge_color, style.edge_color_enabled === true);
+                    if (el.getAttribute('data-type') === 'arrow-head' && !['circle', 'cleavage'].includes(el.getAttribute('data-head-shape'))) paint(el, 'fill', style.edge_color, style.edge_color_enabled === true);
                     else paint(el, 'stroke', style.edge_color, style.edge_color_enabled === true);
                     if (style.edge_width && !isArrowGroup) el.setAttribute('stroke-width', style.edge_width);
                     if ((isArrowGroup || el.getAttribute('data-type') === 'arrow-head') && style.edge_opacity !== undefined) el.setAttribute('opacity', String(Number(style.edge_opacity) / 100));
@@ -4687,6 +5032,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             }};
             // Keep the background fixed; shift all interactive layers by the inverse offset
             foregroundGroup.translate(fgOffsetX, fgOffsetY);
+            legendCardLayer.translate(fgOffsetX, fgOffsetY);
             groupBackgroundLayer.translate(fgOffsetX, fgOffsetY);
             if (!showArrows) {{
                 arrowGroup.clear();
@@ -4867,10 +5213,201 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
             const updateCompoundSelectionStyle = (group, active) => {{
                 setGroupStrokeColor(group, 'compound-shape', active ? 'red' : null);
                 setGroupLabelColor(group, 'compound-label', active ? 'red' : null);
+                if (group?.attr?.('data-type') === 'figure-key') {{
+                    group.find('[data-type="legend-resize"], [data-type="legend-outline"]').forEach(part => active ? part.show() : part.hide());
+                }}
                 try {{
                     const lbl = group && group.findOne ? group.findOne('[data-type="compound-label"]') : null;
                     if (lbl && lbl.font) lbl.font({{ weight: 'normal' }});
                 }} catch (err) {{}}
+            }};
+            const addLegendResizeHandle = (group, image) => {{
+                const baseWidth = image.width(), baseHeight = image.height();
+                group.attr({{'data-legend-base-width': baseWidth, 'data-legend-base-height': baseHeight}});
+                const outline = group.rect(image.width() + 6, image.height() + 6)
+                    .fill('none').stroke({{color:'#334155', width:1, dasharray:'5,4'}})
+                    .attr({{'data-type':'legend-outline', 'pointer-events':'none'}}).hide();
+                const corners = [['nw',-1,-1], ['ne',1,-1], ['sw',-1,1], ['se',1,1]];
+                const handles = corners.map(([name]) => {{
+                    const handle = group.circle(9).fill('#ffffff').stroke({{color:'#2563eb', width:2}})
+                        .attr({{'data-type':'legend-resize', 'data-corner':name, 'aria-label':'Resize legend sticker'}}).hide();
+                    handle.node.style.cursor = name === 'nw' || name === 'se' ? 'nwse-resize' : 'nesw-resize';
+                    return handle;
+                }});
+                const positionControls = () => {{
+                    const left = image.x() - 3, top = image.y() - 3;
+                    const width = image.width() + 6, height = image.height() + 6;
+                    outline.size(width, height).move(left, top);
+                    handles.forEach((handle, index) => {{
+                        const [, sx, sy] = corners[index];
+                        handle.center(left + (sx > 0 ? width : 0), top + (sy > 0 ? height : 0));
+                    }});
+                }};
+                positionControls();
+                group.node.addEventListener('contextmenu', event => {{
+                    event.preventDefault(); event.stopPropagation();
+                    selectElement(group, 'figure-key', group.attr('data-id'));
+                    window.mkLegendMenu?.showContextMenu(event, {{
+                        getPercent: () => 100 * image.width() / baseWidth,
+                        setPercent: value => {{
+                            const cx = image.x() + image.width() / 2, cy = image.y() + image.height() / 2;
+                            const scale = value / 100;
+                            image.size(baseWidth * scale, baseHeight * scale)
+                                .move(cx - baseWidth * scale / 2, cy - baseHeight * scale / 2);
+                            positionControls();
+                        }},
+                        delete: () => {{ deleteFigureKeyById(group.attr('data-id')); deselectElement(); }}
+                    }});
+                }});
+                handles.forEach((handle, index) => handle.node.addEventListener('mousedown', event => {{
+                    if (event.button !== 0) return;
+                    event.preventDefault(); event.stopPropagation();
+                    const [, sx, sy] = corners[index];
+                    const width = image.width(), height = image.height();
+                    const anchorX = image.x() + (sx > 0 ? 0 : width);
+                    const anchorY = image.y() + (sy > 0 ? 0 : height);
+                    const screenToCanvas = mouse => {{
+                        const point = draw.node.createSVGPoint();
+                        point.x = mouse.clientX; point.y = mouse.clientY;
+                        return point.matrixTransform(figureKeyGroup.node.getScreenCTM().inverse());
+                    }};
+                    const move = mouse => {{
+                        const point = screenToCanvas(mouse);
+                        const vx = sx * width, vy = sy * height;
+                        const scale = Math.max(0.2, Math.min(8, ((point.x - anchorX) * vx + (point.y - anchorY) * vy) / (vx * vx + vy * vy)));
+                        image.size(width * scale, height * scale)
+                            .move(anchorX + (sx < 0 ? -width * scale : 0), anchorY + (sy < 0 ? -height * scale : 0));
+                        positionControls();
+                    }};
+                    const finish = () => {{
+                        window.removeEventListener('mousemove', move);
+                        window.removeEventListener('mouseup', finish);
+                    }};
+                    window.addEventListener('mousemove', move);
+                    window.addEventListener('mouseup', finish, {{once:true}});
+                }}));
+            }};
+            // Legend card (mk_legend_menu.js legendCard): every sticker for this pathway in one card.
+            // The stickers keep their size; dragging a side or corner re-packs them into the row
+            // layout nearest the dragged size, so the card stays just big enough for its contents.
+            const legendCardHref = (markup) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+            const currentLegendContext = () => (typeof viewerControlApi.getLegendContext === 'function' ? viewerControlApi.getLegendContext() : {{}});
+            // Side handles (small bars) reshape the card by changing its number of columns;
+            // corner handles scale the whole card, stickers included, keeping its layout.
+            // The card's own sticker text and settings (flat; see mk_legend_menu.js decodeCardOverrides).
+            const getLegendCardOverrides = (group) => {{
+                try {{ return JSON.parse(group.attr('data-legend-overrides') || '{{}}') || {{}}; }} catch (_) {{ return {{}}; }}
+            }};
+            const findLegendPopup = (suffix) => {{
+                const scope = draw.node.closest('.tab-pane') || document;
+                return document.getElementById(`${{exportKey}}_${{suffix}}`)
+                    || scope.querySelector(`.mk-legend-popup[id$="_${{suffix}}"]`)
+                    || document.querySelector(`.mk-legend-popup[id$="_${{suffix}}"]`);
+            }};
+            const addLegendCardHandles = (group, image) => {{
+                const outline = group.rect(image.width() + 6, image.height() + 6)
+                    .fill('none').stroke({{color:'#334155', width:1, dasharray:'5,4'}})
+                    .attr({{'data-type':'legend-outline', 'pointer-events':'none'}}).hide();
+                const spots = [['nw',-1,-1], ['n',0,-1], ['ne',1,-1], ['e',1,0], ['se',1,1], ['s',0,1], ['sw',-1,1], ['w',-1,0]];
+                const cursors = {{nw:'nwse-resize', se:'nwse-resize', ne:'nesw-resize', sw:'nesw-resize', n:'ns-resize', s:'ns-resize', e:'ew-resize', w:'ew-resize'}};
+                const handles = spots.map(([name, sx, sy]) => {{
+                    const isCorner = sx !== 0 && sy !== 0;
+                    const handle = (isCorner ? group.circle(9) : group.rect(sx === 0 ? 14 : 6, sx === 0 ? 6 : 14).radius(1.5))
+                        .fill('#ffffff').stroke({{color:'#2563eb', width:2}})
+                        .attr({{'data-type':'legend-resize', 'data-corner':name,
+                            'aria-label': isCorner ? 'Resize legend card' : 'Reshape legend card'}}).hide();
+                    handle.node.style.cursor = cursors[name];
+                    return handle;
+                }});
+                const positionControls = () => {{
+                    const left = image.x() - 3, top = image.y() - 3;
+                    const width = image.width() + 6, height = image.height() + 6;
+                    outline.size(width, height).move(left, top);
+                    handles.forEach((handle, index) => {{
+                        const [, sx, sy] = spots[index];
+                        handle.center(left + width * (sx + 1) / 2, top + height * (sy + 1) / 2);
+                    }});
+                }};
+                positionControls();
+                // Redraw with new sticker text/settings, keeping the card's top-left corner, columns and scale.
+                const applyCardOverrides = (overrides) => {{
+                    group.attr('data-legend-overrides', JSON.stringify(overrides || {{}}));
+                    const scale = Number(group.attr('data-legend-scale')) || 1;
+                    const card = window.mkLegendMenu?.legendCard(currentLegendContext(), {{
+                        columns: Number(group.attr('data-legend-columns')), overrides: overrides || {{}}
+                    }});
+                    if (!card) return;
+                    image.node.setAttribute('href', legendCardHref(card.markup));
+                    image.size(card.width * scale, card.height * scale);
+                    positionControls();
+                }};
+                group.node.addEventListener('contextmenu', event => {{
+                    event.preventDefault(); event.stopPropagation();
+                    selectElement(group, 'figure-key', group.attr('data-id'));
+                    // No Size entry: the card is scaled with its corner handles.
+                    window.mkLegendMenu?.showContextMenu(event, {{
+                        settings: () => {{
+                            const popup = findLegendPopup('viewer_legend_menu');
+                            if (!popup) return;
+                            window.mkLegendMenu?.openCardSettings(popup.id, viewerControlApi, {{
+                                context: currentLegendContext(),
+                                overrides: getLegendCardOverrides(group),
+                                apply: applyCardOverrides
+                            }});
+                        }},
+                        delete: () => {{ deleteFigureKeyById(group.attr('data-id')); deselectElement(); }}
+                    }});
+                }});
+                handles.forEach((handle, index) => handle.node.addEventListener('mousedown', event => {{
+                    if (event.button !== 0) return;
+                    event.preventDefault(); event.stopPropagation();
+                    const [, sx, sy] = spots[index];
+                    const isCorner = sx !== 0 && sy !== 0;
+                    const left = image.x(), top = image.y();
+                    const right = left + image.width(), bottom = top + image.height();
+                    const startScale = Number(group.attr('data-legend-scale')) || 1;
+                    const context = currentLegendContext();
+                    let lastMarkup = '';
+                    const screenToCanvas = mouse => {{
+                        const point = draw.node.createSVGPoint();
+                        point.x = mouse.clientX; point.y = mouse.clientY;
+                        return point.matrixTransform(legendCardLayer.node.getScreenCTM().inverse());
+                    }};
+                    const move = mouse => {{
+                        const point = screenToCanvas(mouse);
+                        let card = null, scale = startScale;
+                        if (isCorner) {{
+                            // Scale about the opposite corner, as the other stickers do.
+                            const anchorX = sx > 0 ? left : right, anchorY = sy > 0 ? top : bottom;
+                            const vx = sx * (right - left), vy = sy * (bottom - top);
+                            const factor = ((point.x - anchorX) * vx + (point.y - anchorY) * vy) / (vx * vx + vy * vy);
+                            scale = Math.max(0.2, Math.min(8, startScale * factor));
+                            card = window.mkLegendMenu?.legendCard(context, {{ columns: Number(group.attr('data-legend-columns')), overrides: getLegendCardOverrides(group) }});
+                        }} else {{
+                            const width = sx < 0 ? right - point.x : (sx > 0 ? point.x - left : right - left);
+                            const height = sy < 0 ? bottom - point.y : (sy > 0 ? point.y - top : bottom - top);
+                            card = window.mkLegendMenu?.legendCard(context, {{
+                                width: Math.max(10, width) / scale, height: Math.max(10, height) / scale,
+                                prefer: sx === 0 ? 'height' : 'width', overrides: getLegendCardOverrides(group)
+                            }});
+                        }}
+                        if (!card) return;
+                        if (card.markup !== lastMarkup) {{
+                            image.node.setAttribute('href', legendCardHref(card.markup));
+                            lastMarkup = card.markup;
+                        }}
+                        group.attr({{'data-legend-columns': card.columns, 'data-legend-scale': scale}});
+                        const width = card.width * scale, height = card.height * scale;
+                        image.size(width, height).move(sx < 0 ? right - width : left, sy < 0 ? bottom - height : top);
+                        positionControls();
+                    }};
+                    const finish = () => {{
+                        window.removeEventListener('mousemove', move);
+                        window.removeEventListener('mouseup', finish);
+                    }};
+                    window.addEventListener('mousemove', move);
+                    window.addEventListener('mouseup', finish, {{once:true}});
+                }}));
             }};
             const updateTextBoxSelectionStyle = (group, active) => {{
                 setGroupStrokeColor(group, 'text-outline', active ? 'red' : null);
@@ -5883,9 +6420,9 @@ function rebuildGroupIndexes() {{
                         sub.style.background = '#fff';
                         sub.style.border = '1px solid #ccc';
                         sub.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
-                        ['arrow','inhibition','line'].forEach(t => {{
+                        ['arrow','inhibition','circle','binding','cleavage','line'].forEach(t => {{
                             const opt = document.createElement('div');
-                            opt.textContent = t === 'arrow' ? 'Arrow' : (t === 'line' ? 'Line' : 'Inhibitor');
+                            opt.textContent = ({{ arrow: 'Arrow', line: 'Line', circle: 'Circle', binding: 'Binding', cleavage: 'Cleavage' }}[t] || 'Inhibitor');
                             opt.style.padding = '6px 10px';
                             opt.style.cursor = 'pointer';
                             opt.addEventListener('mouseenter', () => opt.style.backgroundColor = '#eef');
@@ -6026,9 +6563,9 @@ function rebuildGroupIndexes() {{
                 typeSub.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
                 typeSub.style.minWidth = '140px';
                 typeSub.style.zIndex = '1201';
-                ['arrow','line','inhibition'].forEach(t => {{
+                ['arrow','line','inhibition','circle','binding','cleavage'].forEach(t => {{
                     const opt = document.createElement('div');
-                    opt.textContent = t === 'arrow' ? 'Arrow' : (t === 'line' ? 'Line' : 'Inhibitor');
+                    opt.textContent = ({{ arrow: 'Arrow', line: 'Line', circle: 'Circle', binding: 'Binding', cleavage: 'Cleavage' }}[t] || 'Inhibitor');
                     opt.style.padding = '4px 8px';
                     opt.style.fontSize = '12px';
                     opt.style.cursor = t === arrow.line ? 'default' : 'pointer';
@@ -8269,6 +8806,8 @@ function rebuildGroupIndexes() {{
                     const barAngle = getArrowInhibitorBarAngle(arrow, angle);
                     const bar = getArrowInhibitorBar(x2, y2, barAngle, arrowSize);
                     head = arrowGroup.line(bar.left.x, bar.left.y, bar.right.x, bar.right.y).stroke({{ color: arrowColor, width: 1 }}).attr({{ 'data-id': `${{arrowId}}_head`, 'data-type': 'arrow-head' }});
+                }} else if (SHAPED_ARROW_HEAD_TYPES.has(baseType)) {{
+                    head = drawShapedArrowHead(arrowId, baseType, x2, y2, getArrowTangentAngle(arrow, false), arrowColor);
                 }}
                 updateArrowHeadHitbox(arrowId, x2, y2);
                 refreshArrowGeometry(arrowId);
@@ -8782,11 +9321,11 @@ function rebuildGroupIndexes() {{
                 updateAttachedArrows(aid, 'end');
             }});
             const cycleTypeForArrowId = (arrowId) => applyToArrowId(arrowId, (aid, ar) => {{
-                const order = ['arrow', 'inhibition', 'line'];
-                const cur = ar.line === 'dashed_arrow' ? 'arrow' : (ar.line || 'arrow');
-                const idx = order.indexOf(cur);
+                const order = ['arrow', 'inhibition', 'circle', 'binding', 'cleavage', 'line'];
+                const dashedPrefix = String(ar.line || '').startsWith('dashed_') ? 'dashed_' : '';
+                const idx = order.indexOf(getArrowBaseType(ar));
                 const next = order[(idx + 1) % order.length];
-                ar.line = next;
+                ar.line = dashedPrefix + next;
                 updateArrowVisual(aid);
                 translateArrowByDelta(aid, 0, 0);
                 rebuildAttachmentsIndex();
@@ -9809,18 +10348,13 @@ function rebuildGroupIndexes() {{
                     const selectableProteins = [...new Set(Array.isArray(pb.proteins) ? pb.proteins.filter(Boolean) : [])]
                         .filter(uid => proteinData[uid]?.ptm_only_protein || Object.entries(proteinData[uid] || {{}}).some(([key, raw]) =>
                             /^fold_change_[0-9]+$/.test(key) && raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw))));
-                    const representativeRule = protein.ptm_only_protein
-                        ? 'Automatic selection uses the top-ranked PTM across matching proteins.'
-                        : 'Representative: largest absolute measured protein fold-change across comparisons; ties use accession order.';
-                    const memberTip = selectableProteins.length > 1
-                        ? `Multiple proteins (${{selectableProteins.length}}) match this node; displaying ${{selectedUniprot}}. ${{representativeRule}}`
-                        : '';
+                    const candidateCount = Math.max(Number(pb.candidate_protein_count || 0), selectableProteins.length);
                     let labelColor = protein.label_color || [0, 0, 0];
                     elementGroups[id] = [];
                     const outlineRgb = proteinOutlineColor(protein);
                     const labelRgb = Array.isArray(labelColor) && labelColor.length === 3 && labelColor.every(c => typeof c === 'number' && c >= 0 && c <= 255) ? `rgb(${{labelColor.join(',')}})` : 'black';
                     const baseTip = (pb && pb.tooltip) || (protein && protein.tooltip) || '';
-                    const rect = protboxGroup.rect(width, height).move(x, yPos).fill(entityColor(protein)).stroke({{ color: outlineRgb, width: protOutlineWidth }}).attr({{ 'data-id': id, 'data-type': 'prot-box', 'data-tooltip': [baseTip, memberTip].filter(Boolean).join(' | '), 'pointer-events': 'all' }});
+                    const rect = protboxGroup.rect(width, height).move(x, yPos).fill(entityColor(protein)).stroke({{ color: outlineRgb, width: protOutlineWidth }}).attr({{ 'data-id': id, 'data-type': 'prot-box', 'data-tooltip': baseTip, 'pointer-events': 'all' }});
                     // Tooltip handlers for prot-box
                     rect.node.addEventListener('mouseenter', e => {{
                         const tip = rect.attr('data-tooltip') || '';
@@ -9834,6 +10368,14 @@ function rebuildGroupIndexes() {{
                     rect.node.addEventListener('mouseleave', () => {{ hideTooltipNow(); }});
                     const text = protboxGroup.text(label).font({{ size: settings.prot_label_size || 12, family: settings.prot_label_font || 'Arial', anchor: 'middle', leading: '1.2em' }}).fill(labelRgb).attr({{ x: x + width / 2, y: yPos + height / 2, 'dominant-baseline': 'central', 'data-protbox-id': id, 'data-id': id + '_label', 'data-type': 'prot-label', 'pointer-events': 'none' }});
                     elementGroups[id].push({{ element: text, offsetX: width / 2, offsetY: height / 2, jsonX: x + width / 2, jsonY: y + height / 2 }});
+                    if (candidateCount > 1) {{
+                        badgedProtboxIds.add(String(id));
+                        const badgeX = x, badgeY = yPos; // centred on the box's top-left corner
+                        const badgeCircle = badgeLayer.circle(12).center(badgeX, badgeY).fill('#1d4ed8').stroke({{ color: '#ffffff', width: 1.2 }}).attr({{ 'data-id': id + '_multi_protein', 'data-type': 'multi-protein-indicator', 'pointer-events': 'none' }});
+                        const badgeText = badgeLayer.text(candidateCount > 9 ? '9+' : String(candidateCount)).font({{ size: 7, family: 'Arial', weight: 'bold', anchor: 'middle' }}).fill('#ffffff').attr({{ x: badgeX, y: badgeY, 'dominant-baseline': 'central', 'data-id': id + '_multi_protein_count', 'data-type': 'multi-protein-indicator', 'pointer-events': 'none' }});
+                        elementGroups[id].push({{ element: badgeCircle, offsetX: 0, offsetY: 0, jsonX: badgeX, jsonY: badgeY }});
+                        elementGroups[id].push({{ element: badgeText, offsetX: 0, offsetY: 0, jsonX: badgeX, jsonY: badgeY }});
+                    }}
                     const ptmDataOwner = String(pb?.selected_uniprot || pb?.proteins?.[0] || '');
                     const hasOwnPtmData = Object.prototype.hasOwnProperty.call(pb || {{}}, 'ptm_data') &&
                         ptmDataOwner === String(selectedUniprot) && pb.ptm_data && typeof pb.ptm_data === 'object';
@@ -9893,6 +10435,8 @@ function rebuildGroupIndexes() {{
                                     effectiveShapeX = replacementSnap.x;
                                     effectiveShapeY = replacementSnap.y;
                                     effectivePosKey = replacementSnap.key || '';
+                                }} else if (isBadgeGuardedPtmPosition(id, rawPosKey) && !isAutomaticPtmPositionBlockedIgnoringBadge(id, rawPosKey)) {{
+                                    effectivePosKey = rawPosKey; // no free slot: keep W1 rather than drop the PTM
                                 }} else continue;
                             }} else if (normalizedRawPosKey && claimedSnapKeys.has(normalizedRawPosKey)) {{
                                 const replacementSnap = pickFreeSnap(id, ptmSnapRadius, [normalizedRawPosKey], claimedSnapKeys);
@@ -9908,6 +10452,14 @@ function rebuildGroupIndexes() {{
                                 // Leave PTMs with no stored coordinates hidden until the user spawns them.
                                 continue;
                             }}
+                            // Multi-Comparison tag mode: choose a slot and label side clear of other objects.
+                            const ptmTagPick = (override?.placement_automatic !== false && !override?.label_manual)
+                                ? pickPtmTagPlacement(id, ptm, effectivePosKey || normalizedRawPosKey, claimedSnapKeys) : null;
+                            if (ptmTagPick) {{
+                                effectiveShapeX = ptmTagPick.x;
+                                effectiveShapeY = ptmTagPick.y;
+                                effectivePosKey = ptmTagPick.key;
+                            }}
                             const ptmX = effectiveShapeX;
                             const ptmY = effectiveShapeY;
                             // Use the new slot's label layout when an automatic placement moves.
@@ -9921,13 +10473,21 @@ function rebuildGroupIndexes() {{
                             const storedLabelY = useNewLabelLayout ? null : resolveCoordinate(override?.label_y, ptm.label_y);
                             let labelX = storedLabelX === null ? ptmX + labelDx : storedLabelX + shiftX;
                             let labelY = storedLabelY === null ? ptmY + labelDy : storedLabelY + shiftY;
-                            const labelCenteringValue = useNewLabelLayout ? defaultCentering
+                            let labelCenteringValue = useNewLabelLayout ? defaultCentering
                                 : (override?.label_centering || ptm.label_centering || defaultCentering);
                             const storedSymbolX = resolveCoordinate(override?.symbol_x, ptm.symbol_x);
                             const storedSymbolY = resolveCoordinate(override?.symbol_y, ptm.symbol_y);
-                            const symbolX = storedSymbolX !== null ? storedSymbolX + shiftX : ptmX;
-                            const symbolY = storedSymbolY !== null ? storedSymbolY + shiftY : ptmY;
-                            if (useNewLabelLayout || shiftX !== 0 || shiftY !== 0) {{
+                            let symbolX = storedSymbolX !== null ? storedSymbolX + shiftX : ptmX;
+                            let symbolY = storedSymbolY !== null ? storedSymbolY + shiftY : ptmY;
+                            if (ptmTagPick) {{
+                                // The tag starts at its left edge: label first, icon on the right.
+                                labelX = ptmTagPick.labelX;
+                                labelY = ptmTagPick.labelY;
+                                labelCenteringValue = 'left';
+                                symbolX = ptmTagPick.symbolX;
+                                symbolY = ptmTagPick.symbolY;
+                            }}
+                            if (ptmTagPick || useNewLabelLayout || shiftX !== 0 || shiftY !== 0) {{
                                 // Keep export/rebuild and later component edits in one coordinate frame.
                                 recordPtmOverride(id, selectedUniprot, ptm_key, {{
                                     placement_automatic: override ? !!override.placement_automatic : true,
@@ -9951,6 +10511,7 @@ function rebuildGroupIndexes() {{
                             if (effectivePosKey) {{
                                 shapeObj.attr({{ 'data-pos-key': effectivePosKey }});
                             }}
+                            if (ptmTagPick?.crowded) shapeObj.attr({{ 'data-ptm-crowded': '' }});
                             bindPtmTooltipHover(shapeObj, ptm);
                             elementGroups[id].push({{ element: shapeObj, offsetX: ptmX - x, offsetY: ptmY - y, jsonX: ptmX, jsonY: ptmY }});
                             syncPtmShapeSegments(id, ptmShapeId, ptm, shapeObj);
@@ -9970,7 +10531,7 @@ function rebuildGroupIndexes() {{
                                 const labelCenter = labelCenteringValue.toLowerCase();
                                 const textAnchor = anchorMap[labelCenter] || 'middle';
                                 const labelText = protboxGroup.text(ptm.label).font({{ size: settings.ptm_label_size || 10, family: settings.ptm_label_font || 'Arial', anchor: textAnchor, leading: '1.2em' }}).fill(labelColor).attr({{x:labelX,y:adjLabelY,'dominant-baseline':'central','data-id': ptmElementId(id, selectedUniprot, ptm_key, 'label'), 'data-type': 'ptm-label','data-ptm-shape':shapeObj.attr('data-ptm-shape'), 'data-pos-key':effectivePosKey || '', 'data-protbox-id': id }});
-                                if (isDiamond && ptm_pos === 'N3' && !override?.label_manual && override?.placement_automatic !== false) {{
+                                if (!ptmTagPick && isDiamond && ptm_pos === 'N3' && !override?.label_manual && override?.placement_automatic !== false) {{
                                     labelText.attr({{'text-anchor':'start'}});
                                     const bounds = labelText.bbox();
                                     const moveRight = Math.max(0, ptmX + 4 - bounds.x);
@@ -9979,7 +10540,7 @@ function rebuildGroupIndexes() {{
                                         labelText.attr({{x:labelX}});
                                     }}
                                 }}
-                                if (isDiamond && ptm_pos === 'S1' && !override?.label_manual && override?.placement_automatic !== false) {{
+                                if (!ptmTagPick && isDiamond && ptm_pos === 'S1' && !override?.label_manual && override?.placement_automatic !== false) {{
                                     const labelBounds = labelText.bbox();
                                     const boxBounds = rect.bbox();
                                     const overlapsBox = labelBounds.x < boxBounds.x + boxBounds.width &&
@@ -10022,6 +10583,7 @@ function rebuildGroupIndexes() {{
                                     elementGroups[id].push({{ element: symbolText, offsetX: symbolX - x, offsetY: symbolY - y, jsonX: symbolX, jsonY: symbolY }});
                                 }}
                             }}
+                            if (!ptmTagPick) notePtmTagObstacles(id, selectedUniprot, ptm_key);
                         }}
                     }}
                                         const handleDistNorth = northHas ? 10 : 5;
@@ -10106,6 +10668,20 @@ function rebuildGroupIndexes() {{
                                 switchProtein(id, uniprot);
                                 menu.remove();
                             }});
+                            submenu.appendChild(subLi);
+                        }});
+                        // Genes the pathway lists for this node but the dataset lacks: shown, not selectable.
+                        (Array.isArray(pb.unmatched_candidates) ? pb.unmatched_candidates : []).forEach(name => {{
+                            const subLi = document.createElement('li');
+                            Object.assign(subLi.style, {{ padding: '4px 8px', cursor: 'default', display: 'flex', alignItems: 'center', gap: '8px', color: '#888' }});
+                            subLi.title = 'Listed for this node in the pathway, but not found in your data';
+                            const swatch = document.createElement('span');
+                            Object.assign(swatch.style, {{ display: 'inline-block', width: '12px', height: '12px', border: '1px dashed #bbb', flexShrink: '0' }});
+                            const labelSpan = document.createElement('span');
+                            labelSpan.textContent = String(name) + ' (not in your data)';
+                            subLi.appendChild(swatch);
+                            subLi.appendChild(labelSpan);
+                            subLi.addEventListener('click', evt => evt.stopPropagation());
                             submenu.appendChild(subLi);
                         }});
                         liProtein.appendChild(submenu);
@@ -10358,6 +10934,8 @@ function rebuildGroupIndexes() {{
                 renderProtbox(pb, index);
                 registerProtboxBaseGeometry(pb);
             }});
+            ptmTagObstacles = null;
+            watchPtmTagIcons();
             const refreshPtmOverflowIndicators = () => {{
                 for (const entry of ptmOverflowEntries) {{
                     const shown = entry.keys.filter((key) => {{
@@ -10421,6 +10999,7 @@ function rebuildGroupIndexes() {{
                 }}
             }};
             protBoxes.forEach(autoSpawnPtmsForProtbox);
+            badgeSlotGuardActive = false; // loading is done: later placements may use W1 again
             const ensureCompoundClientId = (compound, fallbackIndex = 0) => {{
                 if (!compound) return null;
                 if (compound._client_id) {{
@@ -10444,7 +11023,9 @@ function rebuildGroupIndexes() {{
                 const w = compound.width || 14;
                 const h = compound.height || 14;
                 const r = Math.max(w, h) / 2;
-                const wikiShape = wikiCompoundShapes.has(compound.original_wiki_shape) ? compound.original_wiki_shape : '';
+                // Older saved layouts may still say 'rectangle': draw those as pills too.
+                const wikiShapeRaw = compound.original_wiki_shape === 'rectangle' ? 'roundedrectangle' : compound.original_wiki_shape;
+                const wikiShape = wikiCompoundShapes.has(wikiShapeRaw) ? wikiShapeRaw : '';
                 const label = wikiShape ? (compound.label || '') : (compound.label || (compound.kegg_compound || '').replace(/^cpd:/, '') || 'C?');
                 const compoundComparisonIndices = measuredTemporalIndices(compound, 'compound');
                 const compoundColorIndex = temporalModeEnabled() && compoundComparisonIndices.length === 1 ? compoundComparisonIndices[0] : activeFcIndex;
@@ -10527,9 +11108,13 @@ function rebuildGroupIndexes() {{
                     .fill(textColor);
                 if (wikiShape) {{
                     const lines = label.split(/\\r?\\n/);
-                    t.attr({{x, y, 'dominant-baseline':'central'}});
+                    // Lift the first line so a multi-line block is centred on the node (1.2em line spacing).
+                    const labelFontSize = Number(t.attr('font-size')) || 10;
+                    t.attr({{x, y: y - 0.6 * (lines.length - 1) * labelFontSize, 'dominant-baseline':'central'}});
                     if (lines.length === 1) t.plain(label);
-                    else lines.forEach((line, index) => t.tspan(line).attr({{x, dy:`${{index ? 1.2 : -0.6 * (lines.length - 1)}}em`}}));
+                    // Build every line in one pass (a bare tspan() call clears the earlier lines) and mark
+                    // them as SVG.js new lines so they follow the text's x when the node is dragged.
+                    else t.text(add => lines.forEach(line => add.tspan(line).newLine()));
                 }} else {{
                     t.center(x, y + r + labelOffset);
                 }}
@@ -10838,13 +11423,52 @@ function rebuildGroupIndexes() {{
                 renderTextBox(clone, safeIndex, {{ recordHistory: false }});
                 return clone;
             }};
+            const createLegendCard = (svgX = 0, svgY = 0) => {{
+                const card = window.mkLegendMenu?.legendCard(currentLegendContext(), {{}});
+                if (!card) return null;
+                const id = `figure_key_${{++figureKeyCounter}}`;
+                const g = legendCardLayer.group().attr({{ 'data-id': id, 'data-type': 'figure-key', 'data-legend-card': '1', 'data-legend-columns': card.columns, 'data-legend-scale': 1, 'data-legend-overrides': '{{}}' }});
+                const image = g.image(legendCardHref(card.markup)).size(card.width, card.height)
+                    .move(svgX - card.width / 2, svgY - card.height / 2);
+                makeDraggable(g, 'figure-key', id);
+                addLegendCardHandles(g, image);
+                elementGroups[id] = [{{ element: g, offsetX: 0, offsetY: 0 }}];
+                return g;
+            }};
             const createFigureKey = (orientation = 'vertical', svgX = 0, svgY = 0) => {{
+                let legendSource = 'fill';
+                let legendLabels = {{}};
+                let legendTemplateId = '';
+                if (orientation && typeof orientation === 'object') {{
+                    const spec = orientation;
+                    legendSource = spec.source === 'outline' ? 'outline' : 'fill';
+                    legendLabels = spec.labels || {{}};
+                    legendTemplateId = String(spec.templateId || '');
+                    if (spec.templateId) {{
+                        const markup = window.mkLegendMenu?.render(spec.templateId, spec.labels || {{}},
+                            {{gradientStops: gradientConfig.stops, outlineStops: gradientConfig.outlineStops}}, legendSource);
+                        if (!markup) return null;
+                        const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml');
+                        const box = String(parsed.documentElement.getAttribute('viewBox') || '0 0 160 50').split(/\\s+/).map(Number);
+                        const width = Math.min(220, Math.max(90, Number(box[2]) || 160));
+                        const height = width * ((Number(box[3]) || 50) / (Number(box[2]) || 160));
+                        const id = `figure_key_${{++figureKeyCounter}}`;
+                        const g = figureKeyGroup.group().attr({{ 'data-id': id, 'data-type': 'figure-key', 'data-legend-template': spec.templateId, 'data-legend-labels': JSON.stringify(spec.labels || {{}}), 'data-legend-source': legendSource }});
+                        const image = g.image('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup)).size(width, height).move(svgX - width / 2, svgY - height / 2);
+                        makeDraggable(g, 'figure-key', id);
+                        addLegendResizeHandle(g, image);
+                        elementGroups[id] = [{{ element: g, offsetX: 0, offsetY: 0 }}];
+                        return g;
+                    }}
+                    orientation = spec.orientation || 'vertical';
+                }}
                 const id = `figure_key_${{++figureKeyCounter}}`;
                 const isHorizontal = orientation === 'horizontal';
                 const width = isHorizontal ? 160 : 26;
                 const height = isHorizontal ? 26 : 160;
-                const stops = Array.isArray(gradientConfig.stops) && gradientConfig.stops.length >= 2
-                    ? gradientConfig.stops
+                const sourceStops = legendSource === 'outline' ? gradientConfig.outlineStops : gradientConfig.stops;
+                const stops = Array.isArray(sourceStops) && sourceStops.length >= 2
+                    ? sourceStops
                     : [
                         {{ value: gradientConfig.maxNeg, color: gradientConfig.negColor }},
                         {{ value: 0, color: [255, 255, 255] }},
@@ -10878,7 +11502,9 @@ function rebuildGroupIndexes() {{
                     x2: isHorizontal ? '100%' : '0%',
                     y2: isHorizontal ? '0%' : '100%',
                 }});
-                const g = figureKeyGroup.group().attr({{ 'data-id': id, 'data-type': 'figure-key' }});
+                const g = figureKeyGroup.group().attr({{ 'data-id': id, 'data-type': 'figure-key',
+                    'data-legend-template': legendTemplateId, 'data-legend-labels': JSON.stringify(legendLabels),
+                    'data-legend-source': legendSource }});
                 const rect = g.rect(width, height).move(svgX, svgY).fill(grad).stroke({{ color: 'black', width: 1 }});
                 rect.attr({{
                     'data-type': 'compound-shape',
@@ -10910,6 +11536,12 @@ function rebuildGroupIndexes() {{
                         label.move(labelX, yPos);
                     }});
                 }}
+                g.text(String(legendLabels.caption_1 || '')).font({{size: 11, family: 'Arial', anchor: 'middle'}})
+                    .fill('#000').attr({{x: svgX + width / 2, y: svgY - 7, 'data-legend-caption': 'caption_1'}});
+                g.text(String(legendLabels.caption_2 || '')).font({{size: 11, family: 'Arial', anchor: 'middle'}})
+                    .fill('#000').attr({{x: svgX + width / 2, y: svgY + height + (isHorizontal ? 32 : 16), 'data-legend-caption': 'caption_2'}});
+                g.text(String(legendLabels.caption_3 || '')).font({{size: 11, family: 'Arial', anchor: 'middle'}})
+                    .fill('#000').attr({{x: svgX + width / 2, y: svgY + height + (isHorizontal ? 48 : 32), 'data-legend-caption': 'caption_3'}});
                 makeDraggable(g, 'figure-key', id);
                 elementGroups[id] = [{{ element: g, offsetX: 0, offsetY: 0 }}];
                 return g;
@@ -11033,6 +11665,7 @@ function rebuildGroupIndexes() {{
                 const ptmTypes = ['ptm-shape', 'ptm-label', 'ptm-symbol', 'ptm-shape-segment', 'ptm-shape-outline', 'ptm-internal-label', 'ptm-internal-symbol'];
                 const toRemove = elementGroups[protboxId].filter(el => ptmTypes.includes(el.element.attr('data-type')));
                 toRemove.forEach(({{element}}) => element.remove());
+                ptmTagObstacles = null;
                 elementGroups[protboxId] = elementGroups[protboxId].filter(el => !ptmTypes.includes(el.element.attr('data-type')));
                 let northHas = false, southHas = false, westHas = false, eastHas = false;
                 const originalX = pb.x || 0;
@@ -11080,6 +11713,13 @@ function rebuildGroupIndexes() {{
                     if (resolvedShapeX === null || resolvedShapeY === null) {{
                         continue;
                     }}
+                    const ptmTagPick = (override?.placement_automatic !== false && !override?.label_manual)
+                        ? pickPtmTagPlacement(protboxId, ptm, ptm_pos || normalizedRawPtmPos, claimedSnapKeys) : null;
+                    if (ptmTagPick) {{
+                        resolvedShapeX = ptmTagPick.x - deltaX;
+                        resolvedShapeY = ptmTagPick.y - deltaY;
+                        ptm_pos = ptmTagPick.key;
+                    }}
                     const adjusted_ptmX = resolvedShapeX + deltaX;
                     const adjusted_ptmY = resolvedShapeY + deltaY;
                     const ptmOutline = entityOutlineColor(ptm);
@@ -11087,6 +11727,7 @@ function rebuildGroupIndexes() {{
                     if (ptm_pos) {{
                         shapeObj.attr({{ 'data-pos-key': ptm_pos }});
                     }}
+                    if (ptmTagPick?.crowded) shapeObj.attr({{ 'data-ptm-crowded': '' }});
                     const shapeId = ptmElementId(protboxId, newUniprot, ptm_key, 'shape');
                     shapeObj.attr({{
                         'data-id': shapeId,
@@ -11162,6 +11803,12 @@ function rebuildGroupIndexes() {{
                         }}
                         Shiny?.setInputValue('element_moved', {{ type: 'ptm-symbol', id: symbolId, x: adjusted_symbolX, y: adjusted_symbolY, protbox_id: protboxId }}, {{ priority: 'event' }});
                     }}
+                    if (ptmTagPick) {{
+                        const tagLabel = draw.findOne(`[data-id="${{ptmElementId(protboxId, newUniprot, ptm_key, 'label')}}"]`);
+                        if (tagLabel) tagLabel.attr({{ x: ptmTagPick.labelX, y: ptmTagPick.labelY, 'text-anchor': 'start' }});
+                    }} else {{
+                        notePtmTagObstacles(protboxId, newUniprot, ptm_key);
+                    }}
                     recordPtmOverride(protboxId, newUniprot, ptm_key, {{
                         placement_automatic: override ? !!override.placement_automatic : true,
                         shape_x: adjusted_ptmX,
@@ -11189,12 +11836,39 @@ function rebuildGroupIndexes() {{
                             return (resolveCoordinate(override?.symbol_y, baseSymbolYVal) ?? baseSymbolYVal) + deltaY;
                         }})()
                     }});
+                    if (ptmTagPick) {{
+                        recordPtmOverride(protboxId, newUniprot, ptm_key, {{
+                            label_x: ptmTagPick.labelX, label_y: ptmTagPick.labelY, label_centering: 'left',
+                            symbol_x: ptmTagPick.symbolX, symbol_y: ptmTagPick.symbolY
+                        }});
+                    }}
                 }}
                 protboxHandleDists[protboxId] = {{North: northHas ? 10 : 5, South: southHas ? 10 : 5, West: westHas ? 10 : 5, East: eastHas ? 10 : 5}};
                 updateHandleDists(protboxId);
                 if (attachments[protboxId]) {{
                     Object.keys(attachments[protboxId]).forEach(side => updateArrowPositions(protboxId, side));
                 }}
+                // The PTM asterisk belongs to the protein now shown: replace the previous
+                // protein's marker so it reflects only the new protein's hidden PTMs.
+                for (let i = ptmOverflowEntries.length - 1; i >= 0; i--) {{
+                    if (ptmOverflowEntries[i].protboxId !== protboxId) continue;
+                    const oldMarker = ptmOverflowEntries[i].marker;
+                    elementGroups[protboxId] = elementGroups[protboxId].filter(el => el.element !== oldMarker);
+                    oldMarker.remove();
+                    ptmOverflowEntries.splice(i, 1);
+                }}
+                const newPtmKeys = Object.keys(newProtein.PTMs || {{}});
+                if (newPtmKeys.length) {{
+                    const markerX = currentX + rect.width() - 4.5;
+                    const markerY = currentY + 5.5;
+                    const marker = protboxGroup.text('*').font({{ size: 9, family: 'Arial', weight: 'bold', anchor: 'middle' }}).fill('#000000').stroke({{ color: '#ffffff', width: 1.25, linejoin: 'round' }}).attr({{
+                        x: markerX, y: markerY, 'dominant-baseline': 'central', 'paint-order': 'stroke fill', 'stroke-opacity': 0.6,
+                        'data-id': protboxId + '_ptm_overflow', 'data-type': 'ptm-overflow-indicator', 'pointer-events': 'none'
+                    }});
+                    elementGroups[protboxId].push({{ element: marker, offsetX: rect.width() - 4.5, offsetY: 5.5, jsonX: markerX, jsonY: markerY }});
+                    ptmOverflowEntries.push({{ marker, protboxId, uniprot: newUniprot, keys: newPtmKeys }});
+                }}
+                refreshPtmOverflowIndicators();
                 Shiny?.setInputValue('protein_switched', {{ protbox_id: protboxId, uniprot: newUniprot }}, {{ priority: 'event' }});
             }};
             
@@ -11349,6 +12023,8 @@ function rebuildGroupIndexes() {{
                             const barAngle = getArrowInhibitorBarAngle(arrow, angle);
                             const bar = getArrowInhibitorBar(x2, y2, barAngle, arrowSize);
                             arrowHead = arrowGroup.line(bar.left.x, bar.left.y, bar.right.x, bar.right.y).stroke({{ color: arrowColor, width: 1 }}).attr({{ 'data-id': arrowId + '_head', 'data-type': 'arrow-head' }});
+                        }} else if (SHAPED_ARROW_HEAD_TYPES.has(baseLineType)) {{
+                            arrowHead = drawShapedArrowHead(arrowId, baseLineType, x2, y2, getArrowTangentAngle(arrow, false), arrowColor);
                         }}
                         arrowHandleGroups[arrowId] = arrowHandleGroups[arrowId] || {{ startHandle: null, endHandle: null, midHandle: null, headHitbox: null }};
                         makeDraggable(hitbox, 'arrow', arrowId);
@@ -11492,6 +12168,27 @@ function rebuildGroupIndexes() {{
                         bar.setAttribute('stroke-width', '2.5');
                         if (dashed) bar.setAttribute('stroke-dasharray', '5,4');
                         icon.appendChild(bar);
+                    }} else if (iconType === 'circle') {{
+                        const ring = document.createElementNS(svgNS, 'circle');
+                        ring.setAttribute('cx', '47');
+                        ring.setAttribute('cy', '9');
+                        ring.setAttribute('r', '4');
+                        ring.setAttribute('fill', '#ffffff');
+                        ring.setAttribute('stroke', '#222');
+                        ring.setAttribute('stroke-width', '2');
+                        icon.appendChild(ring);
+                    }} else if (iconType === 'binding') {{
+                        const barb = document.createElementNS(svgNS, 'polygon');
+                        barb.setAttribute('points', '52,9 44,4 47,9 44,14');
+                        barb.setAttribute('fill', '#222');
+                        icon.appendChild(barb);
+                    }} else if (iconType === 'cleavage') {{
+                        const cut = document.createElementNS(svgNS, 'polyline');
+                        cut.setAttribute('points', '46,9 46,2 52,16');
+                        cut.setAttribute('fill', 'none');
+                        cut.setAttribute('stroke', '#222');
+                        cut.setAttribute('stroke-width', '1.5');
+                        icon.appendChild(cut);
                     }}
                     interactionLi.appendChild(icon);
                     interactionLi.addEventListener('click', () => {{
@@ -11502,9 +12199,15 @@ function rebuildGroupIndexes() {{
                 }};
                 createInteractionItem('arrow', 'arrow');
                 createInteractionItem('inhibition', 'inhibition');
+                createInteractionItem('circle', 'circle', {{ label: 'Circle' }});
+                createInteractionItem('binding', 'binding', {{ label: 'Binding' }});
+                createInteractionItem('cleavage', 'cleavage', {{ label: 'Cleavage' }});
                 createInteractionItem('line', 'line');
                 createInteractionItem('arrow', 'dashed_arrow', {{ dashed: true, label: 'Dashed Arrow' }});
                 createInteractionItem('inhibition', 'dashed_inhibition', {{ dashed: true, label: 'Dashed Inhibitor Line' }});
+                createInteractionItem('circle', 'dashed_circle', {{ dashed: true, label: 'Dashed Circle' }});
+                createInteractionItem('binding', 'dashed_binding', {{ dashed: true, label: 'Dashed Binding' }});
+                createInteractionItem('cleavage', 'dashed_cleavage', {{ dashed: true, label: 'Dashed Cleavage' }});
                 createInteractionItem('line', 'dashed_line', {{ dashed: true, label: 'Dashed Line' }});
                 liAddInteraction.appendChild(interactionSubmenu);
                 liAddInteraction.addEventListener('mouseenter', () => {{ interactionSubmenu.style.display = 'block'; }});
@@ -11874,7 +12577,100 @@ function rebuildGroupIndexes() {{
             const addNewArrow = (type, svgX, svgY) => {{
                 return createStandaloneArrow(type, svgX - 20, svgY, svgX + 20, svgY);
             }};
+            // One row per (pathway keyword, drawn edge type) for the edge-type legend sticker.
+            // Edges added by hand, or loaded without a keyword, are listed under their type's name.
+            const getEdgeLegendEntries = () => {{
+                const typeNames = {{ arrow: 'Arrow', inhibition: 'Inhibitor', circle: 'Circle', binding: 'Binding', cleavage: 'Cleavage', line: 'Line' }};
+                const seen = new Set();
+                const entries = [];
+                pathwayEdgeLegendEntries.forEach((entry) => {{
+                    if (!entry) return;
+                    const key = `${{String(entry.label).toLowerCase()}}|${{entry.line}}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    entries.push({{ line: entry.line, label: entry.label }});
+                }});
+                (arrows || []).forEach((arrow) => {{
+                    // An empty keyword marks a drawing piece, such as the plain half of a WikiPathways elbow connector.
+                    if (!arrow || arrow.keyword === '') return;
+                    const base = getArrowBaseType(arrow);
+                    if (!typeNames[base]) return;
+                    const dashed = String(arrow.line || '').startsWith('dashed_') || arrow.dashed === true;
+                    const line = (dashed ? 'dashed_' : '') + base;
+                    const label = String(arrow.keyword || '').trim() || ((dashed ? 'Dashed ' : '') + typeNames[base]);
+                    const key = `${{label.toLowerCase()}}|${{line}}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    entries.push({{ line, label }});
+                }});
+                return entries;
+            }};
             Object.assign(viewerControlApi, {{
+                getSelectedLegend: () => {{
+                    if (selectedType !== 'figure-key' || !selectedId) return null;
+                    const group = elementGroups[selectedId]?.[0]?.element;
+                    const templateId = group?.node?.getAttribute('data-legend-template');
+                    if (!templateId) return null;
+                    let labels = {{}};
+                    try {{ labels = JSON.parse(group.node.getAttribute('data-legend-labels') || '{{}}'); }} catch (_) {{}}
+                    return {{templateId, labels, source: group.node.getAttribute('data-legend-source') || 'fill'}};
+                }},
+                updateSelectedLegend: (spec) => {{
+                    if (selectedType !== 'figure-key' || !selectedId || !spec) return false;
+                    const group = elementGroups[selectedId]?.[0]?.element;
+                    if (!group?.node || group.node.getAttribute('data-legend-template') !== spec.templateId) return false;
+                    const image = group.node.querySelector('image');
+                    const markup = window.mkLegendMenu?.render(spec.templateId, spec.labels || {{}},
+                        {{gradientStops: gradientConfig.stops, outlineStops: gradientConfig.outlineStops}}, spec.source || 'fill');
+                    if (!markup) return false;
+                    if (!image && !String(spec.templateId).includes('_grad_template')) return false;
+                    const beforeHref = image?.getAttribute('href') || '';
+                    const beforeLabels = group.node.getAttribute('data-legend-labels') || '{{}}';
+                    const afterHref = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+                    const afterLabels = JSON.stringify(spec.labels || {{}});
+                    const apply = (href, labels) => {{
+                        if (image) image.setAttribute('href', href);
+                        else {{
+                            let captions = {{}};
+                            try {{ captions = JSON.parse(labels); }} catch (_) {{}}
+                            group.node.querySelectorAll('[data-legend-caption]').forEach((node) => {{
+                                node.textContent = String(captions[node.getAttribute('data-legend-caption')] || '');
+                            }});
+                        }}
+                        group.node.setAttribute('data-legend-labels', labels);
+                    }};
+                    apply(afterHref, afterLabels);
+                    mkHistory?.recordAction({{kind:'legend-text', handlers: {{
+                        undo: () => mkHistory.runWithoutRecording(() => apply(beforeHref, beforeLabels)),
+                        redo: () => mkHistory.runWithoutRecording(() => apply(afterHref, afterLabels))
+                    }}}});
+                    return true;
+                }},
+                getLegendContext: () => {{
+                    const ptmContext = pickSettingValue('legend_ptm_context', {{}}) || {{}};
+                    const threshold = Number(pickSettingValue('significance_threshold', 0.05));
+                    const cutoff = Number(pickSettingValue('significance_fold_cutoff', 1));
+                    const isNumeric = pickSettingValue('significance_source', 'p_q') === 'p_q';
+                    const criteria = isNumeric
+                        ? `Adjusted p-value ≤${{Number.isFinite(threshold) ? threshold : 0.05}}` +
+                          (pickSettingValue('significance_fold_cutoff_enabled', false) ? ` and absolute FC ≥${{Number.isFinite(cutoff) ? cutoff : 1}}` : '')
+                        : 'Significance flag is true';
+                    return {{ comparisons: pickSettingValue('legend_protein_comparisons', comparisonNames),
+                        ptmComparisons: Array.isArray(ptmContext.comparisons) ? ptmContext.comparisons : [],
+                        ptmShapes: Array.isArray(ptmContext.shapes) ? ptmContext.shapes : [],
+                        multiComparison: temporalModeEnabled(),
+                        multiProteinBadges: overlayState.multiProteins === true,
+                        edgeLegendEntries: getEdgeLegendEntries(),
+                        wikiMetaboliteShapes: [...new Set((compounds || []).map(compound => compound && (compound.original_wiki_shape === 'rectangle' ? 'roundedrectangle' : compound.original_wiki_shape)).filter(Boolean))],
+                        ptmOverflowMarkers: Array.from(draw.node.querySelectorAll('[data-type="ptm-overflow-indicator"]'))
+                            .some(marker => marker.style.display !== 'none' && marker.getAttribute('display') !== 'none'),
+                        pathwaySource: pickSettingValue('pathway_id', '') ? String(pickSettingValue('pathway_source', '')).toLowerCase() : '',
+                        inputLayout: String(pickSettingValue('input_layout', 'basic') || 'basic'),
+                        significance: criteria,
+                        ptmNames: pickSettingValue('legend_ptm_names', {{}}),
+                        gradientStops: gradientConfig.stops, outlineStops: gradientConfig.outlineStops,
+                        outlineSeparate: !pickSettingValue('outline_use_node_gradient', true) }};
+                }},
                 searchObjects: (query, limit = 40) => searchObjectCatalog(query, limit),
                 searchProteins: (query, limit = 40) => searchProteinCatalog(query, limit),
                 addProtbox: (uniprot) => {{
@@ -11912,6 +12708,13 @@ function rebuildGroupIndexes() {{
                     const center = getViewportCenter();
                     createFigureKey(orientation, center.x, center.y);
                     return true;
+                }},
+                addLegendCard: () => {{
+                    setArrowPlacementMode(null);
+                    const center = getViewportCenter();
+                    const group = createLegendCard(center.x, center.y);
+                    if (group) selectElement(group, 'figure-key', group.attr('data-id'));
+                    return !!group;
                 }},
                 syncCanvasSize: () => {{
                     syncSvgCanvasSize();

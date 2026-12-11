@@ -7,7 +7,7 @@
   "nodes": [
     {
       "id": "cst_overlay_mn7l7634_2",
-      "label": "HIF-1-",
+      "label": "HIF-1α/HIF-1β",
       "annotation": "",
       "mappingType": "family",
       "suggested_gene_symbols": [
@@ -28,7 +28,8 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.3056
+      "strokeWidth": 4.3056,
+      "curatedDisplayLabel": true
     },
     {
       "id": "cst_overlay_mn7l7634_3",
@@ -45,8 +46,82 @@
         "Q96KS0",
         "Q9H6Z9"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q9GZT9",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q91YE3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "112405",
+          "target_gene": "Egln1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q96KS0",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q91YE2",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "112406",
+          "target_gene": "Egln2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9H6Z9",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q91UZ4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "112407",
+          "target_gene": "Egln3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q9GZT9",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "308913",
+          "target_gene": "Egln1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Inparanoid, OMA, OrthoFinder, OrthoInspector, Compara, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        },
+        {
+          "human_uniprot": "Q96KS0",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q6AYU4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "308457",
+          "target_gene": "Egln2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9H6Z9",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q62630",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "54702",
+          "target_gene": "Egln3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 350.25273125,
       "cy": 510.52139999999997,
@@ -68,8 +143,34 @@
       "human_uniprot_ids": [
         "Q09472"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q09472",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "B2RWS6",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "328572",
+          "target_gene": "Ep300",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q09472",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "170915",
+          "target_gene": "Ep300",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        }
+      ],
       "isCustom": false,
       "cx": 389.72415,
       "cy": 579.2148,
@@ -84,59 +185,264 @@
       "id": "cst_overlay_mn7l7634_5",
       "label": "MMPs",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "MMP1",
-        "MMP10",
-        "MMP11",
-        "MMP12",
-        "MMP13",
-        "MMP14",
-        "MMP15",
-        "MMP16",
-        "MMP17",
-        "MMP19",
-        "MMP1B",
-        "MMP2",
-        "MMP20",
-        "MMP21",
-        "MMP23B",
-        "MMP24",
-        "MMP25",
-        "MMP26",
-        "MMP28",
-        "MMP3",
-        "MMP7",
-        "MMP8",
-        "MMP9"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "P03956",
-        "P09238",
-        "P24347",
-        "P39900",
-        "P45452",
-        "P50281",
-        "P51511",
-        "P51512",
-        "Q9ULZ9",
-        "Q99542",
-        "Q9EPL6",
+        "P14780",
         "P08253",
-        "O60882",
-        "Q8N119",
-        "O75900",
-        "Q9Y5R2",
-        "Q9NPA2",
-        "Q9NRE1",
-        "Q9H239",
+        "P03956",
         "P08254",
         "P09237",
+        "P09238",
         "P22894",
-        "P14780"
+        "P24347",
+        "P39900",
+        "P45452"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P14780",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P41245",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17395",
+          "target_gene": "Mmp9",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08253",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P33434",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17390",
+          "target_gene": "Mmp2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P03956",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "G5E8A9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "83996",
+          "target_gene": "Mmp1b",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08254",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P28862",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17392",
+          "target_gene": "Mmp3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09237",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q10738",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17393",
+          "target_gene": "Mmp7",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09238",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O55123",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17384",
+          "target_gene": "Mmp10",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22894",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O70138",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17394",
+          "target_gene": "Mmp8",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P24347",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q02853",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17385",
+          "target_gene": "Mmp11",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P39900",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P34960",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17381",
+          "target_gene": "Mmp12",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P45452",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P33435",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17386",
+          "target_gene": "Mmp13",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P14780",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P50282",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "81687",
+          "target_gene": "Mmp9",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08253",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P33436",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "81686",
+          "target_gene": "Mmp2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P03956",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "B5DFD5",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "300339",
+          "target_gene": "Mmp1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, Hieranoid, OrthoInspector, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08254",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "171045",
+          "target_gene": "Mmp3",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        },
+        {
+          "human_uniprot": "P09237",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P50280",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25335",
+          "target_gene": "Mmp7",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09238",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P07152",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "117061",
+          "target_gene": "Mmp10",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22894",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O88766",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "63849",
+          "target_gene": "Mmp8",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P24347",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q499S5",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25481",
+          "target_gene": "Mmp11",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P39900",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q63341",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "117033",
+          "target_gene": "Mmp12",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P45452",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "G3V742",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "171052",
+          "target_gene": "Mmp13",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 436.09220625,
       "cy": 250.19076874999996,
@@ -145,65 +451,271 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.34401
+      "strokeWidth": 4.34401,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l7634_6",
       "label": "MMPs",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "MMP1",
-        "MMP10",
-        "MMP11",
-        "MMP12",
-        "MMP13",
-        "MMP14",
-        "MMP15",
-        "MMP16",
-        "MMP17",
-        "MMP19",
-        "MMP1B",
-        "MMP2",
-        "MMP20",
-        "MMP21",
-        "MMP23B",
-        "MMP24",
-        "MMP25",
-        "MMP26",
-        "MMP28",
-        "MMP3",
-        "MMP7",
-        "MMP8",
-        "MMP9"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "P03956",
-        "P09238",
-        "P24347",
-        "P39900",
-        "P45452",
-        "P50281",
-        "P51511",
-        "P51512",
-        "Q9ULZ9",
-        "Q99542",
-        "Q9EPL6",
+        "P14780",
         "P08253",
-        "O60882",
-        "Q8N119",
-        "O75900",
-        "Q9Y5R2",
-        "Q9NPA2",
-        "Q9NRE1",
-        "Q9H239",
+        "P03956",
         "P08254",
         "P09237",
+        "P09238",
         "P22894",
-        "P14780"
+        "P24347",
+        "P39900",
+        "P45452"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P14780",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P41245",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17395",
+          "target_gene": "Mmp9",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08253",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P33434",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17390",
+          "target_gene": "Mmp2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P03956",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "G5E8A9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "83996",
+          "target_gene": "Mmp1b",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08254",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P28862",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17392",
+          "target_gene": "Mmp3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09237",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q10738",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17393",
+          "target_gene": "Mmp7",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09238",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O55123",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17384",
+          "target_gene": "Mmp10",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22894",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O70138",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17394",
+          "target_gene": "Mmp8",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P24347",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q02853",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17385",
+          "target_gene": "Mmp11",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P39900",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P34960",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17381",
+          "target_gene": "Mmp12",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P45452",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P33435",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "17386",
+          "target_gene": "Mmp13",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P14780",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P50282",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "81687",
+          "target_gene": "Mmp9",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08253",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P33436",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "81686",
+          "target_gene": "Mmp2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P03956",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "B5DFD5",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "300339",
+          "target_gene": "Mmp1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, Hieranoid, OrthoInspector, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08254",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "171045",
+          "target_gene": "Mmp3",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        },
+        {
+          "human_uniprot": "P09237",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P50280",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25335",
+          "target_gene": "Mmp7",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09238",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P07152",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "117061",
+          "target_gene": "Mmp10",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22894",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O88766",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "63849",
+          "target_gene": "Mmp8",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P24347",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q499S5",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25481",
+          "target_gene": "Mmp11",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P39900",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q63341",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "117033",
+          "target_gene": "Mmp12",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P45452",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "G3V742",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "171052",
+          "target_gene": "Mmp13",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 147.85533125,
       "cy": 599.1142,
@@ -212,7 +724,8 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.4114
+      "strokeWidth": 4.4114,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l7634_8",
@@ -225,8 +738,34 @@
       "human_uniprot_ids": [
         "Q02763"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q02858",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "21687",
+          "target_gene": "Tek",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "89804",
+          "target_gene": "Tek",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        }
+      ],
       "isCustom": false,
       "cx": -21.496999999999996,
       "cy": 639.908,
@@ -248,8 +787,34 @@
       "human_uniprot_ids": [
         "P35968"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P35968",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P35918",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16542",
+          "target_gene": "Kdr",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P35968",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O08775",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25589",
+          "target_gene": "Kdr",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": -30.919808,
       "cy": 639.487,
@@ -271,8 +836,34 @@
       "human_uniprot_ids": [
         "P22455"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P22455",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q03142",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "14186",
+          "target_gene": "Fgfr4",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P22455",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q498D6",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25114",
+          "target_gene": "Fgfr4",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": -36.637,
       "cy": 641.509,
@@ -294,8 +885,34 @@
       "human_uniprot_ids": [
         "P56199"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P56199",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q3V3R4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "109700",
+          "target_gene": "Itga1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P56199",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P18614",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25118",
+          "target_gene": "Itga1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": -34.073512,
       "cy": 648.9359999999999,
@@ -317,8 +934,34 @@
       "human_uniprot_ids": [
         "P40763"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P40763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P42227",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "20848",
+          "target_gene": "Stat3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P40763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P52631",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25125",
+          "target_gene": "Stat3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 528.3344875,
       "cy": 338.87096875,
@@ -340,8 +983,34 @@
       "human_uniprot_ids": [
         "Q8TB96"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q8TB96",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q99KW9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "71927",
+          "target_gene": "Itfg1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q8TB96",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A6KDC8",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "171083",
+          "target_gene": "Itfg1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": -37.748944,
       "cy": 652.028,
@@ -363,8 +1032,34 @@
       "human_uniprot_ids": [
         "P06730"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P06730",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P63073",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13684",
+          "target_gene": "Eif4e",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P06730",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P63074",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "117045",
+          "target_gene": "Eif4e",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 297.89090624999994,
       "cy": 475.93249999999995,
@@ -386,8 +1081,34 @@
       "human_uniprot_ids": [
         "P27361"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q63844",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "26417",
+          "target_gene": "Mapk3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27361",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P21708",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "50689",
+          "target_gene": "Mapk3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 319.46677500000004,
       "cy": 526.5160999999999,
@@ -413,8 +1134,82 @@
         "P31751",
         "Q9Y243"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P31749",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P31750",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "11651",
+          "target_gene": "Akt1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P31751",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q60823",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "11652",
+          "target_gene": "Akt2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9Y243",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q9WUA6",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "23797",
+          "target_gene": "Akt3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P31749",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P47196",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "24185",
+          "target_gene": "Akt1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P31751",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P47197",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25233",
+          "target_gene": "Akt2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9Y243",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q63484",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29414",
+          "target_gene": "Akt3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 281.30485625,
       "cy": 526.8007312499999,
@@ -436,8 +1231,34 @@
       "human_uniprot_ids": [
         "Q02763"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q02858",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "21687",
+          "target_gene": "Tek",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "89804",
+          "target_gene": "Tek",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        }
+      ],
       "isCustom": false,
       "cx": 69.16820826446282,
       "cy": 224.30163902439017,
@@ -487,8 +1308,370 @@
         "Q8N5V2",
         "P07099"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P21709",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q60750",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13835",
+          "target_gene": "Epha1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q5JZY3",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q8BYG9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "230735",
+          "target_gene": "Epha10",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29317",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q03145",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13836",
+          "target_gene": "Epha2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29320",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q8BRB1",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13837",
+          "target_gene": "Epha3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54764",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q03137",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13838",
+          "target_gene": "Epha4",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54756",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q60629",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13839",
+          "target_gene": "Epha5",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, Hieranoid, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9UF33",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "G1K381",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13840",
+          "target_gene": "Epha6",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q15375",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q61772",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13841",
+          "target_gene": "Epha7",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29322",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O09127",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13842",
+          "target_gene": "Epha8",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54762",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q8CBF3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "270190",
+          "target_gene": "Ephb1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29323",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P54763",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13844",
+          "target_gene": "Ephb2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54753",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P54754",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13845",
+          "target_gene": "Ephb3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54760",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P54761",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13846",
+          "target_gene": "Ephb4",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q8N5V2",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q8CHT1",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "53972",
+          "target_gene": "Ngef",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P07099",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q9D379",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13849",
+          "target_gene": "Ephx1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P21709",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "D3ZDH4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "312279",
+          "target_gene": "Epha1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q5JZY3",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "F1LX55",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "298528",
+          "target_gene": "Epha10",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "not_in_local_mapping"
+        },
+        {
+          "human_uniprot": "P29317",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "D3ZBN3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "366492",
+          "target_gene": "Epha2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29320",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O08680",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29210",
+          "target_gene": "Epha3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54764",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "D3ZZK3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "316539",
+          "target_gene": "Epha4",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54756",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P54757",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "79208",
+          "target_gene": "Epha5",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9UF33",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I6A6J8",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29202",
+          "target_gene": "Epha6",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q15375",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P54759",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "171287",
+          "target_gene": "Epha7",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29322",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "F1LMX3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "60589",
+          "target_gene": "Epha8",
+          "diopt_score": "6",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54762",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P09759",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "24338",
+          "target_gene": "Ephb1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P29323",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "B2B9B0",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "313633",
+          "target_gene": "Ephb2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "not_in_local_mapping"
+        },
+        {
+          "human_uniprot": "P54753",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I5ZVE3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "287989",
+          "target_gene": "Ephb3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P54760",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "M0RDA4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "686310",
+          "target_gene": "Ephb4",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q8N5V2",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I5ZSE2",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "246217",
+          "target_gene": "Ngef",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P07099",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P07687",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25315",
+          "target_gene": "Ephx1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 48.32397685950414,
       "cy": 264.80167560975605,
@@ -503,15 +1686,64 @@
       "id": "cst_overlay_mn7l7634_20",
       "label": "ROBO1/2",
       "annotation": "",
-      "mappingType": "exact_gene",
-      "suggested_gene_symbols": [
-        "ROBO1"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "F8WEV8"
+        "Q9Y6N7",
+        "Q9HCK4"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q9Y6N7",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O89026",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "19876",
+          "target_gene": "Robo1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9HCK4",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q7TPD3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "268902",
+          "target_gene": "Robo2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q9Y6N7",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O55005",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "58946",
+          "target_gene": "Robo1",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q9HCK4",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q9QZI3",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "84409",
+          "target_gene": "Robo2",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "not_in_local_mapping"
+        }
+      ],
       "isCustom": false,
       "cx": 53.820571900826444,
       "cy": 324.45609024390234,
@@ -520,7 +1752,8 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.3056
+      "strokeWidth": 4.3056,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l7634_21",
@@ -533,8 +1766,34 @@
       "human_uniprot_ids": [
         "Q96MS0"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q96MS0",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q9Z2I4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "19649",
+          "target_gene": "Robo3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q96MS0",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I6AJI9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "315564",
+          "target_gene": "Robo3",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 51.22325702479339,
       "cy": 298.4165658536585,
@@ -549,15 +1808,139 @@
       "id": "cst_overlay_mn7l7634_22",
       "label": "Integrins",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "ITGA1"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "P56199"
+        "P06756",
+        "P05106",
+        "P08648",
+        "P05556",
+        "P18084"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P06756",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P43406",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16410",
+          "target_gene": "Itgav",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P05106",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O54890",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16416",
+          "target_gene": "Itgb3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08648",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P11688",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16402",
+          "target_gene": "Itga5",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P05556",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P09055",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16412",
+          "target_gene": "Itgb1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P18084",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O70309",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16419",
+          "target_gene": "Itgb5",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P06756",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "F1LZX9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "296456",
+          "target_gene": "Itgav",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P05106",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q8R2H2",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29302",
+          "target_gene": "Itgb3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P08648",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I6A7G7",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "315346",
+          "target_gene": "Itga5",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "not_in_local_mapping"
+        },
+        {
+          "human_uniprot": "P05556",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P49134",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "24511",
+          "target_gene": "Itgb1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P18084",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I5ZKE8",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "257645",
+          "target_gene": "Itgb5",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": false,
       "cx": 172.56406072727273,
       "cy": 293.2896975609755,
@@ -566,21 +1949,121 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.3056
+      "strokeWidth": 4.3056,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l7osz_29",
       "label": "FGFR",
       "annotation": "",
-      "mappingType": "cst_index",
-      "suggested_gene_symbols": [
-        "FGFR4"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
+        "P11362",
+        "P21802",
+        "P22607",
         "P22455"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P11362",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P16092",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "14182",
+          "target_gene": "Fgfr1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P21802",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P21803",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "14183",
+          "target_gene": "Fgfr2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22607",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "E9QNJ9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "14184",
+          "target_gene": "Fgfr3",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22455",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q03142",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "14186",
+          "target_gene": "Fgfr4",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P11362",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q04589",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "79114",
+          "target_gene": "Fgfr1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P21802",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "F1LSG7",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25022",
+          "target_gene": "Fgfr2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22607",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "F1LSN4",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "84489",
+          "target_gene": "Fgfr3",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P22455",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q498D6",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25114",
+          "target_gene": "Fgfr4",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 206.6999354338843,
       "cy": 212.80049999999997,
@@ -589,7 +2072,8 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l7pdl_30",
@@ -602,8 +2086,34 @@
       "human_uniprot_ids": [
         "P35968"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P35968",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P35918",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "16542",
+          "target_gene": "Kdr",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P35968",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O08775",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25589",
+          "target_gene": "Kdr",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 249.64291064049587,
       "cy": 217.99075609756096,
@@ -627,8 +2137,58 @@
         "O14786",
         "O60462"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "O14786",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P97333",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "18186",
+          "target_gene": "Nrp1",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "O60462",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O35375",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "18187",
+          "target_gene": "Nrp2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "O14786",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q9QWJ9",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "246331",
+          "target_gene": "Nrp1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "O60462",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O35276",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "81527",
+          "target_gene": "Nrp2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 283.61977014462815,
       "cy": 220.34996341463415,
@@ -650,8 +2210,34 @@
       "human_uniprot_ids": [
         "Q02763"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q02858",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "21687",
+          "target_gene": "Tek",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q02763",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": null,
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "89804",
+          "target_gene": "Tek",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "gene_only"
+        }
+      ],
       "isCustom": true,
       "cx": 324.2032412190083,
       "cy": 217.5189146341463,
@@ -677,8 +2263,82 @@
         "P09619",
         "Q15198"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P16234",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P26618",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "18595",
+          "target_gene": "Pdgfra",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09619",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P05622",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "18596",
+          "target_gene": "Pdgfrb",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q15198",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q6PE55",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "68797",
+          "target_gene": "Pdgfrl",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P16234",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P20786",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25267",
+          "target_gene": "Pdgfra",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "P09619",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q05030",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "24629",
+          "target_gene": "Pdgfrb",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        },
+        {
+          "human_uniprot": "Q15198",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q5RJP7",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "290771",
+          "target_gene": "Pdgfrl",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 478.98671229338845,
       "cy": 157.5950487804878,
@@ -693,17 +2353,39 @@
       "id": "cst_overlay_mn7l7tuv_34",
       "label": "HIF-1α",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "HIF1A",
-        "ARNT"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "A8MYV6",
-        "A6NGV6"
+        "Q16665"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "15251",
+          "target_gene": "Hif1a",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O35800",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29560",
+          "target_gene": "Hif1a",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 494.00504375,
       "cy": 338.87096875,
@@ -712,7 +2394,8 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l7uiq_35",
@@ -725,8 +2408,34 @@
       "human_uniprot_ids": [
         "P15036"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P15036",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P15037",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "23872",
+          "target_gene": "Ets2",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P15036",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "A0A8I5ZS11",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "304063",
+          "target_gene": "Ets2",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "not_in_local_mapping"
+        }
+      ],
       "isCustom": true,
       "cx": 497.20973749999996,
       "cy": 321.96866875,
@@ -748,8 +2457,34 @@
       "human_uniprot_ids": [
         "Q13541"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q13541",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q60876",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "13685",
+          "target_gene": "Eif4ebp1",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q13541",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q62622",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "116636",
+          "target_gene": "Eif4ebp1",
+          "diopt_score": "8",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 298.8706125,
       "cy": 545.3490375,
@@ -764,17 +2499,39 @@
       "id": "cst_overlay_mn7l8ew6_37",
       "label": "HIF-1α",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "HIF1A",
-        "ARNT"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "A8MYV6",
-        "A6NGV6"
+        "Q16665"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "15251",
+          "target_gene": "Hif1a",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O35800",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29560",
+          "target_gene": "Hif1a",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 385.59734375000005,
       "cy": 521.457,
@@ -783,23 +2540,46 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l8fhn_38",
       "label": "HIF-1β",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "HIF1A",
-        "ARNT"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "A8MYV6",
-        "A6NGV6"
+        "P27540"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P53762",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "11863",
+          "target_gene": "Arnt",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P41739",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25242",
+          "target_gene": "Arnt",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 423.0633624999999,
       "cy": 522.2724,
@@ -808,23 +2588,46 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l8g5i_39",
       "label": "HIF-1α",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "HIF1A",
-        "ARNT"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "A8MYV6",
-        "A6NGV6"
+        "Q16665"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "15251",
+          "target_gene": "Hif1a",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O35800",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29560",
+          "target_gene": "Hif1a",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 385.93201250000004,
       "cy": 471.87199999999996,
@@ -833,23 +2636,46 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l8gwf_40",
       "label": "HIF-1α",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "HIF1A",
-        "ARNT"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "A8MYV6",
-        "A6NGV6"
+        "Q16665"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "Q61221",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "15251",
+          "target_gene": "Hif1a",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "Q16665",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "O35800",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "29560",
+          "target_gene": "Hif1a",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 352.349025,
       "cy": 594.9880125,
@@ -858,23 +2684,46 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     },
     {
       "id": "cst_overlay_mn7l8hg3_41",
       "label": "HIF-1β",
       "annotation": "",
-      "mappingType": "family",
-      "suggested_gene_symbols": [
-        "HIF1A",
-        "ARNT"
-      ],
+      "mappingType": "manual_review",
+      "suggested_gene_symbols": [],
       "human_uniprot_ids": [
-        "A8MYV6",
-        "A6NGV6"
+        "P27540"
       ],
-      "mouse_orthologs": [],
-      "rat_orthologs": [],
+      "mouse_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P53762",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "11863",
+          "target_gene": "Arnt",
+          "diopt_score": "10",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, HGNC, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
+      "rat_orthologs": [
+        {
+          "human_uniprot": "P27540",
+          "ortholog_source": "diopt_v10_agr_best",
+          "original_uniprot": "P41739",
+          "added_swiss_prot_ids": [],
+          "target_gene_id": "25242",
+          "target_gene": "Arnt",
+          "diopt_score": "9",
+          "diopt_rank": "high",
+          "diopt_sources": "Compara, Inparanoid, OMA, OrthoFinder, OrthoInspector, Hieranoid, Panther, Phylome, SonicParanoid",
+          "local_enrichment_mapping": "compatible"
+        }
+      ],
       "isCustom": true,
       "cx": 386.20989375,
       "cy": 595.3082812499999,
@@ -883,7 +2732,8 @@
       "shapeType": "ellipse",
       "angle": 0.0,
       "opacity": 0.98,
-      "strokeWidth": 4.5
+      "strokeWidth": 4.5,
+      "curatedUniprotAssignment": true
     }
   ],
   "edges": [

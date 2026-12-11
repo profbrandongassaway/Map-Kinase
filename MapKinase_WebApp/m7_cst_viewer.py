@@ -17,9 +17,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pandas as pd
 from MapKinase_WebApp.mk_comparison_dividers import COMPARISON_DIVIDERS_JS
 from MapKinase_WebApp.mk_ptm_layout import PTM_SHAPE_JS
+from MapKinase_WebApp.mk_ptm_tag_layout import PTM_TAG_LAYOUT_JS
+from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_STROKE_DEFAULTS
+STROKE_DEFAULTS_JSON = json.dumps(APPEARANCE_STROKE_DEFAULTS)
+from MapKinase_WebApp.mk_legend_templates import TEMPLATES as LEGEND_TEMPLATES, ptm_names_by_shape, ptm_legend_context, significance_legend_text
 from shiny import ui
 from MapKinase_WebApp.mk_cst_curation import (
-    CST_ORTHOLOG_FIELDS, CURATED_ASSIGNMENT, CURATED_LABEL, EXCLUDED_FROM_MAPPING, HUMAN_UNIPROT_IDS,
+    CST_DIOPT_SOURCE, CST_ORTHOLOG_FIELDS, CURATED_ASSIGNMENT, CURATED_LABEL, EXCLUDED_FROM_MAPPING, HUMAN_UNIPROT_IDS,
     LEGACY_CST_ORTHOLOGS, curated_mapping, normalize_cst_labels, normalize_cst_node_mappings, saved_accessions,
     saved_cst_orthologs,
 )
@@ -28,7 +32,7 @@ from MapKinase_WebApp.mk_ptm_datasets import (
     top_ptm_priorities,
 )
 from MapKinase_WebApp.mk_selection_rules import (
-    PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, aligned_columns, decode_site_annotations, finite_value, is_regulatory, maximum_change,
+    PTM_ONLY_PROTEIN_COLUMN, PTM_ONLY_PROTEIN_STATUS, PTM_SUPPLEMENT_PROTEIN_STATUS, is_ptm_supplement_row, aligned_columns, decode_site_annotations, finite_value, is_regulatory, maximum_change,
     parse_site_positions, representative_columns, representative_row as _representative_row, site_annotation_tooltip_html, site_priority,
 )
 
@@ -40,13 +44,6 @@ from MapKinase_WebApp.m4_json import (
     _resolve_symbol_icon,
     classify_phosphosite_function,
 )
-from MapKinase_WebApp.m8_pathway_label_mapper import (
-    PathwayLabelMapper,
-    _canonicalize_label,
-    load_complex_review_mapping_index,
-    load_forced_review_mapping_index,
-)
-from MapKinase_WebApp.m11_cst_pathway_index import get_cst_pathway_mapping
 
 _CST_PAGE_WIDTH = 612.0
 _CST_PAGE_HEIGHT = 699.627
@@ -58,6 +55,32 @@ HUMAN_ORTHOLOG_UNIPROT_COLUMN = "Human_Ortholog_UniProt"
 HUMAN_ORTHOLOG_GENE_COLUMN = "Human_Ortholog_Gene"
 CST_ORTHOLOG_SPECIES = {"mmu": "Mouse", "rno": "Rat"}
 CST_DEFAULT_PTM_ICON_SIZE = 8
+_LEGEND_TEMPLATE_IDS = {entry[0] for entry in LEGEND_TEMPLATES} | {"mk_legend_card"}
+
+
+def _safe_legend_fields(entry: dict) -> dict:
+    if str(entry.get("shapeType") or entry.get("shape_type") or "").lower() != "legend":
+        return {}
+    template = str(entry.get("legendTemplate") or "")
+    if template and template not in _LEGEND_TEMPLATE_IDS:
+        template = ""
+    labels = entry.get("legendText")
+    if not isinstance(labels, dict):
+        labels = {}
+    def finite_number(value, fallback):
+        try:
+            number = float(value)
+            return number if math.isfinite(number) else fallback
+        except (TypeError, ValueError):
+            return fallback
+    return {
+        **({"legendTemplate": template} if template else {}),
+        "legendText": {str(key)[:40]: str(value)[:160] for key, value in list(labels.items())[:80]},
+        "legendSource": "outline" if entry.get("legendSource") == "outline" else "fill",
+        "legendBaseRx": max(0.01, finite_number(entry.get("legendBaseRx"), finite_number(entry.get("rx"), 12))),
+        "legendBaseRy": max(0.01, finite_number(entry.get("legendBaseRy"), finite_number(entry.get("ry"), 9))),
+        "legendSizePercent": max(0, min(3000, finite_number(entry.get("legendSizePercent"), 100))) if entry.get("legendSizePercent") is not None else None,
+    }
 _CST_CONTEXT_WORDS = {
     "ACTIVATION",
     "SIGNALING",
@@ -158,7 +181,9 @@ def _cst_species_candidates(records: List[dict]) -> Dict[str, List[str]]:
     candidates = {}
     for row in records:
         ids = candidates.setdefault(row["human_uniprot"], {})
-        additions = row.get("added_swiss_prot_ids")
+        # New DIOPT records have one selected UniProt accession. Older saved
+        # records retain their additions until the appender replaces them.
+        additions = [] if row.get("ortholog_source") == CST_DIOPT_SOURCE else row.get("added_swiss_prot_ids")
         for value in (row.get("original_uniprot"), *(additions if isinstance(additions, list) else ())):
             if isinstance(value, str) and (accession := value.strip().upper()):
                 ids[accession] = None
@@ -181,10 +206,6 @@ def _cst_species_mapping(mapping, human_ids, components, species_candidates):
         projected_components.append({**component, "member_groups": groups})
     return {**mapping, "curated_assignment": True, "suggested_uniprot_ids": target_ids(human_ids),
             "suggested_gene_symbols": [], "complex_components": projected_components}
-
-
-def _normalize_forced_pathway_key(file_path: Path) -> str:
-    return _canonicalize_label(re.sub(r"\s+\(\d+\)$", "", file_path.stem.strip()))
 
 
 def _resolve_cst_pathway_dir(base_dir: Optional[Path] = None) -> Path:
@@ -505,7 +526,8 @@ def _build_cst_ptm_index(
                       "modification_type": model.modification_type, "shape": model.shape,
                       "source_revision": model.source_revision} for model in models],
         "items_by_uniprot": items_by_uniprot,
-        "representative_priorities": top_ptm_priorities(inventory) if ptm_only else {},
+        # Proteins without a protein value are still shown when they have PTMs.
+        "representative_priorities": top_ptm_priorities(inventory),
     }
 
 
@@ -693,9 +715,12 @@ _REPRESENTATIVE_SCOPE = contextvars.ContextVar("cst_representative_scope", defau
 
 def representative_row(rows, columns, accession_column, ptm_index=None):
     scope = _REPRESENTATIVE_SCOPE.get()
+    index = ptm_index or {}
     return _representative_row(
         rows, representative_columns(columns, scope) if scope is not None else columns, accession_column,
-        ptm_priorities=(ptm_index or {}).get("representative_priorities"),
+        ptm_priorities=index.get("representative_priorities"),
+        # Same accession key the PTM inventory was grouped by.
+        accession_key=single_ptm_accession if index.get("ptm_only") else _normalize_cst_ptm_accession,
     )
 
 
@@ -1743,146 +1768,16 @@ def _extract_cst_edge_groups_image(file_path_str: str) -> List[Dict[str, Any]]:
 
 
 @lru_cache(maxsize=16)
-def _get_cst_module_index(file_path_str: str) -> Dict[str, Dict[str, Any]]:
-    file_path = Path(file_path_str)
-    pathway_hint = re.sub(r"\s+\(\d+\)$", "", file_path.stem).strip()
-    pathway_mapping = get_cst_pathway_mapping(pathway_hint)
-    module_index: Dict[str, Dict[str, Any]] = {}
-    for module in list(pathway_mapping.get("modules") or []):
-        key = str(module.get("normalized_label") or "").strip().upper()
-        if not key:
-            continue
-        existing = module_index.get(key)
-        if existing is None:
-            module_index[key] = {
-                "suggested_uniprot_ids": list(module.get("uniprot_ids") or []),
-                "suggested_gene_symbols": list(module.get("gene_symbols") or []),
-                "notes": "Mapped from CST pathway protein-module index.",
-            }
-        else:
-            for field in ("suggested_uniprot_ids", "suggested_gene_symbols"):
-                current = list(existing.get(field) or [])
-                for item in list(module.get("uniprot_ids" if field == "suggested_uniprot_ids" else "gene_symbols") or []):
-                    if item not in current:
-                        current.append(item)
-                existing[field] = current
-    return module_index
-
-
-@lru_cache(maxsize=1)
-def _get_cst_label_mapper() -> PathwayLabelMapper:
-    return PathwayLabelMapper(use_uniprot_rest=False)
-
-
-@lru_cache(maxsize=4096)
-def _resolve_cst_label_mapping_cached(label: str, file_path_str: str) -> Dict[str, Any]:
-    file_path = Path(file_path_str)
-    module_index = _get_cst_module_index(str(file_path))
-    indexed = None
-    indexed_variant = ""
-    for variant in _cst_label_variants(str(label or "")):
-        norm = _clean_text_label(variant).upper()
-        candidate = module_index.get(norm)
-        if candidate:
-            indexed = candidate
-            indexed_variant = variant
-            break
-    if indexed:
-        return {
-            "original_label": label,
-            "normalized_label": _clean_text_label(indexed_variant).upper(),
-            "mapping_type": "cst_index",
-            "suggested_gene_symbols": list(indexed.get("suggested_gene_symbols") or []),
-            "suggested_uniprot_ids": list(indexed.get("suggested_uniprot_ids") or []),
-            "notes": indexed.get("notes") or "Mapped from CST pathway protein-module index.",
-            "confidence": "high",
-        }
-
-    mapper = _get_cst_label_mapper()
-    mapping_rank = {
-        "cst_index": 5,
-        "exact_gene": 4,
-        "alias": 3,
-        "family": 2,
-        "ambiguous": 1,
-        "unresolved": 0,
-    }
-    best_result: Optional[Dict[str, Any]] = None
-    best_variant = ""
-    best_rank = -1
-    for variant in _cst_label_variants(str(label or "")):
-        result = mapper.map_pathway_label(variant)
-        rank = mapping_rank.get(str(result.get("mapping_type") or "").strip().lower(), 0)
-        if rank > best_rank:
-            best_result = result
-            best_variant = variant
-            best_rank = rank
-        if rank >= mapping_rank["exact_gene"]:
-            break
-    fallback = dict(best_result or mapper.map_pathway_label(str(label or "")))
-    if best_variant and best_variant != str(label or "") and str(fallback.get("mapping_type") or "").strip().lower() != "unresolved":
-        fallback["original_label"] = str(label or "")
-        fallback["normalized_label"] = _clean_text_label(str(best_variant)).upper()
-        notes = str(fallback.get("notes") or "").strip()
-        fallback["notes"] = f"{notes} Recovered from CST text fragment '{best_variant}'.".strip()
-    if not list(fallback.get("suggested_uniprot_ids") or []):
-        forced_index = load_forced_review_mapping_index()
-        pathway_key = _normalize_forced_pathway_key(file_path)
-        forced_match = None
-        forced_variant = ""
-        for variant in _cst_label_variants(str(label or "")):
-            forced_key = _canonicalize_label(_clean_text_label(variant).upper())
-            candidate = forced_index.get((pathway_key, forced_key))
-            if candidate:
-                forced_match = dict(candidate)
-                forced_variant = variant
-                break
-        if forced_match:
-            return {
-                "original_label": str(label or ""),
-                "normalized_label": _clean_text_label(str(forced_variant or label or "")).upper(),
-                "mapping_type": str(forced_match.get("mapping_type") or "forced_review"),
-                "suggested_gene_symbols": list(forced_match.get("suggested_gene_symbols") or []),
-                "suggested_uniprot_ids": list(forced_match.get("suggested_uniprot_ids") or []),
-                "notes": str(forced_match.get("notes") or "Mapped from curated forced-review pathway label table."),
-                "confidence": str(forced_match.get("confidence") or "medium-high"),
-            }
-        complex_index = load_complex_review_mapping_index()
-        complex_match = None
-        complex_variant = ""
-        for variant in _cst_label_variants(str(label or "")):
-            complex_key = _canonicalize_label(_clean_text_label(variant).upper())
-            candidate = complex_index.get((pathway_key, complex_key))
-            if candidate:
-                complex_match = dict(candidate)
-                complex_variant = variant
-                break
-        if complex_match:
-            return {
-                "original_label": str(label or ""),
-                "normalized_label": _clean_text_label(str(complex_variant or label or "")).upper(),
-                "mapping_type": str(complex_match.get("mapping_type") or "complex_forced"),
-                "suggested_gene_symbols": list(complex_match.get("suggested_gene_symbols") or []),
-                "suggested_uniprot_ids": list(complex_match.get("suggested_uniprot_ids") or []),
-                "complex_components": list(complex_match.get("complex_components") or []),
-                "notes": str(complex_match.get("notes") or "Mapped from curated complex/process component table."),
-                "confidence": str(complex_match.get("confidence") or "medium-high"),
-            }
-    return fallback
-
-
-def _resolve_cst_label_mapping(label: str, file_path: Path) -> Dict[str, Any]:
-    return dict(_resolve_cst_label_mapping_cached(str(label or ""), str(file_path)))
-
-
-@lru_cache(maxsize=16)
 def _map_cst_text_nodes(file_path_str: str) -> List[Dict[str, Any]]:
     nodes = _extract_cst_text_nodes(file_path_str)
-    file_path = Path(file_path_str)
     output: List[Dict[str, Any]] = []
     for node in nodes:
         payload = dict(node)
-        payload["mapping"] = _resolve_cst_label_mapping(str(node.get("label") or ""), file_path)
+        payload["mapping"] = {
+            "mapping_type": "unresolved",
+            "suggested_gene_symbols": [],
+            "suggested_uniprot_ids": [],
+        }
         output.append(payload)
     return output
 
@@ -1927,6 +1822,7 @@ def _build_dataset_index(dataset: Optional[Dict[str, Any]], *, native_accessions
         tooltip_columns.extend([header for header in headers if str(header).startswith("T:") and header not in tooltip_columns])
     rows_by_uniprot: Dict[str, Dict[str, Any]] = {}
     rows_by_exact_uniprot: Dict[str, Dict[str, Any]] = {}
+    rows_by_base_uniprot: Dict[str, List[Dict[str, Any]]] = {}
     rows_by_gene: Dict[str, List[Dict[str, Any]]] = {}
     dataset_keys = _resolve_cst_dataset_keys(headers, native_accessions=native_accessions)
     uniprot_key = str(dataset_keys.get("match_uniprot_key") or "").strip()
@@ -1962,6 +1858,8 @@ def _build_dataset_index(dataset: Optional[Dict[str, Any]], *, native_accessions
         if accession:
             rows_by_exact_uniprot.setdefault(accession, row_map)
             rows_by_uniprot.setdefault(accession.split("-", 1)[0].strip(), row_map)
+            if rows_by_exact_uniprot[accession] is row_map:
+                rows_by_base_uniprot.setdefault(accession.split("-", 1)[0].strip(), []).append(row_map)
         if PTM_ONLY_PROTEIN_COLUMN in row_map:
             continue
         for raw_gene in _collect_gene_tokens(
@@ -1974,6 +1872,7 @@ def _build_dataset_index(dataset: Optional[Dict[str, Any]], *, native_accessions
         "outline_headers": outline_headers,
         "rows_by_uniprot": rows_by_uniprot,
         "rows_by_exact_uniprot": rows_by_exact_uniprot,
+        "rows_by_base_uniprot": rows_by_base_uniprot,
         "rows_by_gene": rows_by_gene,
         "tooltip_columns": tooltip_columns,
         "headers": headers,
@@ -2196,30 +2095,82 @@ def _build_cst_metabolite_search_catalog(
 
 
 def _match_dataset_rows(mapping: Dict[str, Any], dataset_index: Dict[str, Any]) -> List[Dict[str, Any]]:
-    rows_by_uniprot = dataset_index.get("rows_by_uniprot", {})
-    rows_by_gene = dataset_index.get("rows_by_gene", {})
-    ptm_only = PTM_ONLY_PROTEIN_COLUMN in dataset_index.get("headers", ())
-    curated = bool(mapping.get("curated_assignment"))
+    """Rows for a mapping's accessions.
+
+    A specific isoform in the mapping (P12345-1) matches only that isoform.
+    A plain accession (P12345) matches every isoform of it in the dataset
+    (P12345, P12345-1, P12345-2, ...), so each can be chosen for the node.
+    """
+    rows_by_exact = dataset_index.get("rows_by_exact_uniprot", {})
+    rows_by_base = dataset_index.get("rows_by_base_uniprot", {})
     matches: List[Dict[str, Any]] = []
     seen_ids: set[int] = set()
     for uniprot_id in mapping.get("suggested_uniprot_ids", []) or []:
         accession = str(uniprot_id or "").strip().upper()
-        if (curated or ptm_only) and "-" in accession:
-            row = dataset_index.get("rows_by_exact_uniprot", {}).get(accession)
-        else:
-            row = rows_by_uniprot.get(accession.split("-", 1)[0])
-        if row is None or id(row) in seen_ids:
+        if not accession:
             continue
-        matches.append(row)
-        seen_ids.add(id(row))
-    for gene_symbol in (() if curated else mapping.get("suggested_gene_symbols") or []):
-        key = str(gene_symbol or "").strip().upper()
-        for row in rows_by_gene.get(key, []):
-            if id(row) in seen_ids:
+        rows = [rows_by_exact.get(accession)] if "-" in accession else list(rows_by_base.get(accession, ()))
+        for row in rows:
+            if row is None or id(row) in seen_ids:
                 continue
             matches.append(row)
             seen_ids.add(id(row))
     return matches
+
+
+def _cst_badge_count(mapping: Dict[str, Any], matches: Sequence[Dict[str, Any]], uniprot_keys: Sequence[str]) -> int:
+    """Protein-number badge: one per mapped protein, but a plain mapped accession
+    with several isoforms in the dataset counts each of those isoforms."""
+    data_isoforms: Dict[str, set] = {}
+    for row in matches:
+        for key in uniprot_keys:
+            accession = re.split(r"[|,;/]+", str(row.get(key, "") if key else "").strip().upper(), maxsplit=1)[0].strip()
+            if accession:
+                data_isoforms.setdefault(accession.split("-", 1)[0], set()).add(accession)
+                break
+    mapped = list(dict.fromkeys(
+        re.split(r"[|,;/]+", str(item or "").strip().upper(), maxsplit=1)[0].strip()
+        for item in mapping.get("suggested_uniprot_ids") or ()
+    ))
+    mapped = [item for item in mapped if item]
+    expanded = {item for item in mapped if "-" not in item and len(data_isoforms.get(item, ())) > 1}
+    count = 0
+    for item in mapped:
+        if item in expanded:
+            count += len(data_isoforms[item])
+        elif "-" in item and item.split("-", 1)[0] in expanded and item in data_isoforms[item.split("-", 1)[0]]:
+            continue  # already counted with its plain accession
+        else:
+            count += 1
+    return count
+
+
+def _cst_edge_end_type(value: Any) -> str:
+    """An edge end is an arrow head, inhibitor bar, open circle, binding head, cleavage mark, or nothing."""
+    text = str(value or "").strip().lower()
+    return text if text in {"arrow", "inhibitor", "circle", "binding", "cleavage"} else "none"
+
+
+def _cst_unmatched_accessions(mapping: Dict[str, Any], matches: Sequence[Dict[str, Any]], uniprot_keys: Sequence[str]) -> List[str]:
+    """Mapped accessions with no row in the dataset, so the protein menu can list
+    every protein the badge counts. Uses the same matching as _match_dataset_rows."""
+    data_accessions: set = set()
+    for row in matches:
+        for key in uniprot_keys:
+            accession = re.split(r"[|,;/]+", str(row.get(key, "") if key else "").strip().upper(), maxsplit=1)[0].strip()
+            if accession:
+                data_accessions.add(accession)
+                break
+    data_bases = {item.split("-", 1)[0] for item in data_accessions}
+    unmatched: List[str] = []
+    for item in mapping.get("suggested_uniprot_ids") or ():
+        accession = re.split(r"[|,;/]+", str(item or "").strip().upper(), maxsplit=1)[0].strip()
+        if not accession or accession in unmatched:
+            continue
+        found = accession in data_accessions if "-" in accession else accession in data_bases
+        if not found:
+            unmatched.append(accession)
+    return unmatched
 
 
 def _rgb_text(rgb: Sequence[float]) -> str:
@@ -2241,6 +2192,9 @@ def _build_dataset_tooltip(row_map: Optional[Dict[str, Any]], tooltip_columns: S
     if PTM_ONLY_PROTEIN_COLUMN in row_map:
         plain_lines.append(PTM_ONLY_PROTEIN_STATUS)
         html_lines.append(PTM_ONLY_PROTEIN_STATUS)
+    elif is_ptm_supplement_row(row_map):
+        plain_lines.append(PTM_SUPPLEMENT_PROTEIN_STATUS)
+        html_lines.append(PTM_SUPPLEMENT_PROTEIN_STATUS)
     for col in list(tooltip_columns or []):
         label = str(col or "").strip()
         if not label:
@@ -2398,8 +2352,6 @@ def _choose_complex_display_members(
 ) -> List[Dict[str, Any]]:
     headers = list(dataset_index.get("headers") or [])
     fc_headers = list(dataset_index.get("fc_headers") or [])
-    rows_by_uniprot = dataset_index.get("rows_by_uniprot", {})
-    rows_by_gene = dataset_index.get("rows_by_gene", {})
     match_uniprot_key = str(dataset_index.get("match_uniprot_key") or (headers[0] if headers else "")).strip()
     display_gene_key = str(dataset_index.get("display_gene_key") or (headers[1] if len(headers) > 1 else "")).strip()
     output: List[Dict[str, Any]] = []
@@ -2416,18 +2368,9 @@ def _choose_complex_display_members(
             chosen_row: Optional[Dict[str, Any]] = None
             chosen_fc: Optional[float] = None
 
-            if curated:
-                candidates = _match_dataset_rows({
-                    "curated_assignment": True, "suggested_uniprot_ids": candidate_ids,
-                }, dataset_index)
-            else:
-                candidates = []
-                for gene_symbol in candidate_genes:
-                    candidates.extend(rows_by_gene.get(gene_symbol, []))
-                for uniprot_id in candidate_ids:
-                    row = rows_by_uniprot.get(uniprot_id)
-                    if row is not None:
-                        candidates.append(row)
+            candidates = _match_dataset_rows({
+                "curated_assignment": curated, "suggested_uniprot_ids": candidate_ids,
+            }, dataset_index)
             chosen_row = representative_row(candidates, fc_headers, headers[0] if headers else "", ptm_index)
             fill_rgb = [255, 255, 255] if PTM_ONLY_PROTEIN_COLUMN in headers else [229, 231, 235]
             matched_uniprot = chosen_uniprot
@@ -2572,7 +2515,9 @@ def _build_cst_overlay_nodes(
             "suggested_gene_symbols": list(mapping.get("suggested_gene_symbols") or []),
             "suggested_uniprot_ids": list(mapping.get("suggested_uniprot_ids") or []),
             "candidate_uniprot_ids": candidate_uniprot_ids,
+            "multi_protein_count": _cst_badge_count(mapping, matches, (match_uniprot_key, display_uniprot_key)),
             "protein_options": protein_options,
+            "unmatched_uniprot_ids": [] if is_complex else _cst_unmatched_accessions(mapping, matches, (match_uniprot_key, display_uniprot_key)),
             "has_dataset_match": tooltip_row is not None,
             "default_color": [229, 231, 235] if is_complex else protein_fill,
             "is_complex": is_complex,
@@ -2734,6 +2679,7 @@ def _build_editable_node_from_saved_entry(
             "ry": max(10.0, float(entry.get("ry") or 40.0)),
             "shapeType": shape_type,
             "legendOrientation": str(entry.get("legendOrientation") or entry.get("legend_orientation") or "vertical"),
+            **_safe_legend_fields(entry),
             "angle": float(entry.get("angle") or 0.0),
             "strokeWidth": max(1.0, float(entry.get("strokeWidth") or 1.0)),
             "stroke": str(entry.get("stroke") or "#000000"),
@@ -2811,29 +2757,19 @@ def _build_editable_node_from_saved_entry(
     ]
     saved_mapping_type = str(entry.get("mappingType") or entry.get("mapping_type") or "").strip().lower()
     manual_mapping = curated_mapping(entry)
-    resolver_label = original_label if entry.get(CURATED_LABEL) else mapping_label
     if manual_mapping is not None:
         mapping = manual_mapping
-    elif saved_mapping_type == "complex_forced" and not saved_complex_components:
-        mapping = _resolve_cst_label_mapping(resolver_label, file_path) if resolver_label else {
-            "mapping_type": "unresolved",
-            "suggested_gene_symbols": [],
-            "suggested_uniprot_ids": [],
-            "complex_components": [],
-        }
-    elif saved_mapping_type and (saved_gene_symbols or saved_uniprot_ids or saved_complex_components):
+    elif saved_uniprot_ids or saved_complex_components:
         mapping = {
-            "mapping_type": saved_mapping_type,
+            "mapping_type": saved_mapping_type or "saved",
             "suggested_gene_symbols": saved_gene_symbols,
             "suggested_uniprot_ids": saved_uniprot_ids,
             "complex_components": saved_complex_components,
         }
     else:
-        mapping = _resolve_cst_label_mapping(resolver_label, file_path) if resolver_label else {
-            "mapping_type": "unresolved",
-            "suggested_gene_symbols": [],
-            "suggested_uniprot_ids": [],
-            "complex_components": [],
+        mapping = {
+            "mapping_type": "unresolved", "suggested_gene_symbols": [],
+            "suggested_uniprot_ids": [], "complex_components": [],
         }
     native_accessions = species_candidates is not None
     human_mapping = None
@@ -2848,6 +2784,7 @@ def _build_editable_node_from_saved_entry(
     mapping_type = str(mapping.get("mapping_type") or "").strip().lower() or "unresolved"
     is_complex = mapping_type == "complex_forced"
     matches = _match_dataset_rows(mapping, dataset_index) if mapping_type not in {"unresolved", "complex_forced", "excluded"} else []
+    badge_matches = list(matches)  # before a manual selection narrows the rows
     selected_override = str(entry.get("selectedUniprot") or "").strip()
     selected_species = entry.get("selectedUniprotSpecies")
     if selected_species and species_code and selected_species != species_code:
@@ -2921,18 +2858,14 @@ def _build_editable_node_from_saved_entry(
             _add_candidate_uniprot(row.get(match_uniprot_key, "") if match_uniprot_key else "")
             _add_candidate_uniprot(row.get(display_uniprot_key, "") if display_uniprot_key else "")
 
+    # Select once for the node; every comparison and the displayed identity
+    # must use this same row, including when its value is missing in a segment.
+    chosen_row = representative_row(matches, fc_headers, headers[0] if headers else "", ptm_index)
     temporal_payload: Dict[str, Any] = {}
     for idx, header in enumerate(fc_headers, 1):
-        chosen_row, chosen_value = _choose_cst_display_row(
-            matches,
-            headers,
-            header,
-            ptm_index,
-            idx,
-            comparison_headers=fc_headers,
-        )
         if chosen_row is None:
             continue
+        chosen_value = finite_value(chosen_row.get(header))
         row_accession = str(chosen_row.get(match_uniprot_key) or chosen_row.get(display_uniprot_key) or "").strip()
         row_gene = str(chosen_row.get(display_gene_key) or "").strip()
         temporal_payload[f"matched_uniprot_{idx}"] = row_accession
@@ -2999,10 +2932,12 @@ def _build_editable_node_from_saved_entry(
         "matchedGene": matched_gene,
         "matchedUniprot": matched_uniprot,
         "candidateUniprotIds": candidate_uniprot_ids,
+        "multiProteinCount": _cst_badge_count(mapping, badge_matches, (match_uniprot_key, display_uniprot_key)),
         "suggestedGeneSymbols": list(mapping.get("suggested_gene_symbols") or []),
         "proteinOptions": protein_options,
+        "unmatchedUniprotIds": [] if is_complex else _cst_unmatched_accessions(mapping, badge_matches, (match_uniprot_key, display_uniprot_key)),
         "foldText": fold_text,
-        "hasDatasetMatch": representative_row(matches, fc_headers, headers[0] if headers else "", ptm_index) is not None,
+        "hasDatasetMatch": chosen_row is not None,
         "cx": float(entry.get("cx") or 0.0),
         "cy": float(entry.get("cy") or 0.0),
         "rx": max(4.0, float(entry.get("rx") or 12.0)),
@@ -3174,6 +3109,7 @@ def save_cst_overlay_state(
                     "ry": max(10.0, float(raw.get("ry") or 40.0)),
                     "shapeType": shape_type,
                     "legendOrientation": str(raw.get("legendOrientation") or raw.get("legend_orientation") or "vertical"),
+                    **_safe_legend_fields(raw),
                     "angle": float(raw.get("angle") or 0.0),
                     "opacity": max(0.1, min(1.0, float(raw.get("opacity") or 1.0))),
                     "strokeWidth": max(1.0, float(raw.get("strokeWidth") or 1.0)),
@@ -3254,9 +3190,12 @@ def save_cst_overlay_state(
                 "complex_components": list(raw.get("complex_components") or []),
             }
         else:
-            resolver_label = original_label if raw.get(CURATED_LABEL) else committed_name
-            mapping = _resolve_cst_label_mapping(resolver_label, file_path) if resolver_label else {
-                "mapping_type": "unresolved", "suggested_gene_symbols": [], "suggested_uniprot_ids": [],
+            saved_ids = saved_accessions(raw)
+            mapping = {
+                "mapping_type": str(raw.get("mappingType") or "saved") if saved_ids else "unresolved",
+                "suggested_gene_symbols": list(raw.get("suggestedGeneSymbols") or raw.get("suggested_gene_symbols") or []),
+                "suggested_uniprot_ids": saved_ids,
+                "complex_components": list(raw.get("complex_components") or []),
             }
         human_ids = list(mapping.get("suggested_uniprot_ids") or [])
         sanitized_nodes.append(
@@ -3310,8 +3249,8 @@ def save_cst_overlay_state(
                 "userCreated": bool(raw.get("userCreated")),
                 "isBent": bool(raw.get("isBent")),
                 "dashed": bool(raw.get("dashed")),
-                "startType": "arrow" if str(raw.get("startType") or "").strip().lower() == "arrow" else ("inhibitor" if str(raw.get("startType") or "").strip().lower() == "inhibitor" else "none"),
-                "endType": "arrow" if str(raw.get("endType") or "").strip().lower() == "arrow" else ("inhibitor" if str(raw.get("endType") or "").strip().lower() == "inhibitor" else "none"),
+                "startType": _cst_edge_end_type(raw.get("startType")),
+                "endType": _cst_edge_end_type(raw.get("endType")),
                 "bendPoints": [
                     {
                         "x": float(point.get("x") or 0.0),
@@ -3589,8 +3528,8 @@ def _load_cst_pathway_payload(
                         "userCreated": bool(saved_edge.get("userCreated")) if "userCreated" in saved_edge else (not saved_edge_id.startswith("cst_ai_edge_")),
                         "isBent": bool(saved_edge.get("isBent")) if "isBent" in saved_edge else None,
                         "dashed": bool(saved_edge.get("dashed")),
-                        "startType": "arrow" if str(saved_edge.get("startType") or "").strip().lower() == "arrow" else ("inhibitor" if str(saved_edge.get("startType") or "").strip().lower() == "inhibitor" else "none"),
-                        "endType": "arrow" if str(saved_edge.get("endType") or "").strip().lower() == "arrow" else ("inhibitor" if str(saved_edge.get("endType") or "").strip().lower() == "inhibitor" else "none"),
+                        "startType": _cst_edge_end_type(saved_edge.get("startType")),
+                        "endType": _cst_edge_end_type(saved_edge.get("endType")),
                         "bendPoints": [
                             {
                                 "x": float(point.get("x") or 0.0),
@@ -3664,6 +3603,11 @@ def _load_cst_pathway_payload(
                 "maxPos": float(normalized_stops[-1]["value"]) if normalized_stops else float(max_positive),
                 "maxNeg": float(normalized_stops[0]["value"]) if normalized_stops else float(max_negative),
                 "stops": normalized_stops,
+                "outlineStops": outline_stops if len(outline_stops) >= 2 else normalized_stops,
+                "ptmNames": ptm_names_by_shape(ptm_dataset),
+                "ptmContext": ptm_legend_context(ptm_datasets if ptm_datasets is not None else ([ptm_dataset] if ptm_dataset else [])),
+                "significance": significance_legend_text(ptm_settings or {}),
+                "inputLayout": str((ptm_settings or {}).get("input_layout") or "basic"),
             },
             "comparison_names": list(canonical),
             "prot_outline_width": max(0.6, float(prot_outline_width or 1.0)),
@@ -3703,6 +3647,8 @@ def create_cst_pathway_viewer(
     comparison_names = [str(value) for value in list(info.get("comparison_names") or []) if str(value).strip()]
     prot_outline_width = max(0.6, float(info.get("prot_outline_width") or 1.0))
     temporal_mode = bool(info.get("temporal_mode", False))
+    # Multi-Comparison PTM tags: label outside the PTM with the icon on its right.
+    ptm_tag_mode = temporal_mode and bool(info.get("mc_ptm_text_outside", False))
     mapping_summary = dict(info.get("mapping_summary") or {})
     overlay_nodes_json = _json_for_inline_script(overlay_nodes)
     initial_editable_nodes_json = _json_for_inline_script(initial_editable_nodes)
@@ -4231,6 +4177,29 @@ def create_cst_pathway_viewer(
             .cst-viewer-overlay-svg .cst-edit-handle[data-handle="bottom"] {
                 cursor: ns-resize;
             }
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-nw"],
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-ne"],
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-sw"],
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-se"] {
+                fill: #ffffff;
+                stroke: #2563eb;
+                stroke-width: 2;
+                opacity: 1;
+            }
+            .cst-viewer-overlay-svg .cst-edit-handle.cst-card-side {
+                fill: #ffffff;
+                stroke: #2563eb;
+                stroke-width: 2;
+                opacity: 1;
+            }
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-nw"],
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-se"] {
+                cursor: nwse-resize;
+            }
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-ne"],
+            .cst-viewer-overlay-svg .cst-edit-handle[data-handle="corner-sw"] {
+                cursor: nesw-resize;
+            }
             .cst-viewer-overlay-svg .cst-edit-handle[data-handle="rotate"] {
                 cursor: grab;
             }
@@ -4464,9 +4433,9 @@ def create_cst_pathway_viewer(
                             "id": inhibitor_arrow_button_id,
                             "class": "cst-viewer-action",
                             "type": "button",
-                            "title": "Toggle the selected arrow between an arrow head and inhibitor end.",
+                            "title": "Switch the selected edge's end between an arrow head, inhibitor bar, open circle, binding head, and cleavage mark.",
                         },
-                        "Inhibitor",
+                        "End Type",
                     ),
                     ui.tags.button(
                         {
@@ -4718,11 +4687,22 @@ def create_cst_pathway_viewer(
                 const persistToken = {_json_for_inline_script(persist_token)};
                 const svgNs = 'http://www.w3.org/2000/svg';
                 const createSvg = (name) => document.createElementNS(svgNs, name);
+                const viewPan = {{ x: 0, y: 0 }};
+                // Keep at least 60px of the diagram inside the viewport.
+                const setViewPan = (x, y) => {{
+                    if (!content || !viewport) return;
+                    const margin = 60;
+                    const width = Number(content.clientWidth || 0), height = Number(content.clientHeight || 0);
+                    const viewWidth = Number(viewport.clientWidth || 0), viewHeight = Number(viewport.clientHeight || 0);
+                    viewPan.x = Math.min(viewWidth - margin + viewport.scrollLeft, Math.max(margin + viewport.scrollLeft - width, Number(x) || 0));
+                    viewPan.y = Math.min(viewHeight - margin + viewport.scrollTop, Math.max(margin + viewport.scrollTop - height, Number(y) || 0));
+                    content.style.transform = (viewPan.x || viewPan.y) ? `translate(${{viewPan.x}}px, ${{viewPan.y}}px)` : '';
+                }};
                 const pointerToViewer = (evt) => {{
                     const rect = viewport.getBoundingClientRect();
                     if (!rect.width || !rect.height) return null;
-                    const localX = (evt.clientX - rect.left) + viewport.scrollLeft;
-                    const localY = (evt.clientY - rect.top) + viewport.scrollTop;
+                    const localX = (evt.clientX - rect.left) + viewport.scrollLeft - viewPan.x;
+                    const localY = (evt.clientY - rect.top) + viewport.scrollTop - viewPan.y;
                     const contentWidth = Math.max(Number(content.clientWidth || 0), 1);
                     const contentHeight = Math.max(Number(content.clientHeight || 0), 1);
                     return {{
@@ -4737,8 +4717,8 @@ def create_cst_pathway_viewer(
                 const getViewportCenter = () => {{
                     const contentWidth = Math.max(Number(content.clientWidth || 0), 1);
                     const contentHeight = Math.max(Number(content.clientHeight || 0), 1);
-                    const localX = Number(viewport.scrollLeft || 0) + (Number(viewport.clientWidth || 0) * 0.5);
-                    const localY = Number(viewport.scrollTop || 0) + (Number(viewport.clientHeight || 0) * 0.5);
+                    const localX = Number(viewport.scrollLeft || 0) + (Number(viewport.clientWidth || 0) * 0.5) - viewPan.x;
+                    const localY = Number(viewport.scrollTop || 0) + (Number(viewport.clientHeight || 0) * 0.5) - viewPan.y;
                     return {{
                         overlayX: (localX / contentWidth) * pageWidth,
                         overlayY: (localY / contentHeight) * pageHeight,
@@ -5722,8 +5702,10 @@ def create_cst_pathway_viewer(
                             matchedGene: matchGene,
                             matchedUniprot: matchUniprot,
                             candidateUniprotIds: candidateUniprots,
+                            multiProteinCount: Number(node.multi_protein_count || 0),
                             suggestedGeneSymbols: Array.isArray(node.suggested_gene_symbols) ? node.suggested_gene_symbols.slice() : [],
                             proteinOptions: Array.isArray(node.protein_options) ? node.protein_options.slice() : [],
+                            unmatchedUniprotIds: Array.isArray(node.unmatched_uniprot_ids) ? node.unmatched_uniprot_ids.slice() : [],
                             foldText,
                             ptm_only_protein: !!node.ptm_only_protein,
                             hasDatasetMatch: !!node.has_dataset_match,
@@ -5970,7 +5952,7 @@ def create_cst_pathway_viewer(
                     return Math.abs(raw - nearest) <= snapThreshold ? nearest : raw;
                 }};
                 const isAxisAlignedRect = (node) => {{
-                    if (String(node && node.shapeType || 'ellipse') !== 'rect') return false;
+                    if (!['rect', 'ellipse', 'rounded', 'square'].includes(String(node && node.shapeType || 'ellipse'))) return false;
                     return Math.abs(normalizeRectAngle(node && node.angle || 0)) <= 8;
                 }};
                 const getRectBounds = (node, cxOverride = null, cyOverride = null) => {{
@@ -5989,6 +5971,9 @@ def create_cst_pathway_viewer(
                 }};
                 const applyRectMoveSnap = (local, node, nextCx, nextCy) => {{
                     if (!isAxisAlignedRect(node)) return {{ cx: nextCx, cy: nextCy }};
+                    const snapEnabled = local.protboxSnapEnabled !== false;
+                    const alignEnabled = local.protboxAlignEnabled !== false;
+                    if (!snapEnabled && !alignEnabled) return {{ cx: nextCx, cy: nextCy }};
                     const snapGap = 10;
                     const overlapMin = 8;
                     const moving = getRectBounds(node, nextCx, nextCy);
@@ -6008,41 +5993,41 @@ def create_cst_pathway_viewer(
                         const verticalGapTop = Math.abs(moving.top - bounds.bottom);
                         const verticalGapBottom = Math.abs(moving.bottom - bounds.top);
                         if (verticalOverlap >= overlapMin) {{
-                            if (horizontalGapLeft <= snapGap && horizontalGapLeft < bestXDist) {{
+                            if (snapEnabled && horizontalGapLeft <= snapGap && horizontalGapLeft < bestXDist) {{
                                 bestXDist = horizontalGapLeft;
                                 bestX = bounds.right + Number(node.rx || 12);
                             }}
-                            if (horizontalGapRight <= snapGap && horizontalGapRight < bestXDist) {{
+                            if (snapEnabled && horizontalGapRight <= snapGap && horizontalGapRight < bestXDist) {{
                                 bestXDist = horizontalGapRight;
                                 bestX = bounds.left - Number(node.rx || 12);
                             }}
                             const topFlush = Math.abs(moving.top - bounds.top);
                             const bottomFlush = Math.abs(moving.bottom - bounds.bottom);
-                            if (topFlush <= snapGap && topFlush < bestYDist) {{
+                            if (alignEnabled && topFlush <= snapGap && topFlush < bestYDist) {{
                                 bestYDist = topFlush;
                                 bestY = bounds.top + Number(node.ry || 9);
                             }}
-                            if (bottomFlush <= snapGap && bottomFlush < bestYDist) {{
+                            if (alignEnabled && bottomFlush <= snapGap && bottomFlush < bestYDist) {{
                                 bestYDist = bottomFlush;
                                 bestY = bounds.bottom - Number(node.ry || 9);
                             }}
                         }}
                         if (horizontalOverlap >= overlapMin) {{
-                            if (verticalGapTop <= snapGap && verticalGapTop < bestYDist) {{
+                            if (snapEnabled && verticalGapTop <= snapGap && verticalGapTop < bestYDist) {{
                                 bestYDist = verticalGapTop;
                                 bestY = bounds.bottom + Number(node.ry || 9);
                             }}
-                            if (verticalGapBottom <= snapGap && verticalGapBottom < bestYDist) {{
+                            if (snapEnabled && verticalGapBottom <= snapGap && verticalGapBottom < bestYDist) {{
                                 bestYDist = verticalGapBottom;
                                 bestY = bounds.top - Number(node.ry || 9);
                             }}
                             const leftFlush = Math.abs(moving.left - bounds.left);
                             const rightFlush = Math.abs(moving.right - bounds.right);
-                            if (leftFlush <= snapGap && leftFlush < bestXDist) {{
+                            if (alignEnabled && leftFlush <= snapGap && leftFlush < bestXDist) {{
                                 bestXDist = leftFlush;
                                 bestX = bounds.left + Number(node.rx || 12);
                             }}
-                            if (rightFlush <= snapGap && rightFlush < bestXDist) {{
+                            if (alignEnabled && rightFlush <= snapGap && rightFlush < bestXDist) {{
                                 bestXDist = rightFlush;
                                 bestX = bounds.right - Number(node.rx || 12);
                             }}
@@ -6755,12 +6740,17 @@ def create_cst_pathway_viewer(
                         node.fillColor = missingProteinFill;
                     }}
                     for (const key of Object.keys(node || {{}})) {{
-                        if (!/^(?:fc_color|fold_change|outline_color|outline_fold_change)_\\d+$/.test(key)) continue;
+                        if (!/^(?:fc_color|fold_change|outline_color|outline_fold_change|matched_uniprot|matched_gene_symbol)_\\d+$/.test(key)) continue;
                         delete node[key];
                     }}
                     for (const key of Object.keys(option || {{}})) {{
                         if (!/^(?:fc_color|fold_change|outline_color|outline_fold_change)_\\d+$/.test(key)) continue;
                         node[key] = option[key];
+                        if (/^fold_change_\\d+$/.test(key)) {{
+                            const index = key.slice('fold_change_'.length);
+                            node['matched_uniprot_' + index] = nextUniprot;
+                            node['matched_gene_symbol_' + index] = nextGene;
+                        }}
                     }}
                     const nextOutlineColor = hasActiveMeasurement ? option['outline_color_{active_idx}'] : null;
                     if (Array.isArray(nextOutlineColor) && nextOutlineColor.length >= 3) {{
@@ -7006,7 +6996,33 @@ def create_cst_pathway_viewer(
                     const proteinItem = addItem('Protein');
                     const proteinSub = buildSubmenu(proteinItem);
                     const proteinOptions = getNodeProteinOptions(node);
-                    if (!proteinOptions.length) {{
+                    // Proteins the CST mapping assigns to this node but that are not in the
+                    // dataset. Listed (not selectable) so the menu matches the number badge.
+                    const unmatchedUniprots = (Array.isArray(node.unmatchedUniprotIds) ? node.unmatchedUniprotIds : [])
+                        .filter((uniprot) => !proteinOptions.some((option) => String(option && option.uniprot || '').toUpperCase() === String(uniprot).toUpperCase()));
+                    const appendUnmatchedProteins = () => unmatchedUniprots.forEach((uniprot) => {{
+                        const sub = document.createElement('div');
+                        sub.style.padding = '4px 8px';
+                        sub.style.fontSize = '12px';
+                        sub.style.cursor = 'default';
+                        sub.style.display = 'flex';
+                        sub.style.alignItems = 'center';
+                        sub.style.gap = '8px';
+                        sub.style.color = '#888';
+                        sub.title = 'Assigned to this node by the pathway, but not found in your data';
+                        const swatch = document.createElement('span');
+                        swatch.style.display = 'inline-block';
+                        swatch.style.width = '12px';
+                        swatch.style.height = '12px';
+                        swatch.style.border = '1px dashed #bbb';
+                        swatch.style.flexShrink = '0';
+                        const labelSpan = document.createElement('span');
+                        labelSpan.textContent = String(uniprot) + ' (not in your data)';
+                        sub.appendChild(swatch);
+                        sub.appendChild(labelSpan);
+                        proteinSub.appendChild(sub);
+                    }});
+                    if (!proteinOptions.length && !unmatchedUniprots.length) {{
                         const empty = document.createElement('div');
                         empty.textContent = 'No proteins available';
                         empty.style.padding = '4px 8px';
@@ -7049,6 +7065,7 @@ def create_cst_pathway_viewer(
                             proteinSub.appendChild(sub);
                         }});
                     }}
+                    appendUnmatchedProteins();
                     const ptmItem = addItem('PTMs');
                     const ptmSub = buildSubmenu(ptmItem);
                     const ptmEntries = getNodeAutoPtmEntries(node, {{ includeHidden: true }});
@@ -7306,7 +7323,7 @@ def create_cst_pathway_viewer(
                     if (!overlaySvg) return;
                     overlaySvg.replaceChildren();
                     const defs = createSvg('defs');
-                    const addLegendGradient = (id, isHorizontal) => {{
+                    const addLegendGradient = (id, isHorizontal, source = 'fill') => {{
                         const gradient = createSvg('linearGradient');
                         gradient.setAttribute('id', id);
                         gradient.setAttribute('gradientUnits', 'objectBoundingBox');
@@ -7314,7 +7331,8 @@ def create_cst_pathway_viewer(
                         gradient.setAttribute('y1', '0%');
                         gradient.setAttribute('x2', isHorizontal ? '100%' : '0%');
                         gradient.setAttribute('y2', isHorizontal ? '0%' : '100%');
-                        const rawStops = Array.isArray(legendConfig.stops) ? legendConfig.stops : [];
+                        const rawStops = source === 'outline' && Array.isArray(legendConfig.outlineStops)
+                            ? legendConfig.outlineStops : (Array.isArray(legendConfig.stops) ? legendConfig.stops : []);
                         let stops = rawStops
                             .map((entry) => {{
                                 const value = Number(entry && entry.value);
@@ -7350,6 +7368,8 @@ def create_cst_pathway_viewer(
                     }};
                     addLegendGradient('cst-legend-grad-v-{viewer_key}', false);
                     addLegendGradient('cst-legend-grad-h-{viewer_key}', true);
+                    addLegendGradient('cst-legend-outline-grad-v-{viewer_key}', false, 'outline');
+                    addLegendGradient('cst-legend-outline-grad-h-{viewer_key}', true, 'outline');
                     overlaySvg.appendChild(defs);
                     const temporalModeEnabled = !!local.temporalMode;
                     const comparisonNames = {comparison_names_json};
@@ -7801,6 +7821,11 @@ def create_cst_pathway_viewer(
                     }};
                     const underlayFragment = document.createDocumentFragment();
                     const fragment = document.createDocumentFragment();
+                    // Legend cards are drawn last, above every other overlay object and the badges.
+                    const legendCardFragment = document.createDocumentFragment();
+                    const badgeLayer = createSvg('g');
+                    badgeLayer.setAttribute('data-role', 'multi-protein-layer');
+                    badgeLayer.style.display = local.showMultiProteins === true && local.showProtboxes !== false ? '' : 'none';
                     const autoPtmPlacements = (!AUTO_PTM_RENDER_ENABLED || local.tabPreviewMode) ? [] : (Array.isArray(local.autoPtmPlacements) ? local.autoPtmPlacements : []);
                     const autoPtmsByNode = new Map();
                     for (const placement of autoPtmPlacements) {{
@@ -7854,6 +7879,33 @@ def create_cst_pathway_viewer(
                             startHeadShape.setAttribute('opacity', Number(edge.opacity || 0.95).toFixed(2));
                             startHeadShape.setAttribute('pointer-events', 'none');
                             edgeGroup.appendChild(startHeadShape);
+                        }} else if (String(edge.startType || 'none') === 'circle') {{
+                            const startCircleCircle = getEdgeCirclePoints(edge, true);
+                            const startCircleShape = createSvg('circle');
+                            startCircleShape.setAttribute('cx', startCircleCircle.cx.toFixed(3));
+                            startCircleShape.setAttribute('cy', startCircleCircle.cy.toFixed(3));
+                            startCircleShape.setAttribute('r', startCircleCircle.r.toFixed(3));
+                            startCircleShape.setAttribute('fill', '#ffffff');
+                            startCircleShape.setAttribute('stroke', edgeDisplayStroke);
+                            startCircleShape.setAttribute('data-role', 'edge-marker-start');
+                            startCircleShape.setAttribute('stroke-width', Number(edge.strokeWidth || 1.6).toFixed(3));
+                            startCircleShape.setAttribute('opacity', Number(edge.opacity || 0.95).toFixed(2));
+                            startCircleShape.setAttribute('pointer-events', 'none');
+                            edgeGroup.appendChild(startCircleShape);
+                        }} else if (['binding', 'cleavage'].includes(String(edge.startType || 'none'))) {{
+                            const startShapedMarker = getEdgeEndShapedMarker(edge, true);
+                            const startShapedShape = createSvg('path');
+                            const startShapedIsCut = String(edge.startType) === 'cleavage';
+                            startShapedShape.setAttribute('d', startShapedMarker.d);
+                            startShapedShape.setAttribute('fill', startShapedIsCut ? 'none' : edgeDisplayStroke);
+                            startShapedShape.setAttribute('stroke', startShapedIsCut ? edgeDisplayStroke : 'none');
+                            startShapedShape.setAttribute('stroke-width', Number(edge.strokeWidth || 1.6).toFixed(3));
+                            startShapedShape.setAttribute('stroke-linecap', 'round');
+                            startShapedShape.setAttribute('stroke-linejoin', 'round');
+                            startShapedShape.setAttribute('data-role', 'edge-marker-start');
+                            startShapedShape.setAttribute('opacity', Number(edge.opacity || 0.95).toFixed(2));
+                            startShapedShape.setAttribute('pointer-events', 'none');
+                            edgeGroup.appendChild(startShapedShape);
                         }}
                         if (String(edge.endType || 'arrow') === 'inhibitor') {{
                             const bar = getInhibitorBarPoints(edge);
@@ -7880,6 +7932,33 @@ def create_cst_pathway_viewer(
                             headShape.setAttribute('opacity', Number(edge.opacity || 0.95).toFixed(2));
                             headShape.setAttribute('pointer-events', 'none');
                             edgeGroup.appendChild(headShape);
+                        }} else if (String(edge.endType || 'arrow') === 'circle') {{
+                            const endCircleCircle = getEdgeCirclePoints(edge, false);
+                            const endCircleShape = createSvg('circle');
+                            endCircleShape.setAttribute('cx', endCircleCircle.cx.toFixed(3));
+                            endCircleShape.setAttribute('cy', endCircleCircle.cy.toFixed(3));
+                            endCircleShape.setAttribute('r', endCircleCircle.r.toFixed(3));
+                            endCircleShape.setAttribute('fill', '#ffffff');
+                            endCircleShape.setAttribute('stroke', edgeDisplayStroke);
+                            endCircleShape.setAttribute('data-role', 'edge-marker-end');
+                            endCircleShape.setAttribute('stroke-width', Number(edge.strokeWidth || 1.6).toFixed(3));
+                            endCircleShape.setAttribute('opacity', Number(edge.opacity || 0.95).toFixed(2));
+                            endCircleShape.setAttribute('pointer-events', 'none');
+                            edgeGroup.appendChild(endCircleShape);
+                        }} else if (['binding', 'cleavage'].includes(String(edge.endType || 'arrow'))) {{
+                            const endShapedMarker = getEdgeEndShapedMarker(edge, false);
+                            const endShapedShape = createSvg('path');
+                            const endShapedIsCut = String(edge.endType) === 'cleavage';
+                            endShapedShape.setAttribute('d', endShapedMarker.d);
+                            endShapedShape.setAttribute('fill', endShapedIsCut ? 'none' : edgeDisplayStroke);
+                            endShapedShape.setAttribute('stroke', endShapedIsCut ? edgeDisplayStroke : 'none');
+                            endShapedShape.setAttribute('stroke-width', Number(edge.strokeWidth || 1.6).toFixed(3));
+                            endShapedShape.setAttribute('stroke-linecap', 'round');
+                            endShapedShape.setAttribute('stroke-linejoin', 'round');
+                            endShapedShape.setAttribute('data-role', 'edge-marker-end');
+                            endShapedShape.setAttribute('opacity', Number(edge.opacity || 0.95).toFixed(2));
+                            endShapedShape.setAttribute('pointer-events', 'none');
+                            edgeGroup.appendChild(endShapedShape);
                         }}
                         const edgeHitbox = createSvg('path');
                         edgeHitbox.setAttribute('d', buildFullEdgePath(edge));
@@ -8048,10 +8127,11 @@ def create_cst_pathway_viewer(
                             bodyShape.style.pointerEvents = 'all';
                         }} else if (isLegend) {{
                             const gradId = String(node.legendOrientation || 'vertical').toLowerCase() === 'horizontal'
-                                ? 'cst-legend-grad-h-{viewer_key}'
-                                : 'cst-legend-grad-v-{viewer_key}';
-                            bodyShape.setAttribute('fill', `url(#${{gradId}})`);
-                            bodyShape.setAttribute('stroke', String(node.stroke || '#000000'));
+                                ? (node.legendSource === 'outline' ? 'cst-legend-outline-grad-h-{viewer_key}' : 'cst-legend-grad-h-{viewer_key}')
+                                : (node.legendSource === 'outline' ? 'cst-legend-outline-grad-v-{viewer_key}' : 'cst-legend-grad-v-{viewer_key}');
+                            const stickerLegend = Boolean(node.legendTemplate);
+                            bodyShape.setAttribute('fill', stickerLegend ? 'transparent' : `url(#${{gradId}})`);
+                            bodyShape.setAttribute('stroke', stickerLegend ? 'transparent' : String(node.stroke || '#000000'));
                             bodyShape.setAttribute('stroke-width', Number(node.strokeWidth || 1.0).toFixed(3));
                             bodyShape.setAttribute('pointer-events', 'all');
                             bodyShape.style.pointerEvents = 'all';
@@ -8099,9 +8179,38 @@ def create_cst_pathway_viewer(
                         }}
                         applyTooltipAttrs(bodyShape, String(node.tooltip || node.title || ''), String(node.tooltipHtml || node.tooltip_html || ''));
                         group.appendChild(bodyShape);
-                        if (isLegend && !local.tabPreviewMode) {{
+                        let legendCard = null;
+                        if (isLegend && node.legendTemplate === 'mk_legend_card') {{
+                            // Legend card: every sticker for this pathway; it stays sized to its packing.
+                            legendCard = window.mkLegendMenu?.legendCard?.(
+                                window.__mkCstViewerControls?.['{viewer_key}']?.getLegendContext?.() || {{}},
+                                {{ columns: Number(node.legendText?.columns), overrides: node.legendText || {{}} }});
+                            if (legendCard) {{
+                                const cardScale = Number(node.legendText?.scale) || 1;
+                                node.rx = legendCard.width * cardScale / 2;
+                                node.ry = legendCard.height * cardScale / 2;
+                            }}
+                        }}
+                        if (isLegend && node.legendTemplate) {{
+                            const markup = node.legendTemplate === 'mk_legend_card' ? (legendCard && legendCard.markup)
+                                : window.mkLegendMenu?.render(node.legendTemplate, node.legendText || {{}},
+                                {{gradientStops: legendConfig.stops, outlineStops: legendConfig.outlineStops}}, node.legendSource || 'fill');
+                            if (markup) {{
+                                const image = createSvg('image');
+                                image.setAttribute('x', (Number(node.cx || 0) - Number(node.rx || 12)).toFixed(3));
+                                image.setAttribute('y', (Number(node.cy || 0) - Number(node.ry || 9)).toFixed(3));
+                                image.setAttribute('width', (Number(node.rx || 12) * 2).toFixed(3));
+                                image.setAttribute('height', (Number(node.ry || 9) * 2).toFixed(3));
+                                image.setAttribute('href', 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup));
+                                if (node.legendSizePercent === 0) image.setAttribute('visibility', 'hidden');
+                                image.setAttribute('pointer-events', 'none');
+                                group.appendChild(image);
+                            }}
+                        }}
+                        if (isLegend && !node.legendTemplate && !local.tabPreviewMode) {{
                             const fontSize = 11;
-                            const legendStops = (Array.isArray(legendConfig.stops) ? legendConfig.stops : [])
+                            const sourceStops = node.legendSource === 'outline' ? legendConfig.outlineStops : legendConfig.stops;
+                            const legendStops = (Array.isArray(sourceStops) ? sourceStops : [])
                                 .map((entry) => Number(entry && entry.value))
                                 .filter(Number.isFinite).sort((a, b) => a - b);
                             const values = legendStops.length >= 2
@@ -8133,6 +8242,20 @@ def create_cst_pathway_viewer(
                                     const y = Number(node.cy || 0) - Number(node.ry || 9) + fraction * Number(node.ry || 9) * 2 + fontSize * 0.35;
                                     makeLegendText(labelX, y, value);
                                 }});
+                            }}
+                            if (node.legendText?.caption_1) {{
+                                makeLegendText(Number(node.cx || 0), Number(node.cy || 0) - Number(node.ry || 9) - 7,
+                                    node.legendText.caption_1, 'middle');
+                            }}
+                            if (node.legendText?.caption_2) {{
+                                makeLegendText(Number(node.cx || 0), Number(node.cy || 0) + Number(node.ry || 9) +
+                                    (String(node.legendOrientation || 'vertical') === 'horizontal' ? 32 : 16),
+                                    node.legendText.caption_2, 'middle');
+                            }}
+                            if (node.legendText?.caption_3) {{
+                                makeLegendText(Number(node.cx || 0), Number(node.cy || 0) + Number(node.ry || 9) +
+                                    (String(node.legendOrientation || 'vertical') === 'horizontal' ? 48 : 32),
+                                    node.legendText.caption_3, 'middle');
                             }}
                         }}
                         if (isBracket) {{
@@ -8167,7 +8290,8 @@ def create_cst_pathway_viewer(
                             const ptmRadius = Number(appearancePtm.radius);
                             const ptmShape = String(ptm.shape || 'Circle').toLowerCase();
                             const temporalPtmSpec = temporalModeEnabled ? getPtmTemporalRenderSpec(ptm, ptmPoint, ptmRadius) : null;
-                            const useInternalTemporalPtmText = !!temporalPtmSpec?.wide;
+                            const ptmTagRender = PTM_TAG_MODE && temporalModeEnabled;
+                            const useInternalTemporalPtmText = !!temporalPtmSpec?.wide && !ptmTagRender;
                             const effectivePtmShape = temporalPtmSpec ? temporalPtmSpec.renderShape : ptmShape;
                             const isPointed = effectivePtmShape === 'diamond' || effectivePtmShape === 'hexagon';
                             const shapeNode = createSvg(effectivePtmShape === 'circle' ? 'circle' : (isPointed ? 'polygon' : 'rect'));
@@ -8218,13 +8342,13 @@ def create_cst_pathway_viewer(
                             if (useInternalTemporalPtmText) {{
                                 const hasSymbol = local.showPtmSymbols !== false && (!!symbolIcon || !!symbolText);
                                 const hasLabel = local.showPtmLabels !== false && !!siteLabel;
-                                const slotLeftX = Number(temporalPtmSpec.left || 0) + (Number(temporalPtmSpec.width || 0) * 0.25);
-                                const slotRightX = Number(temporalPtmSpec.left || 0) + (Number(temporalPtmSpec.width || 0) * 0.75);
                                 const centerX = Number(temporalPtmSpec.centerX || 0);
                                 const centerY = Number(temporalPtmSpec.centerY || 0);
+                                let pairIcon = null;
+                                let pairLabel = null;
                                 if (hasSymbol && symbolIcon) {{
                                     const iconSize = Math.max(5.6, Math.min(Number(temporalPtmSpec.height || (ptmRadius * 2)) * 0.78, Number(temporalPtmSpec.width || (ptmRadius * 2)) * (hasLabel ? 0.36 : 0.58)));
-                                    const imageX = hasLabel ? slotLeftX : centerX;
+                                    const imageX = centerX;
                                     const ptmSymbolImage = createSvg('image');
                                     ptmSymbolImage.setAttribute('class', 'cst-auto-ptm-symbol' + (ptm.isMissing ? ' cst-missing-node' : ''));
                                     ptmSymbolImage.setAttribute('href', symbolIcon);
@@ -8237,11 +8361,12 @@ def create_cst_pathway_viewer(
                                     ptmSymbolImage.setAttribute('data-ptm-id', String(ptm.id || ''));
                                     ptmSymbolImage.setAttribute('data-node-id', String(node.id || ''));
                                     group.appendChild(ptmSymbolImage);
+                                    pairIcon = ptmSymbolImage;
                                 }} else if (hasSymbol && symbolText) {{
                                     const symbolColor = Array.isArray(ptm.symbolColor) ? ptm.symbolColor.slice(0, 3) : [0, 0, 0];
                                     const ptmSymbol = createSvg('text');
                                     ptmSymbol.setAttribute('class', 'cst-auto-ptm-symbol' + (ptm.isMissing ? ' cst-missing-node' : ''));
-                                    ptmSymbol.setAttribute('x', (hasLabel ? slotLeftX : centerX).toFixed(3));
+                                    ptmSymbol.setAttribute('x', centerX.toFixed(3));
                                     ptmSymbol.setAttribute('y', centerY.toFixed(3));
                                     ptmSymbol.setAttribute('font-size', Math.max(5.4, Math.min(Number(temporalPtmSpec.height || (ptmRadius * 2)) * 0.7, hasLabel ? (Number(temporalPtmSpec.width || (ptmRadius * 2)) * 0.2) : (Number(temporalPtmSpec.width || (ptmRadius * 2)) * 0.38), Number(ptm.symbolSize || (ptmRadius * 1.55)) * 0.82)).toFixed(2));
                                     ptmSymbol.setAttribute('font-family', String(ptm.symbolFont || 'Arial'));
@@ -8254,12 +8379,13 @@ def create_cst_pathway_viewer(
                                     ptmSymbol.setAttribute('data-node-id', String(node.id || ''));
                                     ptmSymbol.textContent = symbolText;
                                     group.appendChild(ptmSymbol);
+                                    pairIcon = ptmSymbol;
                                 }}
                                 if (hasLabel) {{
                                     const labelColor = Array.isArray(ptm.labelColor) ? ptm.labelColor.slice(0, 3) : [0, 0, 0];
                                     const siteText = createSvg('text');
                                     siteText.setAttribute('class', 'cst-auto-ptm-site-label' + (ptm.isMissing ? ' cst-missing-node' : ''));
-                                    siteText.setAttribute('x', ((hasSymbol ? slotRightX : centerX)).toFixed(3));
+                                    siteText.setAttribute('x', centerX.toFixed(3));
                                     siteText.setAttribute('y', centerY.toFixed(3));
                                     siteText.setAttribute('font-size', Math.max(4.9, Math.min(Number(temporalPtmSpec.height || (ptmRadius * 2)) * 0.64, hasSymbol ? (Number(temporalPtmSpec.width || (ptmRadius * 2)) * 0.18) : (Number(temporalPtmSpec.width || (ptmRadius * 2)) * 0.34), Number(ptm.labelSize || 7) * 0.82)).toFixed(2));
                                     siteText.setAttribute('font-family', String(ptm.labelFont || 'Arial'));
@@ -8272,7 +8398,12 @@ def create_cst_pathway_viewer(
                                     siteText.setAttribute('data-node-id', String(node.id || ''));
                                     siteText.textContent = siteLabel;
                                     group.appendChild(siteText);
+                                    pairLabel = siteText;
                                 }}
+                                // Label on the left, icon on the right, centred together in the PTM.
+                                if (pairIcon) pairIcon.setAttribute('data-mk-pair-icon', '1');
+                                if (pairLabel) pairLabel.setAttribute('data-mk-pair-label', '1');
+                                mkPtmTagLayout.centerPair(pairLabel, pairIcon, centerX, centerY);
                             }} else if (local.showPtmSymbols !== false && symbolIcon) {{
                                 const ptmSymbolImage = createSvg('image');
                                 const visualRadius = temporalPtmSpec ? temporalPtmSpec.height / 2 : ptmRadius * .78;
@@ -8337,6 +8468,47 @@ def create_cst_pathway_viewer(
                                 applyTooltipAttrs(siteText, String(ptm.tooltip || ''), String(ptm.tooltip_html || ''));
                                 siteText.textContent = siteLabel;
                                 group.appendChild(siteText);
+                            }}
+                            if (ptmTagRender) {{
+                                // Tag: label beside the PTM (away from the node), icon on the label's right.
+                                const ptmIdText = String(ptm.id || '');
+                                const lastOf = (selector) => [...group.querySelectorAll(selector)].reverse().find((el) => el.getAttribute('data-ptm-id') === ptmIdText) || null;
+                                const tagLabel = lastOf('.cst-auto-ptm-site-label');
+                                const tagIcon = lastOf('.cst-auto-ptm-symbol');
+                                const tagFontSize = Math.max(6.0, Number(ptm.labelSize || 7));
+                                if (tagIcon && String(tagIcon.localName || '').toLowerCase() === 'image') {{
+                                    tagIcon.setAttribute('width', tagFontSize.toFixed(2));
+                                    tagIcon.setAttribute('height', tagFontSize.toFixed(2));
+                                }} else if (tagIcon) {{
+                                    tagIcon.setAttribute('font-size', tagFontSize.toFixed(2));
+                                }}
+                                let tagLabelWidth = 0;
+                                try {{ tagLabelWidth = tagLabel ? tagLabel.getBBox().width : 0; }} catch (_) {{ tagLabelWidth = 0; }}
+                                const tagIconWidth = tagIcon ? tagFontSize : 0;
+                                const tagGap = tagLabelWidth && tagIconWidth ? tagFontSize * 0.25 : 0;
+                                const tagDx = Number(ptmPoint.x || 0) - Number(node.cx || 0);
+                                const tagDy = Number(ptmPoint.y || 0) - Number(node.cy || 0);
+                                const tagDistance = Math.max(0.001, Math.hypot(tagDx, tagDy));
+                                const tagRect = mkPtmTagLayout.tagRectToward(
+                                    Number(ptmPoint.x || 0), Number(ptmPoint.y || 0), tagDx / tagDistance, tagDy / tagDistance,
+                                    temporalPtmSpec ? temporalPtmSpec.width / 2 : ptmRadius, temporalPtmSpec ? temporalPtmSpec.height / 2 : ptmRadius,
+                                    {{ w: tagLabelWidth + tagGap + tagIconWidth, h: tagFontSize * 1.1 }}, Math.max(1.2, tagFontSize * 0.18));
+                                const tagX = tagRect.x + Number(ptm.labelOffsetX || 0);
+                                const tagY = tagRect.y + tagRect.h / 2 + Number(ptm.labelOffsetY || 0);
+                                if (tagLabel) {{
+                                    tagLabel.setAttribute('x', tagX.toFixed(3));
+                                    tagLabel.setAttribute('y', tagY.toFixed(3));
+                                    tagLabel.setAttribute('text-anchor', 'start');
+                                    tagLabel.setAttribute('dominant-baseline', 'middle');
+                                    tagLabel.setAttribute('data-ptm-tag', '');
+                                }}
+                                if (tagIcon) {{
+                                    tagIcon.setAttribute('data-ptm-tag-icon', '');
+                                    tagIcon.setAttribute('data-tag-x', tagX.toFixed(3));
+                                    tagIcon.setAttribute('data-tag-y', tagY.toFixed(3));
+                                    syncCstPtmTagIcon(tagLabel, tagIcon);
+                                }}
+                                if (ptm.crowded) shapeNode.setAttribute('data-ptm-crowded', '');
                             }}
                         }}
                         const isCompoundNode = !!node.isCompoundNode;
@@ -8405,6 +8577,38 @@ def create_cst_pathway_viewer(
                             }}
                             if (!isText) text.textContent = labelText;
                             group.appendChild(text);
+                        }}
+                        if (!isDrawingLike && !isText && !isCompoundNode && !node.isComplex) {{
+                            const proteinCount = Number(node.multiProteinCount || (Array.isArray(node.candidateUniprotIds) ? node.candidateUniprotIds.length : 0));
+                            if (proteinCount > 1) {{
+                                const badge = createSvg('g');
+                                badge.setAttribute('class', 'cst-multi-protein-indicator');
+                                badge.setAttribute('data-node-id', String(node.id || ''));
+                                badge.setAttribute('data-role', 'multi-protein-indicator');
+                                badge.setAttribute('pointer-events', 'none');
+                                const badgeX = Number(node.cx || 0) - Math.max(4, Number(renderNode.rx || 12));
+                                const badgeY = Number(node.cy || 0) - Math.max(4, Number(renderNode.ry || 9));
+                                const circle = createSvg('circle');
+                                circle.setAttribute('cx', badgeX.toFixed(3));
+                                circle.setAttribute('cy', badgeY.toFixed(3));
+                                circle.setAttribute('r', '6');
+                                circle.setAttribute('fill', '#1d4ed8');
+                                circle.setAttribute('stroke', '#ffffff');
+                                circle.setAttribute('stroke-width', '1.2');
+                                badge.appendChild(circle);
+                                const countText = createSvg('text');
+                                countText.setAttribute('x', badgeX.toFixed(3));
+                                countText.setAttribute('y', badgeY.toFixed(3));
+                                countText.setAttribute('font-size', '7');
+                                countText.setAttribute('font-family', 'Arial');
+                                countText.setAttribute('font-weight', 'bold');
+                                countText.setAttribute('text-anchor', 'middle');
+                                countText.setAttribute('dominant-baseline', 'central');
+                                countText.setAttribute('fill', '#ffffff');
+                                countText.textContent = proteinCount > 9 ? '9+' : String(proteinCount);
+                                badge.appendChild(countText);
+                                badgeLayer.appendChild(badge);
+                            }}
                         }}
                         if (!isDrawingLike && !isText && !isCompoundNode && !node.isComplex && local.showPtms !== false) {{
                             const ptmSourceKey = getNodeAutoPtmSourceKey(node);
@@ -8499,7 +8703,7 @@ def create_cst_pathway_viewer(
                             line.setAttribute('y1', Number(node.cy || 0).toFixed(3));
                             line.setAttribute('x2', (Number(node.cx || 0) + rotateHandlePos.x).toFixed(3));
                             line.setAttribute('y2', (Number(node.cy || 0) + rotateHandlePos.y).toFixed(3));
-                            group.appendChild(line);
+                            if (!isLegend) group.appendChild(line);
                             const makeHandle = (kind, pos, radius) => {{
                                 const handle = createSvg('circle');
                                 handle.setAttribute('class', 'cst-edit-handle');
@@ -8511,7 +8715,29 @@ def create_cst_pathway_viewer(
                                 handle.setAttribute('r', String(radius));
                                 return handle;
                             }};
-                            if (local.edgeResizeMode) {{
+                            if (isLegend) {{
+                                for (const [kind, sx, sy] of [['corner-nw', -1, -1], ['corner-ne', 1, -1], ['corner-sw', -1, 1], ['corner-se', 1, 1]]) {{
+                                    const pos = rotatePoint(sx * (Number(node.rx || 12) + 3), sy * (Number(node.ry || 9) + 3), Number(node.angle || 0));
+                                    group.appendChild(makeHandle(kind, pos, 4.2));
+                                }}
+                                if (node.legendTemplate === 'mk_legend_card') {{
+                                    // Small bars on the sides reshape the card; the corners scale it.
+                                    for (const [kind, sx, sy] of [['left', -1, 0], ['right', 1, 0], ['top', 0, -1], ['bottom', 0, 1]]) {{
+                                        const bar = createSvg('rect');
+                                        const barWidth = sx ? 6 : 14, barHeight = sx ? 14 : 6;
+                                        bar.setAttribute('class', 'cst-edit-handle cst-card-side');
+                                        bar.setAttribute('data-node-id', node.id);
+                                        bar.setAttribute('data-role', kind);
+                                        bar.setAttribute('data-handle', kind);
+                                        bar.setAttribute('x', (Number(node.cx || 0) + sx * (Number(node.rx || 12) + 3) - barWidth / 2).toFixed(3));
+                                        bar.setAttribute('y', (Number(node.cy || 0) + sy * (Number(node.ry || 9) + 3) - barHeight / 2).toFixed(3));
+                                        bar.setAttribute('width', String(barWidth));
+                                        bar.setAttribute('height', String(barHeight));
+                                        bar.setAttribute('rx', '1.5');
+                                        group.appendChild(bar);
+                                    }}
+                                }}
+                            }} else if (local.edgeResizeMode) {{
                                 group.appendChild(makeHandle('left', leftHandlePos, 4.2));
                                 group.appendChild(makeHandle('right', xHandlePos, 4.2));
                                 group.appendChild(makeHandle('top', topHandlePos, 4.2));
@@ -8520,9 +8746,11 @@ def create_cst_pathway_viewer(
                                 group.appendChild(makeHandle('x', xHandlePos, 4.2));
                                 group.appendChild(makeHandle('y', topHandlePos, 4.2));
                             }}
-                            group.appendChild(makeHandle('rotate', rotateHandlePos, 5.2));
+                            if (!isLegend) group.appendChild(makeHandle('rotate', rotateHandlePos, 5.2));
                         }}
-                        if (isShapeUnderlayNode(node)) {{
+                        if (node.legendTemplate === 'mk_legend_card') {{
+                            legendCardFragment.appendChild(group);
+                        }} else if (isShapeUnderlayNode(node)) {{
                             underlayFragment.appendChild(group);
                         }} else {{
                             fragment.appendChild(group);
@@ -8645,6 +8873,8 @@ def create_cst_pathway_viewer(
                     }}
                     overlaySvg.appendChild(underlayFragment);
                     overlaySvg.appendChild(fragment);
+                    overlaySvg.appendChild(badgeLayer);
+                    overlaySvg.appendChild(legendCardFragment);
                     // Measure the rendered glyph and label before choosing a corner position.
                     // This keeps the marker inside resized CST ovals without covering their labels.
                     overlaySvg.__positionPtmOverflowIndicators = () => overlaySvg.querySelectorAll('.cst-ptm-overflow-indicator').forEach((marker) => {{
@@ -8895,6 +9125,7 @@ def create_cst_pathway_viewer(
                         isComplex: false,
                         complexDisplayMembers: [],
                     }};
+                    return node;
                 }};
                 const createProteinModuleNode = (entry, x = 0, y = 0, localCtx = null) => {{
                     const uniprot = String(entry && entry.uniprot || '').trim();
@@ -9127,6 +9358,9 @@ def create_cst_pathway_viewer(
                     if (preset.endsWith('inhibition')) {{
                         edge.startType = 'none';
                         edge.endType = 'inhibitor';
+                    }} else if (preset.endsWith('circle') || preset.endsWith('binding') || preset.endsWith('cleavage')) {{
+                        edge.startType = 'none';
+                        edge.endType = preset.replace(/^dashed_/, '');
                     }} else if (preset.endsWith('line')) {{
                         edge.startType = 'none';
                         edge.endType = 'none';
@@ -9293,6 +9527,40 @@ def create_cst_pathway_viewer(
                         base: {{ x: baseX, y: baseY }},
                     }};
                 }};
+                // Open circle end: sits between the tip and where an arrow head's base would be.
+                const getEdgeCirclePoints = (edge, atStart = false) => {{
+                    const head = atStart ? getStartArrowHeadPoints(edge) : getArrowHeadPoints(edge);
+                    return {{
+                        cx: (head.tip.x + head.base.x) / 2,
+                        cy: (head.tip.y + head.base.y) / 2,
+                        r: Math.hypot(head.tip.x - head.base.x, head.tip.y - head.base.y) / 2,
+                        base: head.base,
+                        tip: head.tip,
+                    }};
+                }};
+                // Binding (notched arrowhead) and cleavage (tick + slash) ends, from the WikiPathways MIM
+                // markers. dirX/dirY point along the line into the tip.
+                const getEdgeShapedMarker = (type, tipX, tipY, dirX, dirY, strokeWidth) => {{
+                    const length = Math.max(7.5, Number(strokeWidth || 2.2) * 3.25);
+                    const width = Math.max(4.5, Number(strokeWidth || 2.2) * 1.9);
+                    const at = (a, b) => ({{ x: tipX + a * dirX - b * dirY, y: tipY + a * dirY + b * dirX }});
+                    const fmt = (pt) => pt.x.toFixed(3) + ' ' + pt.y.toFixed(3);
+                    if (type === 'binding') {{
+                        const pts = [at(-length, width / 2), at(0, 0), at(-length, -width / 2), at(-length * 7 / 12, 0)];
+                        return {{ d: 'M ' + pts.map(fmt).join(' L ') + ' Z', segments: [[pts[0], pts[1]], [pts[1], pts[2]]] }};
+                    }}
+                    const unit = length / 10;
+                    const pts = [at(-8 * unit, 0), at(-8 * unit, -15 * unit), at(10 * unit, 15 * unit)];
+                    return {{ d: 'M ' + pts.map(fmt).join(' L '), segments: [[pts[0], pts[1]], [pts[1], pts[2]]] }};
+                }};
+                const getEdgeEndShapedMarker = (edge, atStart) => {{
+                    const type = String(atStart ? (edge.startType || 'none') : (edge.endType || 'arrow'));
+                    const tangent = atStart ? getQuadraticTangentAtStart(edge) : getQuadraticTangentAtEnd(edge);
+                    const sign = atStart ? -1 : 1;
+                    const tipX = Number(atStart ? edge.startX : edge.endX) || 0;
+                    const tipY = Number(atStart ? edge.startY : edge.endY) || 0;
+                    return getEdgeShapedMarker(type, tipX, tipY, sign * tangent.x, sign * tangent.y, edge.strokeWidth);
+                }};
                 const getInhibitorBarPoints = (edge) => {{
                     const tangent = getQuadraticTangentAtEnd(edge);
                     const barHalf = Math.max(4, Number(edge.strokeWidth || 1.6) * 2.35);
@@ -9323,12 +9591,12 @@ def create_cst_pathway_viewer(
                         let startY = Number(edge.startY || 0);
                         let endX = Number(edge.endX || 0);
                         let endY = Number(edge.endY || 0);
-                        if (String(edge.startType || 'none') === 'arrow') {{
+                        if (['arrow', 'circle'].includes(String(edge.startType || 'none'))) {{
                             const startHead = getStartArrowHeadPoints(edge);
                             startX = Number(startHead.base.x || startX);
                             startY = Number(startHead.base.y || startY);
                         }}
-                        if (String(edge.endType || 'arrow') === 'arrow') {{
+                        if (['arrow', 'circle'].includes(String(edge.endType || 'arrow'))) {{
                             const head = getArrowHeadPoints(edge);
                             endX = Number(head.base.x || endX);
                             endY = Number(head.base.y || endY);
@@ -9349,12 +9617,12 @@ def create_cst_pathway_viewer(
                     let startY = rawStartY;
                     let endX = rawEndX;
                     let endY = rawEndY;
-                    if (String(edge.startType || 'none') === 'arrow') {{
+                    if (['arrow', 'circle'].includes(String(edge.startType || 'none'))) {{
                         const startHead = getStartArrowHeadPoints(edge);
                         startX = Number(startHead.base.x || startX);
                         startY = Number(startHead.base.y || startY);
                     }}
-                    if (String(edge.endType || 'arrow') === 'arrow') {{
+                    if (['arrow', 'circle'].includes(String(edge.endType || 'arrow'))) {{
                         const head = getArrowHeadPoints(edge);
                         endX = Number(head.base.x || endX);
                         endY = Number(head.base.y || endY);
@@ -9395,6 +9663,7 @@ def create_cst_pathway_viewer(
                 const missingProteinRgb = AUTO_PTM_PAYLOAD.ptm_only ? [255, 255, 255] : [166, 166, 166];
                 const missingProteinFill = 'rgb(' + missingProteinRgb.join(', ') + ')';
                 {PTM_SHAPE_JS}
+                {PTM_TAG_LAYOUT_JS}
                 const multiplePtmDatasets = (AUTO_PTM_PAYLOAD.datasets || []).length > 1;
                 const proteinSearchCatalog = {search_catalog_json};
                 const metaboliteSearchCatalog = {metabolite_search_catalog_json};
@@ -9405,6 +9674,105 @@ def create_cst_pathway_viewer(
                 const AUTO_PTM_OUTWARD_FACTORS = [0.14, 0.34, 0.56, 0.78, 0.94];
                 const AUTO_PTM_MIN_OUTWARD_FACTOR = 0.08;
                 const AUTO_PTM_PULL_IN_STEP = 0.02;
+                const PTM_TAG_MODE = {str(ptm_tag_mode).lower()};
+                // Puts a tag's icon just right of its label (or at the tag start when the label is hidden).
+                const syncCstPtmTagIcon = (label, icon) => {{
+                    if (!icon) return;
+                    const fontSize = Number((label || icon).getAttribute('font-size')) || Number(icon.getAttribute('height')) || 7;
+                    let left = Number(icon.getAttribute('data-tag-x')) || 0;
+                    let centerY = Number(icon.getAttribute('data-tag-y')) || 0;
+                    if (label) {{
+                        let box = null;
+                        try {{ box = label.getBBox(); }} catch (_) {{ box = null; }}
+                        if (box && (box.width > 0 || box.height > 0)) {{
+                            left = box.x + box.width + fontSize * 0.25;
+                            centerY = box.y + box.height / 2;
+                        }}
+                        const transform = label.getAttribute('transform');
+                        if (transform) icon.setAttribute('transform', transform); else icon.removeAttribute('transform');
+                    }}
+                    if (String(icon.localName || '').toLowerCase() === 'image') {{
+                        const height = Number(icon.getAttribute('height')) || fontSize;
+                        icon.setAttribute('x', left.toFixed(3));
+                        icon.setAttribute('y', (centerY - height / 2).toFixed(3));
+                    }} else {{
+                        let width = fontSize;
+                        try {{ width = icon.getBBox().width || width; }} catch (_) {{}}
+                        icon.setAttribute('text-anchor', 'middle');
+                        icon.setAttribute('dominant-baseline', 'middle');
+                        icon.setAttribute('x', (left + width / 2).toFixed(3));
+                        icon.setAttribute('y', centerY.toFixed(3));
+                    }}
+                }};
+                // Re-centre the label + icon pairs inside wide Multi-Comparison PTMs (after appearance changes).
+                const recenterCstInternalPtmPairs = (root) => {{
+                    if (!root) return;
+                    root.querySelectorAll('[data-mk-pair-label], [data-mk-pair-icon]').forEach((el) => {{
+                        if (el.hasAttribute('data-mk-pair-label') || !el.parentNode) return;
+                        const sameNode = '[data-ptm-id="' + CSS.escape(String(el.getAttribute('data-ptm-id') || '')) + '"][data-node-id="' + CSS.escape(String(el.getAttribute('data-node-id') || '')) + '"]';
+                        if (el.parentNode.querySelector('[data-mk-pair-label]' + sameNode)) return;
+                        mkPtmTagLayout.centerPair(null, el, Number(el.getAttribute('data-mk-pair-cx')), Number(el.getAttribute('data-mk-pair-cy')));
+                    }});
+                    root.querySelectorAll('[data-mk-pair-label]').forEach((label) => {{
+                        const sameNode = '[data-ptm-id="' + CSS.escape(String(label.getAttribute('data-ptm-id') || '')) + '"][data-node-id="' + CSS.escape(String(label.getAttribute('data-node-id') || '')) + '"]';
+                        const icon = label.parentNode ? label.parentNode.querySelector('[data-mk-pair-icon]' + sameNode) : null;
+                        mkPtmTagLayout.centerPair(label, icon, Number(label.getAttribute('data-mk-pair-cx')), Number(label.getAttribute('data-mk-pair-cy')));
+                    }});
+                }};
+                const syncCstPtmTagIcons = (root) => {{
+                    if (!PTM_TAG_MODE || !root) return;
+                    root.querySelectorAll('[data-ptm-tag-icon]').forEach((icon) => {{
+                        const ptmId = String(icon.getAttribute('data-ptm-id') || '');
+                        const nodeId = String(icon.getAttribute('data-node-id') || '');
+                        const label = root.querySelector('.cst-auto-ptm-site-label[data-ptm-tag][data-ptm-id="' + CSS.escape(ptmId) + '"][data-node-id="' + CSS.escape(nodeId) + '"]');
+                        syncCstPtmTagIcon(label, icon);
+                    }});
+                }};
+                // Tag size and the PTM shape's half extents for an auto PTM entry (tag mode only).
+                const autoPtmTagInfo = (local, ptmEntry, radius) => {{
+                    if (!PTM_TAG_MODE || !(local && local.temporalMode) || !ptmEntry) return null;
+                    const labelSize = Math.max(6, Number(ptmEntry.label_size || 7));
+                    const size = mkPtmTagLayout.tagSize({{
+                        label: String(ptmEntry.site_label || ptmEntry.label || ''), labelSize, labelFont: ptmEntry.label_font || 'Arial',
+                        iconSize: labelSize, hasIcon: !!(ptmEntry.symbol_icon || ptmEntry.symbol),
+                    }});
+                    if (!(size.w > 0)) return null;
+                    const visualRadius = Math.max(2.2, Number(radius || AUTO_PTM_RADIUS) * 0.78);
+                    const segments = Object.keys(ptmEntry).filter((key) => /^fold_change_[0-9]+$/.test(key)
+                        && ptmEntry[key] !== null && ptmEntry[key] !== '' && Number.isFinite(Number(ptmEntry[key]))).length;
+                    const halfW = segments >= 3 ? Math.max(visualRadius * 3.35, segments * visualRadius * 1.3) / 2 : visualRadius;
+                    return {{ size, halfW, halfH: visualRadius, gap: Math.max(1.2, labelSize * 0.18) }};
+                }};
+                const autoPtmTagRect = (node, point, tag) => {{
+                    const dx = Number(point.x || 0) - Number(node.cx || 0);
+                    const dy = Number(point.y || 0) - Number(node.cy || 0);
+                    const distance = Math.max(0.001, Math.hypot(dx, dy));
+                    return mkPtmTagLayout.tagRectToward(Number(point.x || 0), Number(point.y || 0), dx / distance, dy / distance, tag.halfW, tag.halfH, tag.size, tag.gap);
+                }};
+                // The tag may cover at most MAX_OVERLAP of its area (nodes, PTMs, other tags) and no other tag.
+                const autoPtmTagFits = (candidate, radius, node, nodeObstacles, placed, tag) => {{
+                    const rect = autoPtmTagRect(node, candidate, tag);
+                    if (rect.x < 1 || rect.y < 1 || rect.x + rect.w > pageWidth - 1 || rect.y + rect.h > pageHeight - 1) return false;
+                    const nodeRect = (item) => {{
+                        const rx = Math.max(2, Number(item.rx || 12)) * 0.85;
+                        const ry = Math.max(2, Number(item.ry || 9)) * 0.85;
+                        return {{ x: Number(item.cx || 0) - rx, y: Number(item.cy || 0) - ry, w: rx * 2, h: ry * 2 }};
+                    }};
+                    let covered = 0;
+                    const nodes = (nodeObstacles || []).slice();
+                    if (!nodes.some((item) => String(item && item.id || '') === String(node.id || ''))) nodes.push(node);
+                    for (const item of nodes) covered += mkPtmTagLayout.intersect(rect, nodeRect(item));
+                    for (const other of (placed || [])) {{
+                        const r = Number(other.radius || radius);
+                        covered += mkPtmTagLayout.intersect(rect, {{ x: Number(other.x || 0) - r, y: Number(other.y || 0) - r, w: r * 2, h: r * 2 }});
+                        if (other.tag) {{
+                            const shared = mkPtmTagLayout.intersect(rect, other.tag);
+                            if (shared > 0.5) return false;
+                            covered += shared;
+                        }}
+                    }}
+                    return covered / Math.max(1e-6, rect.w * rect.h) <= mkPtmTagLayout.MAX_OVERLAP;
+                }};
                 const normalizeAutoPtmUniprotKey = (value) => {{
                     const accession = String(value || '').trim().toUpperCase().split(/[|,;/]/)[0].trim();
                     return (AUTO_PTM_PAYLOAD.native_accessions || AUTO_PTM_PAYLOAD.ptm_only) ? accession : accession.split('-')[0];
@@ -9660,6 +10028,11 @@ def create_cst_pathway_viewer(
                         }} else if (String(edge.startType || 'none') === 'inhibitor') {{
                             const bar = getStartInhibitorBarPoints(edge);
                             segments.push({{ ax: bar.left.x, ay: bar.left.y, bx: bar.right.x, by: bar.right.y, pad: 2.6 }});
+                        }} else if (String(edge.startType || 'none') === 'circle') {{
+                            const ring = getEdgeCirclePoints(edge, true);
+                            segments.push({{ ax: ring.tip.x, ay: ring.tip.y, bx: ring.base.x, by: ring.base.y, pad: ring.r + 1.5 }});
+                        }} else if (['binding', 'cleavage'].includes(String(edge.startType || 'none'))) {{
+                            getEdgeEndShapedMarker(edge, true).segments.forEach(([a, b]) => segments.push({{ ax: a.x, ay: a.y, bx: b.x, by: b.y, pad: 2.6 }}));
                         }}
                         if (String(edge.endType || 'arrow') === 'arrow') {{
                             const head = getArrowHeadPoints(edge);
@@ -9669,6 +10042,11 @@ def create_cst_pathway_viewer(
                         }} else if (String(edge.endType || 'arrow') === 'inhibitor') {{
                             const bar = getInhibitorBarPoints(edge);
                             segments.push({{ ax: bar.left.x, ay: bar.left.y, bx: bar.right.x, by: bar.right.y, pad: 2.6 }});
+                        }} else if (String(edge.endType || 'arrow') === 'circle') {{
+                            const ring = getEdgeCirclePoints(edge, false);
+                            segments.push({{ ax: ring.tip.x, ay: ring.tip.y, bx: ring.base.x, by: ring.base.y, pad: ring.r + 1.5 }});
+                        }} else if (['binding', 'cleavage'].includes(String(edge.endType || 'none'))) {{
+                            getEdgeEndShapedMarker(edge, false).segments.forEach(([a, b]) => segments.push({{ ax: a.x, ay: a.y, bx: b.x, by: b.y, pad: 2.6 }}));
                         }}
                     }}
                     return segments;
@@ -9699,6 +10077,24 @@ def create_cst_pathway_viewer(
                     const normY = Number(localPoint.y || 0) / (ry + pad);
                     return ((normX * normX) + (normY * normY)) <= 1;
                 }};
+                // While a pathway loads with protein number badges on, automatic PTMs avoid the
+                // badge on the node's top-left corner. Set only by buildAutoPtmPlacementsWhileLoading.
+                let autoPtmBadgeGuard = false;
+                const isBadgeSettingOnAtLoad = (local) => {{
+                    const box = document.querySelector('input[id$="_viewer_toggle_multiProteins"]');
+                    return box ? !!box.checked : !!(local && local.showMultiProteins === true);
+                }};
+                const autoPtmCollidesWithBadge = (candidate, radius, node) => {{
+                    if (!autoPtmBadgeGuard || !node || node.isComplex) return false;
+                    const count = Number(node.multiProteinCount || (Array.isArray(node.candidateUniprotIds) ? node.candidateUniprotIds.length : 0));
+                    if (count <= 1) return false;
+                    let scale = 1;
+                    try {{ scale = Math.max(0.5, Math.min(1.75, Number(activeAppearance && activeAppearance.protein_scale || 100) / 100)); }} catch (_) {{}}
+                    // Same position and radius (6) as the badge drawn in renderEditableOverlay.
+                    const badgeX = Number(node.cx || 0) - Math.max(4, Number(node.rx || 12) * scale);
+                    const badgeY = Number(node.cy || 0) - Math.max(4, Number(node.ry || 9) * scale);
+                    return Math.hypot(Number(candidate.x || 0) - badgeX, Number(candidate.y || 0) - badgeY) < (radius + 6 + 1.5);
+                }};
                 const isValidAutoPtmCandidate = (candidate, radius, node, nodeObstacles, edgeSegments, placed, allowPtmOverlap = false) => {{
                     if (
                         Number(candidate.x || 0) < (radius + 3) ||
@@ -9709,6 +10105,7 @@ def create_cst_pathway_viewer(
                         return false;
                     }}
                     if (circleOverlapsAutoPtmEdge(candidate.x, candidate.y, radius, edgeSegments)) return false;
+                    if (autoPtmCollidesWithBadge(candidate, radius, node)) return false;
                     for (const otherNode of (nodeObstacles || [])) {{
                         if (circleOverlapsAutoPtmNode(candidate.x, candidate.y, radius, otherNode, node.id)) {{
                             return false;
@@ -9762,6 +10159,19 @@ def create_cst_pathway_viewer(
                     );
                 }};
                 const buildAutoPtmPlacementForEntry = (local, node, ptmEntry, order, placed, nodeObstacles = null, edgeSegments = null, allowPtmOverlap = false) => {{
+                    const radius = Math.max(3, Number(ptmEntry && ptmEntry.radius || AUTO_PTM_RADIUS));
+                    const tag = autoPtmTagInfo(local, ptmEntry, radius);
+                    if (!tag) return buildAutoPtmPlacementForEntryCore(local, node, ptmEntry, order, placed, nodeObstacles, edgeSegments, allowPtmOverlap, null);
+                    let built = buildAutoPtmPlacementForEntryCore(local, node, ptmEntry, order, placed, nodeObstacles, edgeSegments, allowPtmOverlap, tag);
+                    if (!built) {{
+                        // No angle keeps the tag clear: place it by the usual rule and flag it.
+                        built = buildAutoPtmPlacementForEntryCore(local, node, ptmEntry, order, placed, nodeObstacles, edgeSegments, allowPtmOverlap, null);
+                        if (built && built.placement) built.placement.crowded = true;
+                    }}
+                    if (built && built.placedPoint) built.placedPoint.tag = autoPtmTagRect(node, built.placedPoint, tag);
+                    return built;
+                }};
+                const buildAutoPtmPlacementForEntryCore = (local, node, ptmEntry, order, placed, nodeObstacles = null, edgeSegments = null, allowPtmOverlap = false, tag = null) => {{
                     const ptmRadius = Math.max(3, Number(ptmEntry && ptmEntry.radius || AUTO_PTM_RADIUS));
                     local.ptmPlacementStatus = local.ptmPlacementStatus || {{}};
                     const resolvedNodeObstacles = Array.isArray(nodeObstacles)
@@ -9775,6 +10185,7 @@ def create_cst_pathway_viewer(
                         for (const outwardFactor of AUTO_PTM_OUTWARD_FACTORS) {{
                             const candidate = getAutoPtmCandidate(node, angleDeg, outwardFactor, ptmRadius);
                             if (!isValidAutoPtmCandidate(candidate, ptmRadius, node, resolvedNodeObstacles, resolvedEdgeSegments, placed, allowPtmOverlap)) continue;
+                            if (tag && !autoPtmTagFits(candidate, ptmRadius, node, resolvedNodeObstacles, placed, tag)) continue;
                             accepted = {{
                                 x: Number(candidate.x || 0),
                                 y: Number(candidate.y || 0),
@@ -9786,6 +10197,7 @@ def create_cst_pathway_viewer(
                         for (let inwardFactor = Number(accepted.outwardFactor || 0) - AUTO_PTM_PULL_IN_STEP; inwardFactor >= AUTO_PTM_MIN_OUTWARD_FACTOR; inwardFactor -= AUTO_PTM_PULL_IN_STEP) {{
                             const inwardCandidate = getAutoPtmCandidate(node, angleDeg, inwardFactor, ptmRadius);
                             if (!isValidAutoPtmCandidate(inwardCandidate, ptmRadius, node, resolvedNodeObstacles, resolvedEdgeSegments, placed, allowPtmOverlap)) break;
+                            if (tag && !autoPtmTagFits(inwardCandidate, ptmRadius, node, resolvedNodeObstacles, placed, tag)) break;
                             accepted = {{
                                 x: Number(inwardCandidate.x || 0),
                                 y: Number(inwardCandidate.y || 0),
@@ -9854,7 +10266,13 @@ def create_cst_pathway_viewer(
                         if (!Array.isArray(nodePtms) || !nodePtms.length) continue;
                         let order = 1;
                         for (const ptmEntry of nodePtms) {{
-                            const built = buildAutoPtmPlacementForEntry(local, node, ptmEntry, order, placed, nodeObstacles, edgeSegments);
+                            let built = buildAutoPtmPlacementForEntry(local, node, ptmEntry, order, placed, nodeObstacles, edgeSegments);
+                            if (autoPtmBadgeGuard && !(built && built.placement)) {{
+                                // No spot clear of the badge: place it as before rather than drop it.
+                                autoPtmBadgeGuard = false;
+                                try {{ built = buildAutoPtmPlacementForEntry(local, node, ptmEntry, order, placed, nodeObstacles, edgeSegments); }}
+                                finally {{ autoPtmBadgeGuard = true; }}
+                            }}
                             if (built && built.placement) {{
                                 placements.push(built.placement);
                                 placed.push(built.placedPoint);
@@ -9863,6 +10281,11 @@ def create_cst_pathway_viewer(
                         }}
                     }}
                     return placements;
+                }};
+                const buildAutoPtmPlacementsWhileLoading = (local) => {{
+                    autoPtmBadgeGuard = isBadgeSettingOnAtLoad(local);
+                    try {{ return buildAutoPtmPlacements(local); }}
+                    finally {{ autoPtmBadgeGuard = false; }}
                 }};
                 const setBatchSizePanelOpen = (local, isOpen) => {{
                     local.batchSizePanelOpen = !!isOpen;
@@ -9955,20 +10378,14 @@ def create_cst_pathway_viewer(
                     pushUndoSnapshot(local, buildSnapshot(local));
                     const startType = String(edge.startType || 'none');
                     const endType = String(edge.endType || 'arrow');
-                    if (endType === 'inhibitor' || startType === 'inhibitor') {{
-                        if (startType === 'inhibitor' && endType === 'inhibitor') {{
-                            edge.startType = 'none';
-                            edge.endType = 'inhibitor';
-                        }} else {{
-                            edge.startType = 'inhibitor';
-                            edge.endType = 'inhibitor';
-                        }}
-                    }} else if (startType === 'arrow' && endType === 'arrow') {{
+                    // Put the edge's end marker on both ends, or back to one end if it already has both.
+                    const marker = endType !== 'none' ? endType : (startType !== 'none' ? startType : 'arrow');
+                    if (startType === marker && endType === marker) {{
                         edge.startType = 'none';
-                        edge.endType = 'arrow';
+                        edge.endType = marker;
                     }} else {{
-                        edge.startType = 'arrow';
-                        edge.endType = 'arrow';
+                        edge.startType = marker;
+                        edge.endType = marker;
                     }}
                     renderEditableOverlay(local);
                     return true;
@@ -10003,31 +10420,25 @@ def create_cst_pathway_viewer(
                     const edge = findEdgeById(local, local.selectedEdgeId);
                     if (!edge) return false;
                     pushUndoSnapshot(local, buildSnapshot(local));
-                    edge.endType = String(edge.endType || 'arrow') === 'inhibitor' ? 'arrow' : 'inhibitor';
+                    // Arrow -> inhibitor -> circle -> arrow.
+                    const endOrder = ['arrow', 'inhibitor', 'circle', 'binding', 'cleavage'];
+                    const endIndex = endOrder.indexOf(String(edge.endType || 'arrow'));
+                    edge.endType = endOrder[(endIndex + 1) % endOrder.length];
                     renderEditableOverlay(local);
                     return true;
                 }};
                 const cycleSelectedEdgeInteractorType = (local) => {{
                     const edge = findEdgeById(local, local.selectedEdgeId);
                     if (!edge) return false;
-                    const startType = String(edge.startType || 'none');
-                    const endType = String(edge.endType || 'arrow');
-                    const hasStart = startType !== 'none';
-                    const startIsArrow = startType === 'arrow';
-                    const startIsInhibitor = startType === 'inhibitor';
-                    const endIsArrow = endType === 'arrow';
-                    const endIsInhibitor = endType === 'inhibitor';
+                    const hasStart = String(edge.startType || 'none') !== 'none';
+                    // Arrow -> inhibitor -> circle -> binding -> cleavage -> line -> arrow.
+                    // Double-ended edges stay double-ended; a line drops the start marker.
+                    const order = ['arrow', 'inhibitor', 'circle', 'binding', 'cleavage', 'none'];
+                    const index = order.indexOf(String(edge.endType || 'arrow'));
+                    const next = order[(index + 1) % order.length];
                     pushUndoSnapshot(local, buildSnapshot(local));
-                    if ((hasStart ? startIsArrow : true) && endIsArrow) {{
-                        edge.startType = hasStart ? 'inhibitor' : 'none';
-                        edge.endType = 'inhibitor';
-                    }} else if ((hasStart ? startIsInhibitor : true) && endIsInhibitor) {{
-                        edge.startType = 'none';
-                        edge.endType = 'none';
-                    }} else {{
-                        edge.startType = 'none';
-                        edge.endType = 'arrow';
-                    }}
+                    edge.endType = next;
+                    edge.startType = hasStart && next !== 'none' ? next : 'none';
                     renderEditableOverlay(local);
                     return true;
                 }};
@@ -10063,6 +10474,7 @@ def create_cst_pathway_viewer(
                     return {{
                         background: !!local.showPdfBackground,
                         protboxes: local.showProtboxes !== false,
+                        multiProteins: local.showMultiProteins === true,
                         ptms: local.showPtms !== false,
                         ptmLabels: local.showPtmLabels !== false,
                         ptmSymbols: local.showPtmSymbols !== false,
@@ -10085,6 +10497,11 @@ def create_cst_pathway_viewer(
                         queueRender();
                     }} else if (key === 'protboxes') {{
                         local.showProtboxes = enabled;
+                    }} else if (key === 'multiProteins') {{
+                        local.showMultiProteins = enabled;
+                        const layer = overlaySvg?.querySelector('[data-role="multi-protein-layer"]');
+                        if (layer) layer.style.display = enabled && local.showProtboxes !== false ? '' : 'none';
+                        return buildOverlayVisibilityState(local);
                     }} else if (key === 'ptms') {{
                         local.showPtms = enabled;
                     }} else if (key === 'ptmLabels') {{
@@ -10284,7 +10701,8 @@ def create_cst_pathway_viewer(
                             line: String(edge.dashed ? 'dashed' : 'solid'),
                             type: (String(edge.endType || 'arrow') === 'inhibitor')
                                 ? 'inhibition'
-                                : (String(edge.endType || 'arrow') === 'none' ? 'line' : 'arrow'),
+                                : (['circle', 'binding', 'cleavage'].includes(String(edge.endType)) ? String(edge.endType)
+                                    : (String(edge.endType || 'arrow') === 'none' ? 'line' : 'arrow')),
                             startType: String(edge.startType || 'none'),
                             endType: String(edge.endType || 'arrow'),
                             dashed: !!edge.dashed,
@@ -10320,6 +10738,9 @@ def create_cst_pathway_viewer(
                         edgeResizeMode: !!local.edgeResizeMode,
                         showMissing: stage.classList.contains('cst-show-missing'),
                         mouseMode: String(local.mouseMode || 'drag'),
+                        protboxSnap: local.protboxSnapEnabled !== false,
+                        protboxAlign: local.protboxAlignEnabled !== false,
+                        arrowSnap: local.arrowSnapEnabled !== false,
                         addArrowMode: !!local.addArrowMode,
                         addShapeType: String(local.addShapeType || 'ellipse'),
                         selectedNodeCount: selectedNodeIds.length,
@@ -10619,6 +11040,9 @@ def create_cst_pathway_viewer(
                             copiedEdges: [],
                             tabPreviewMode: false,
                             mouseMode: 'drag',
+                            protboxSnapEnabled: true,
+                            protboxAlignEnabled: true,
+                            arrowSnapEnabled: true,
                             mergedTextItems: [],
                             editingTextNodeId: null,
                             editingTextSnapshot: null,
@@ -10630,6 +11054,7 @@ def create_cst_pathway_viewer(
                             autoPtmPlacements: null,
                             autoPtmObstacleEdges: cloneStateSnapshot({ptm_obstacle_edges_json}),
                             showProtboxes: true,
+                            showMultiProteins: false,
                             showPtms: true,
                             showPtmLabels: true,
                             showPtmSymbols: true,
@@ -10757,12 +11182,16 @@ def create_cst_pathway_viewer(
                         const rect = viewport.getBoundingClientRect();
                         const offsetX = reviewMode ? content.offsetLeft : 0;
                         const offsetY = reviewMode ? content.offsetTop : 0;
-                        const focusX = (viewport.scrollLeft + (rect.width * 0.5) - offsetX) / prevZoom;
-                        const focusY = (viewport.scrollTop + (rect.height * 0.5) - offsetY) / prevZoom;
+                        const focusX = (viewport.scrollLeft + (rect.width * 0.5) - offsetX - viewPan.x) / prevZoom;
+                        const focusY = (viewport.scrollTop + (rect.height * 0.5) - offsetY - viewPan.y) / prevZoom;
                         local.zoom = nextZoom;
                         updateContentLayout();
-                        viewport.scrollLeft = Math.max(0, (focusX * nextZoom) - (rect.width * 0.5) + (reviewMode ? content.offsetLeft : 0));
-                        viewport.scrollTop = Math.max(0, (focusY * nextZoom) - (rect.height * 0.5) + (reviewMode ? content.offsetTop : 0));
+                        // Scroll as far as possible; the pan covers the rest.
+                        const wantX = (focusX * nextZoom) - (rect.width * 0.5) + (reviewMode ? content.offsetLeft : 0);
+                        const wantY = (focusY * nextZoom) - (rect.height * 0.5) + (reviewMode ? content.offsetTop : 0);
+                        viewport.scrollLeft = Math.max(0, wantX + viewPan.x);
+                        viewport.scrollTop = Math.max(0, wantY + viewPan.y);
+                        setViewPan(viewport.scrollLeft - wantX, viewport.scrollTop - wantY);
                     }};
                     const renderNow = () => {{
                         if (!stage.isConnected) return;
@@ -10772,7 +11201,7 @@ def create_cst_pathway_viewer(
                         if (Array.isArray(local.editableNodes)) {{
                             local.editableNodes = applyActiveFcToEditableNodes(local.editableNodes);
                             if (AUTO_PTM_RENDER_ENABLED && !Array.isArray(local.autoPtmPlacements)) {{
-                                local.autoPtmPlacements = buildAutoPtmPlacements(local);
+                                local.autoPtmPlacements = buildAutoPtmPlacementsWhileLoading(local);
                             }}
                             renderEditableOverlay(local);
                         }}
@@ -10853,7 +11282,7 @@ def create_cst_pathway_viewer(
                                 }}
                                 local.editableNodes = applyActiveFcToEditableNodes(local.editableNodes || []);
                                 if (AUTO_PTM_RENDER_ENABLED && !Array.isArray(local.autoPtmPlacements)) {{
-                                    local.autoPtmPlacements = buildAutoPtmPlacements(local);
+                                    local.autoPtmPlacements = buildAutoPtmPlacementsWhileLoading(local);
                                 }}
                                 local.hasSuccessfulRender = true;
                                 try {{
@@ -10915,9 +11344,18 @@ def create_cst_pathway_viewer(
                     window.addEventListener('resize', queueRender, reviewMode ? {{ passive: true, signal: reviewLifetime.signal }} : {{ passive: true }});
                     if (zoomInButton) zoomInButton.addEventListener('click', () => applyZoom((local.zoom || 1) + 0.2));
                     if (zoomOutButton) zoomOutButton.addEventListener('click', () => applyZoom((local.zoom || 1) - 0.2));
-                    if (zoomResetButton) zoomResetButton.addEventListener('click', () => applyZoom(1));
+                    if (zoomResetButton) zoomResetButton.addEventListener('click', () => {{ setViewPan(0, 0); applyZoom(1); }});
                     viewport.addEventListener('wheel', (evt) => {{
-                        if (!evt.ctrlKey) return;
+                        if (!evt.ctrlKey) {{
+                            // Wheel / two-finger scroll moves the diagram up, down, left and right.
+                            if (reviewMode) return;
+                            evt.preventDefault();
+                            const unit = evt.deltaMode === 1 ? 16 : (evt.deltaMode === 2 ? Number(viewport.clientHeight || 400) : 1);
+                            const dx = (evt.shiftKey && !evt.deltaX ? evt.deltaY : evt.deltaX) * unit;
+                            const dy = (evt.shiftKey && !evt.deltaX ? 0 : evt.deltaY) * unit;
+                            setViewPan(viewPan.x - dx, viewPan.y - dy);
+                            return;
+                        }}
                         evt.preventDefault();
                         const step = evt.deltaY < 0 ? 0.12 : -0.12;
                         applyZoom((local.zoom || 1) + step);
@@ -11143,13 +11581,29 @@ def create_cst_pathway_viewer(
                     evt.preventDefault();
                     evt.stopPropagation();
                 }};
+                const snapArrowEndpoint = (local, x, y) => {{
+                    const raw = {{x: Number(x || 0), y: Number(y || 0)}};
+                    if (local.arrowSnapEnabled === false) return raw;
+                    let best = raw, bestDistance = 14;
+                    for (const node of (local.editableNodes || [])) {{
+                        if (!node || node.isDrawingShape || node.isCompoundNode) continue;
+                        const cx = Number(node.cx || 0), cy = Number(node.cy || 0);
+                        const rx = Math.max(1, Number(node.rx || 12)), ry = Math.max(1, Number(node.ry || 9));
+                        for (const candidate of [{{x:cx-rx,y:cy}}, {{x:cx+rx,y:cy}}, {{x:cx,y:cy-ry}}, {{x:cx,y:cy+ry}}]) {{
+                            const distance = Math.hypot(raw.x - candidate.x, raw.y - candidate.y);
+                            if (distance < bestDistance) {{ best = candidate; bestDistance = distance; }}
+                        }}
+                    }}
+                    return best;
+                }};
                 const updatePendingArrowPreview = (local, point) => {{
                     if (!local.addArrowMode || !local.pendingArrowStart || !point) return;
+                    const snapped = snapArrowEndpoint(local, point.overlayX, point.overlayY);
                     const preview = createDefaultEdge(
                         Number(local.pendingArrowStart.x || 0),
                         Number(local.pendingArrowStart.y || 0),
-                        Number(point.overlayX || 0),
-                        Number(point.overlayY || 0),
+                        snapped.x,
+                        snapped.y,
                     );
                     applyEdgePreset(preview, String(local.addArrowPreset || 'arrow'));
                     preview.id = 'cst_edge_preview';
@@ -11311,8 +11765,9 @@ def create_cst_pathway_viewer(
                     if (drag.mode === 'edge-start') {{
                         const edge = findEdgeById(local, drag.edgeId);
                         if (!edge) return;
-                        edge.startX = Number(point.overlayX || 0);
-                        edge.startY = Number(point.overlayY || 0);
+                        const snapped = snapArrowEndpoint(local, point.overlayX, point.overlayY);
+                        edge.startX = snapped.x;
+                        edge.startY = snapped.y;
                         edge.controlX = edge.startX + Number(drag.startControlOffsetFromStartX || 0);
                         edge.controlY = edge.startY + Number(drag.startControlOffsetFromStartY || 0);
                         edge.bendPoints = (Array.isArray(drag.startBendPoints) ? drag.startBendPoints : []).map((item) => ({{
@@ -11332,8 +11787,9 @@ def create_cst_pathway_viewer(
                     if (drag.mode === 'edge-end') {{
                         const edge = findEdgeById(local, drag.edgeId);
                         if (!edge) return;
-                        edge.endX = Number(point.overlayX || 0);
-                        edge.endY = Number(point.overlayY || 0);
+                        const snapped = snapArrowEndpoint(local, point.overlayX, point.overlayY);
+                        edge.endX = snapped.x;
+                        edge.endY = snapped.y;
                         edge.controlX = edge.endX + Number(drag.startControlOffsetFromEndX || 0);
                         edge.controlY = edge.endY + Number(drag.startControlOffsetFromEndY || 0);
                         edge.bendPoints = (Array.isArray(drag.startBendPoints) ? drag.startBendPoints : []).map((item) => ({{
@@ -11414,6 +11870,29 @@ def create_cst_pathway_viewer(
                                 node.cy = snapped.cy;
                             }}
                         }}
+                    }} else if (node.legendTemplate === 'mk_legend_card' && ['left', 'right', 'top', 'bottom'].includes(drag.mode)) {{
+                        const mode = String(drag.mode);
+                        const corner = mode.startsWith('corner-') ? mode.slice(-2) : '';
+                        const sx = mode === 'left' || corner.endsWith('w') ? -1 : (mode === 'right' || corner.endsWith('e') ? 1 : 0);
+                        const sy = mode === 'top' || corner.startsWith('n') ? -1 : (mode === 'bottom' || corner.startsWith('s') ? 1 : 0);
+                        const left = drag.startCx - drag.startRx, right = drag.startCx + drag.startRx;
+                        const top = drag.startCy - drag.startRy, bottom = drag.startCy + drag.startRy;
+                        const px = Number(point.overlayX || 0), py = Number(point.overlayY || 0);
+                        const cardScale = Number(node.legendText?.scale) || 1;
+                        const card = window.mkLegendMenu?.legendCard?.(
+                            window.__mkCstViewerControls?.['{viewer_key}']?.getLegendContext?.() || {{}}, {{
+                                width: Math.max(10, sx < 0 ? right - px : (sx > 0 ? px - left : right - left)) / cardScale,
+                                height: Math.max(10, sy < 0 ? bottom - py : (sy > 0 ? py - top : bottom - top)) / cardScale,
+                                prefer: sx === 0 ? 'height' : 'width',
+                                overrides: node.legendText || {{}},
+                            }});
+                        if (card) {{
+                            node.legendText = {{ ...(node.legendText || {{}}), columns: String(card.columns), scale: String(cardScale) }};
+                            node.rx = card.width * cardScale / 2;
+                            node.ry = card.height * cardScale / 2;
+                            node.cx = sx < 0 ? right - node.rx : left + node.rx;
+                            node.cy = sy < 0 ? bottom - node.ry : top + node.ry;
+                        }}
                     }} else if (drag.mode === 'x') {{
                         const localPoint = toLocalAxes(point, node);
                         node.rx = Math.max(4, Math.abs(localPoint.x));
@@ -11475,6 +11954,35 @@ def create_cst_pathway_viewer(
                     }} else if (drag.mode === 'rotate') {{
                         const angle = (Math.atan2(point.overlayY - Number(node.cy || 0), point.overlayX - Number(node.cx || 0)) * 180) / Math.PI;
                         node.angle = evt.shiftKey ? (angle + 90) : snapRotationAngle(angle + 90);
+                    }} else if (String(drag.mode).startsWith('corner-') && node.legendTemplate) {{
+                        const corner = drag.mode.slice(-2);
+                        const sx = corner.endsWith('w') ? -1 : 1;
+                        const sy = corner.startsWith('n') ? -1 : 1;
+                        const opposite = rotatePoint(-sx * drag.startRx, -sy * drag.startRy, drag.startAngle);
+                        const anchorX = drag.startCx + opposite.x, anchorY = drag.startCy + opposite.y;
+                        const current = rotatePoint(Number(point.overlayX || 0) - anchorX,
+                            Number(point.overlayY || 0) - anchorY, -drag.startAngle);
+                        const vx = 2 * sx * drag.startRx, vy = 2 * sy * drag.startRy;
+                        const scale = Math.max(0.2, Math.min(8, (current.x * vx + current.y * vy) / (vx * vx + vy * vy)));
+                        node.rx = drag.startRx * scale;
+                        node.ry = drag.startRy * scale;
+                        node.legendSizePercent = 100 * node.rx / Math.max(0.01, Number(node.legendBaseRx || drag.startRx));
+                        const centerOffset = rotatePoint(sx * node.rx, sy * node.ry, drag.startAngle);
+                        node.cx = anchorX + centerOffset.x;
+                        node.cy = anchorY + centerOffset.y;
+                        if (node.legendTemplate === 'mk_legend_card') {{
+                            // Scale relative to the card's unscaled size at its current columns.
+                            const unscaled = window.mkLegendMenu?.legendCard?.(
+                                window.__mkCstViewerControls?.['{viewer_key}']?.getLegendContext?.() || {{}},
+                                {{ columns: Number(node.legendText?.columns), overrides: node.legendText || {{}} }});
+                            const cardScale = unscaled ? 2 * node.rx / unscaled.width : 1;
+                            node.legendText = {{ ...(node.legendText || {{}}), scale: String(Math.max(0.2, Math.min(8, cardScale))) }};
+                        }}
+                    }}
+                    if (node.legendTemplate && node.legendTemplate !== 'mk_legend_card' && ['x', 'y', 'left', 'right', 'top', 'bottom'].includes(drag.mode)) {{
+                        const aspect = Math.max(0.01, Number(drag.startRy || 9) / Math.max(0.01, Number(drag.startRx || 12)));
+                        if (['x', 'left', 'right'].includes(drag.mode)) node.ry = node.rx * aspect;
+                        else node.rx = node.ry / aspect;
                     }}
                     renderEditableOverlay(local);
                     evt.preventDefault();
@@ -11532,11 +12040,12 @@ def create_cst_pathway_viewer(
                         const point = pointerToViewer(evt);
                         if (!point) return;
                         pushUndoSnapshot(local, buildSnapshot(local));
+                        const snapped = snapArrowEndpoint(local, point.overlayX, point.overlayY);
                         const newEdge = createDefaultEdge(
                             Number(local.pendingArrowStart.x || 0),
                             Number(local.pendingArrowStart.y || 0),
-                            Number(point.overlayX || 0),
-                            Number(point.overlayY || 0),
+                            snapped.x,
+                            snapped.y,
                         );
                         applyEdgePreset(newEdge, String(local.addArrowPreset || 'arrow'));
                         newEdge.opacity = Number(local.globalOpacity || 1.0);
@@ -11606,6 +12115,10 @@ def create_cst_pathway_viewer(
                         beginDrag(evt, local, nodeId, 'move');
                         return;
                     }}
+                    if (role.startsWith('corner-') && nodeId) {{
+                        beginDrag(evt, local, nodeId, role);
+                        return;
+                    }}
                     if ((role === 'x' || role === 'y' || role === 'rotate') && nodeId) {{
                         beginDrag(evt, local, nodeId, role);
                         return;
@@ -11618,7 +12131,7 @@ def create_cst_pathway_viewer(
                         setBatchSizePanelOpen(local, false);
                         const point = pointerToViewer(evt);
                         if (!point) return;
-                        local.pendingArrowStart = {{ x: Number(point.overlayX || 0), y: Number(point.overlayY || 0) }};
+                        local.pendingArrowStart = snapArrowEndpoint(local, point.overlayX, point.overlayY);
                         updatePendingArrowPreview(local, point);
                         renderEditableOverlay(local);
                         evt.preventDefault();
@@ -11700,6 +12213,26 @@ def create_cst_pathway_viewer(
                         setSingleSelection(local, null);
                         local.selectedEdgeId = null;
                         renderEditableOverlay(local);
+                    }}
+                    if (!role && evt.button === 0 && !isMultiToggle) {{
+                        const startX = evt.clientX, startY = evt.clientY;
+                        const startPan = {{ x: viewPan.x, y: viewPan.y }};
+                        const previousCursor = overlaySvg.style.cursor;
+                        overlaySvg.style.cursor = 'grabbing';
+                        const movePan = (moveEvt) => {{
+                            setViewPan(startPan.x + moveEvt.clientX - startX, startPan.y + moveEvt.clientY - startY);
+                            moveEvt.preventDefault();
+                        }};
+                        const endPan = () => {{
+                            overlaySvg.style.cursor = previousCursor;
+                            window.removeEventListener('pointermove', movePan);
+                            window.removeEventListener('pointerup', endPan);
+                            window.removeEventListener('pointercancel', endPan);
+                        }};
+                        window.addEventListener('pointermove', movePan, {{ passive: false }});
+                        window.addEventListener('pointerup', endPan);
+                        window.addEventListener('pointercancel', endPan);
+                        evt.preventDefault();
                     }}
                 }});
                 overlaySvg.addEventListener('dblclick', (evt) => {{
@@ -11979,6 +12512,44 @@ def create_cst_pathway_viewer(
                         const expanded = expandEntriesWithGroups(local, [{{ type: 'node', id: nodeId }}]);
                         setSelectedEntries(local, expanded, {{ type: 'node', id: nodeId }});
                     }}
+                    if (String(node.shapeType || '').toLowerCase() === 'legend') {{
+                        removeNodeContextMenu();
+                        node.legendBaseRx = Math.max(0.01, Number(node.legendBaseRx || node.rx || 12));
+                        node.legendBaseRy = Math.max(0.01, Number(node.legendBaseRy || node.ry || 9));
+                        window.mkLegendMenu?.showContextMenu(evt, node.legendTemplate === 'mk_legend_card' ? {{
+                            settings: () => {{
+                                const scope = overlaySvg.closest('.tab-pane') || document;
+                                const popup = scope.querySelector('.mk-legend-popup[id$="_cst_legend_menu"]')
+                                    || document.querySelector('.mk-legend-popup[id$="_cst_legend_menu"]');
+                                const api = window.__mkCstViewerControls?.['{viewer_key}'];
+                                if (!popup || !api) return;
+                                window.mkLegendMenu?.openCardSettings(popup.id, api, {{
+                                    context: api.getLegendContext?.() || {{}},
+                                    overrides: node.legendText || {{}},
+                                    // Sticker changes replace the old ones; columns and scale are kept.
+                                    apply: (overrides) => {{
+                                        pushUndoSnapshot(local, buildSnapshot(local));
+                                        node.legendText = {{ columns: String(node.legendText?.columns || ''), scale: String(node.legendText?.scale || '1'), ...(overrides || {{}}) }};
+                                        renderEditableOverlay(local);
+                                    }},
+                                }});
+                            }},
+                            delete: () => {{ setSingleSelection(local, nodeId); deleteSelectedNode(local); }}
+                        }} : {{
+                            getPercent: () => node.legendSizePercent === 0 ? 0 : 100 * Number(node.rx || 0) / node.legendBaseRx,
+                            setPercent: value => {{
+                                pushUndoSnapshot(local, buildSnapshot(local));
+                                const scale = Math.max(0.01, value / 100);
+                                node.rx = node.legendBaseRx * scale;
+                                node.ry = node.legendBaseRy * scale;
+                                node.legendSizePercent = value;
+                                renderEditableOverlay(local);
+                            }},
+                            delete: () => {{ setSingleSelection(local, nodeId); deleteSelectedNode(local); }}
+                        }});
+                        renderEditableOverlay(local);
+                        return;
+                    }}
                     if (String(node.shapeType || 'ellipse') === 'text') {{
                         openTextMenu(local, evt, nodeId);
                         renderEditableOverlay(local);
@@ -12103,7 +12674,10 @@ def create_cst_pathway_viewer(
                         groups: [],
                     }};
                 }};
-                const buildCurrentExportSvg = () => {{
+                // Editing-only marks left out of every export.
+                const cstExportExclude = '.cst-edit-handle, .cst-selected-outline, .cst-handle-line, .cst-edit-edge-preview';
+                // options: crop {{x, y, width, height}} in page units, includeTooltips (default true).
+                const buildCurrentExportSvg = (options = {{}}) => {{
                     const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
                     const sourceOverlay = document.getElementById('{overlay_id}');
                     if (!sourceOverlay) return null;
@@ -12159,6 +12733,7 @@ def create_cst_pathway_viewer(
                         }}
                     }};
                     applyInlineStyles(sourceOverlay, exportSvg);
+                    window.mkExportPipeline?.stripExcluded(exportSvg, cstExportExclude);
                     exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
                     exportSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
                     exportSvg.setAttribute('xml:space', 'preserve');
@@ -12167,21 +12742,31 @@ def create_cst_pathway_viewer(
                     const contentRect = contentEl && typeof contentEl.getBoundingClientRect === 'function'
                         ? contentEl.getBoundingClientRect()
                         : null;
-                    const exportWidth = Math.max(
+                    let exportWidth = Math.max(
                         1,
                         Number((canvasEl && canvasEl.width) || 0) ||
                         Math.round(Number((contentRect && contentRect.width) || 0)) ||
                         Math.round({page_width} * 2)
                     );
-                    const exportHeight = Math.max(
+                    let exportHeight = Math.max(
                         1,
                         Number((canvasEl && canvasEl.height) || 0) ||
                         Math.round(Number((contentRect && contentRect.height) || 0)) ||
                         Math.round({page_height} * 2)
                     );
+                    const crop = options && options.crop && options.crop.width > 0 && options.crop.height > 0 ? options.crop : null;
+                    if (crop) {{
+                        // Same pixels per page unit as a full-page export; objects off the page are kept.
+                        const unitScale = exportWidth / {page_width};
+                        exportWidth = Math.max(1, Math.round(crop.width * unitScale));
+                        exportHeight = Math.max(1, Math.round(crop.height * unitScale));
+                        exportSvg.setAttribute('viewBox', [crop.x, crop.y, crop.width, crop.height].join(' '));
+                        exportSvg.style.setProperty('overflow', 'visible');
+                    }} else {{
+                        exportSvg.setAttribute('viewBox', '0 0 {page_width} {page_height}');
+                    }}
                     exportSvg.setAttribute('width', String(exportWidth));
                     exportSvg.setAttribute('height', String(exportHeight));
-                    exportSvg.setAttribute('viewBox', '0 0 {page_width} {page_height}');
                     exportSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
                     const backgroundVisible = !local || !!local.showPdfBackground;
                     if (backgroundVisible) {{
@@ -12224,7 +12809,7 @@ def create_cst_pathway_viewer(
                             }} catch (_bboxErr) {{}}
                         }}
                     }} catch (_bboxAnnotateErr) {{}}
-                    if (typeof window.__mkAppendPinnedTooltipsToSvg === 'function') {{
+                    if (options.includeTooltips !== false && typeof window.__mkAppendPinnedTooltipsToSvg === 'function') {{
                         window.__mkAppendPinnedTooltipsToSvg(sourceOverlay, exportSvg, exportWidth, exportHeight, stage);
                     }}
                     try {{
@@ -12245,6 +12830,38 @@ def create_cst_pathway_viewer(
                 window.__mkExportSvgMap[{_json_for_inline_script(export_key)}] = buildCurrentExportSvg;
                 window.__mkExportSvgMap[{_json_for_inline_script(viewer_key.lower())}] = buildCurrentExportSvg;
                 window.__mkExportSvgMap[{_json_for_inline_script(str(info.get("id") or "").strip().lower())}] = buildCurrentExportSvg;
+                // Download Diagram window (mk_export_studio.js): page/content bounds and cropped exports.
+                window.__mkExportSourceMap = window.__mkExportSourceMap || {{}};
+                window.__mkExportSourceMap['cst:{viewer_key}'] = {{
+                    get svg() {{ return document.getElementById('{overlay_id}'); }},
+                    isLive: () => {{
+                        const overlay = document.getElementById('{overlay_id}');
+                        return !!overlay && overlay.getClientRects().length > 0;
+                    }},
+                    prepare: () => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        if (!local) return;
+                        try {{
+                            setSingleSelection(local, null);
+                            local.selectedEdgeId = null;
+                            renderEditableOverlay(local);
+                        }} catch (_) {{}}
+                    }},
+                    getBounds: () => {{
+                        const overlay = document.getElementById('{overlay_id}');
+                        const viewportEl = document.getElementById('{viewport_id}');
+                        const pipe = window.mkExportPipeline;
+                        return {{
+                            page: {{ x: 0, y: 0, width: {page_width}, height: {page_height} }},
+                            content: pipe && overlay ? pipe.contentBounds(overlay, cstExportExclude) : null,
+                            view: pipe && overlay && viewportEl ? pipe.screenRectToUser(overlay, viewportEl.getBoundingClientRect()) : null,
+                        }};
+                    }},
+                    buildSvg: (options) => buildCurrentExportSvg(options || {{}}),
+                    // The appearance settings drawn right now (for the version & settings stamp).
+                    getAppearance: () => Object.assign({{}}, activeAppearance),
+                    viewer: 'cst',
+                }};
                 if (window.Shiny && Shiny.addCustomMessageHandler && !window.__mkExportHandlerInstalled) {{
                     window.__mkExportHandlerInstalled = true;
                     Shiny.addCustomMessageHandler('request_export_snapshot', function(msg) {{
@@ -12277,10 +12894,56 @@ def create_cst_pathway_viewer(
                             return el.dataset[key];
                         }};
                         const paint = (el, attr, value, enabled) => {{ el.setAttribute(attr, enabled && value ? value : remember(el, attr)); }};
+                        // Label and icon stroke from the More popup: drawn behind the text; size 0 restores the original.
+                        // kind: protein_text, ptm_text, metabolite_text or ptm_symbol.
+                        const strokeLabel = (el, kind) => {{
+                            // Missing settings use the current defaults (mk_appearance_settings.APPEARANCE_STROKE_DEFAULTS).
+                            const strokeDefaults = {STROKE_DEFAULTS_JSON};
+                            const pick = (key, fallback) => style[key] ?? strokeDefaults[key] ?? fallback;
+                            const width = Number(pick(`${{kind}}_stroke_width`, 0));
+                            const on = Number.isFinite(width) && width > 0;
+                            const rawOpacity = Number(pick(`${{kind}}_stroke_opacity`, 100));
+                            const opacity = (Number.isFinite(rawOpacity) ? rawOpacity : 100) / 100;
+                            const color = pick(`${{kind}}_stroke`, '#FFFFFF');
+                            if (String(el.localName || '').toLowerCase() === 'image') {{
+                                paint(el, 'filter', on ? iconHaloFilter(el, width, opacity, color) : '', on);
+                                return;
+                            }}
+                            paint(el, 'stroke', color, on);
+                            paint(el, 'stroke-width', String(width), on);
+                            paint(el, 'stroke-opacity', String(opacity), on);
+                            paint(el, 'stroke-linejoin', 'round', on);
+                            paint(el, 'paint-order', 'stroke fill', on);
+                        }};
+                        // Image icons (SVG arrows, crosses, plus signs) cannot take a stroke, so a filter grows the icon's
+                        // shape by half the stroke size and paints it behind in the stroke color, like a text stroke.
+                        // One filter per drawing, kept in its <defs> so exports carry it.
+                        const iconHaloFilter = (el, width, opacity, color) => {{
+                            const svg = el.ownerSVGElement;
+                            if (!svg) return '';
+                            const NS = 'http://www.w3.org/2000/svg';
+                            let filter = svg.querySelector('filter[data-mk-icon-halo]');
+                            if (!filter) {{
+                                let defs = svg.querySelector(':scope > defs');
+                                if (!defs) {{ defs = document.createElementNS(NS, 'defs'); svg.insertBefore(defs, svg.firstChild); }}
+                                filter = document.createElementNS(NS, 'filter');
+                                filter.setAttribute('id', 'mk-icon-halo-' + Math.random().toString(36).slice(2, 10));
+                                filter.setAttribute('data-mk-icon-halo', '');
+                                [['x', '-50%'], ['y', '-50%'], ['width', '200%'], ['height', '200%'], ['color-interpolation-filters', 'sRGB']].forEach(([k, v]) => filter.setAttribute(k, v));
+                                filter.innerHTML = '<feMorphology in="SourceAlpha" operator="dilate" result="grown"/><feFlood/><feComposite in2="grown" operator="in" result="halo"/>'
+                                    + '<feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>';
+                                defs.appendChild(filter);
+                            }}
+                            filter.querySelector('feMorphology').setAttribute('radius', String(width / 2));
+                            filter.querySelector('feFlood').setAttribute('flood-color', color);
+                            filter.querySelector('feFlood').setAttribute('flood-opacity', String(opacity));
+                            return `url(#${{filter.id}})`;
+                        }};
                         shell.querySelectorAll('.cst-protein-oval-label').forEach((el) => {{
                             if (style.protein_label_size) el.setAttribute('font-size', style.protein_label_size);
                             if (style.protein_label_font) el.setAttribute('font-family', style.protein_label_font);
                             paint(el, 'fill', style.protein_text, style.protein_text_enabled === true);
+                            strokeLabel(el, 'protein_text');
                             if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
                         }});
                         if (overlaySvg && typeof overlaySvg.__positionPtmOverflowIndicators === 'function') {{
@@ -12339,12 +13002,14 @@ def create_cst_pathway_viewer(
                             }}
                             if (style.ptm_label_font) el.setAttribute('font-family', style.ptm_label_font);
                             paint(el, 'fill', style.ptm_text, style.ptm_text_enabled === true);
+                            strokeLabel(el, 'ptm_symbol');
                             if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
                         }});
                         shell.querySelectorAll('.cst-auto-ptm-site-label').forEach((el) => {{
                             if (style.ptm_label_size) el.setAttribute('font-size', style.ptm_label_size);
                             if (style.ptm_label_font) el.setAttribute('font-family', style.ptm_label_font);
                             paint(el, 'fill', style.ptm_text, style.ptm_text_enabled === true);
+                            strokeLabel(el, 'ptm_text');
                             if (style.ptm_opacity !== undefined) el.setAttribute('opacity', String(Number(style.ptm_opacity) / 100));
                             const dx = Number(el.getAttribute('data-label-direction-x') || 0);
                             const dy = Number(el.getAttribute('data-label-direction-y') || 0);
@@ -12356,6 +13021,8 @@ def create_cst_pathway_viewer(
                             const shiftedTransform = [originalTransform, labelOffsetTransform].filter(Boolean).join(' ');
                             if (shiftedTransform) el.setAttribute('transform', shiftedTransform); else el.removeAttribute('transform');
                         }});
+                        syncCstPtmTagIcons(shell);
+                        recenterCstInternalPtmPairs(shell);
                         shell.querySelectorAll('.cst-metabolite-node').forEach((el) => {{
                             if (style.metabolite_scale) {{
                                 ['r', 'rx', 'ry', 'width', 'height'].forEach((attr) => {{
@@ -12375,9 +13042,10 @@ def create_cst_pathway_viewer(
                             if (style.metabolite_label_size) el.setAttribute('font-size', style.metabolite_label_size);
                             if (style.metabolite_label_font) el.setAttribute('font-family', style.metabolite_label_font);
                             paint(el, 'fill', style.metabolite_text, style.metabolite_text_enabled === true);
+                            strokeLabel(el, 'metabolite_text');
                             if (style.metabolite_opacity !== undefined) el.setAttribute('opacity', String(Number(style.metabolite_opacity) / 100));
                         }});
-                        shell.querySelectorAll('.cst-edit-edge-group path, .cst-edit-edge-group line, .cst-edit-edge-group polygon').forEach((el) => {{
+                        shell.querySelectorAll('.cst-edit-edge-group path, .cst-edit-edge-group line, .cst-edit-edge-group polygon, .cst-edit-edge-group circle[data-role^="edge-marker"]').forEach((el) => {{
                             paint(el, 'stroke', style.edge_color, style.edge_color_enabled === true);
                             if (style.edge_width) el.setAttribute('stroke-width', style.edge_width);
                             if (style.edge_opacity !== undefined) el.setAttribute('opacity', String(Number(style.edge_opacity) / 100));
@@ -12430,6 +13098,14 @@ def create_cst_pathway_viewer(
                                         + ' L ' + point.x.toFixed(3) + ' ' + point.y.toFixed(3)
                                         + ' L ' + (bx - nx * headWidth * 0.5).toFixed(3) + ' ' + (by - ny * headWidth * 0.5).toFixed(3) + ' Z';
                                     marker.setAttribute('d', d);
+                                }} else if (type === 'binding' || type === 'cleavage') {{
+                                    const sign = atStart ? -1 : 1;
+                                    marker.setAttribute('d', getEdgeShapedMarker(type, point.x, point.y, sign * point.tx, sign * point.ty, edge.strokeWidth).d);
+                                }} else if (type === 'circle') {{
+                                    const radius = Math.max(7.5, Number(edge.strokeWidth || 2.2) * 3.25) / 2;
+                                    const direction = atStart ? 1 : -1;
+                                    marker.setAttribute('cx', (point.x + point.tx * radius * direction).toFixed(3));
+                                    marker.setAttribute('cy', (point.y + point.ty * radius * direction).toFixed(3));
                                 }} else if (type === 'inhibitor') {{
                                     const half = Math.max(4, Number(edge.strokeWidth || 1.6) * 2.35);
                                     marker.setAttribute('x1', (point.x + nx * half).toFixed(3));
@@ -12449,6 +13125,11 @@ def create_cst_pathway_viewer(
                                     const bar = getInhibitorBarPoints(edge);
                                     endMarker.setAttribute('x1', bar.left.x.toFixed(3)); endMarker.setAttribute('y1', bar.left.y.toFixed(3));
                                     endMarker.setAttribute('x2', bar.right.x.toFixed(3)); endMarker.setAttribute('y2', bar.right.y.toFixed(3));
+                                }} else if (String(edge.endType) === 'circle') {{
+                                    const ring = getEdgeCirclePoints(edge, false);
+                                    endMarker.setAttribute('cx', ring.cx.toFixed(3)); endMarker.setAttribute('cy', ring.cy.toFixed(3));
+                                }} else if (['binding', 'cleavage'].includes(String(edge.endType))) {{
+                                    endMarker.setAttribute('d', getEdgeEndShapedMarker(edge, false).d);
                                 }}
                             }}
                             if (backTrim > 0 && startMarker) setMarker(startMarker, markerAt(backTrim, true), String(edge.startType || 'none'), true);
@@ -12460,6 +13141,11 @@ def create_cst_pathway_viewer(
                                     const bar = getStartInhibitorBarPoints(edge);
                                     startMarker.setAttribute('x1', bar.left.x.toFixed(3)); startMarker.setAttribute('y1', bar.left.y.toFixed(3));
                                     startMarker.setAttribute('x2', bar.right.x.toFixed(3)); startMarker.setAttribute('y2', bar.right.y.toFixed(3));
+                                }} else if (String(edge.startType) === 'circle') {{
+                                    const ring = getEdgeCirclePoints(edge, true);
+                                    startMarker.setAttribute('cx', ring.cx.toFixed(3)); startMarker.setAttribute('cy', ring.cy.toFixed(3));
+                                }} else if (['binding', 'cleavage'].includes(String(edge.startType))) {{
+                                    startMarker.setAttribute('d', getEdgeEndShapedMarker(edge, true).d);
                                 }}
                             }}
                             const linePath = buildEdgePath(edge);
@@ -12488,6 +13174,54 @@ def create_cst_pathway_viewer(
                     return true;
                 }};
                 window.__mkCstViewerControls['{viewer_key}'] = {{
+                    getSelectedLegend: () => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        const node = local && findNodeById(local, local.selectedNodeId);
+                        return node?.legendTemplate && node.legendTemplate !== 'mk_legend_card' ? {{templateId: node.legendTemplate, labels: node.legendText || {{}}, source: node.legendSource || 'fill'}} : null;
+                    }},
+                    updateSelectedLegend: (spec) => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        const node = local && findNodeById(local, local.selectedNodeId);
+                        if (!node?.legendTemplate || node.legendTemplate !== spec?.templateId) return false;
+                        pushUndoSnapshot(local, buildSnapshot(local));
+                        node.legendText = Object.assign({{}}, spec.labels || {{}});
+                        node.legendSource = spec.source === 'outline' ? 'outline' : 'fill';
+                        renderEditableOverlay(local);
+                        return true;
+                    }},
+                    getLegendContext: () => ({{comparisons: {comparison_names_json}, ptmNames: legendConfig.ptmNames || {{}},
+                        ptmComparisons: legendConfig.ptmContext?.comparisons || [],
+                        ptmShapes: legendConfig.ptmContext?.shapes || [],
+                        multiComparison: {str(temporal_mode).lower()},
+                        multiProteinBadges: window[renderStateKey]?.['{viewer_key}']?.showMultiProteins === true,
+                        // CST maps carry no interaction keywords: one row per edge type drawn, named by type.
+                        edgeLegendEntries: (() => {{
+                            const names = {{ arrow: 'Arrow', inhibitor: 'Inhibitor', circle: 'Circle', binding: 'Binding', cleavage: 'Cleavage', none: 'Line' }};
+                            const lines = {{ arrow: 'arrow', inhibitor: 'inhibition', circle: 'circle', binding: 'binding', cleavage: 'cleavage', none: 'line' }};
+                            const seen = new Set();
+                            const entries = [];
+                            // In Data Analysis Mode the artwork draws the edges; they are kept as PTM obstacles.
+                            const cstLocal = window[renderStateKey]?.['{viewer_key}'];
+                            const cstEdges = (cstLocal?.editableEdges || []).length ? cstLocal.editableEdges : (cstLocal?.autoPtmObstacleEdges || []);
+                            cstEdges.forEach((edge) => {{
+                                if (!edge) return;
+                                const endType = names[edge.endType] && edge.endType !== 'none' ? edge.endType
+                                    : (names[edge.startType] ? edge.startType : 'none');
+                                const line = (edge.dashed ? 'dashed_' : '') + lines[endType];
+                                if (seen.has(line)) return;
+                                seen.add(line);
+                                // CST's drawing conventions: solid arrows mean activation or interaction, dashed arrows translocation.
+                                const conventional = {{ arrow: 'Activation, Interaction', dashed_arrow: 'Translocation' }}[line];
+                                entries.push({{ line, label: conventional || ((edge.dashed ? 'Dashed ' : '') + names[endType]) }});
+                            }});
+                            return entries;
+                        }})(),
+                        ptmOverflowMarkers: !!document.getElementById('{overlay_id}')?.querySelector('.cst-ptm-overflow-indicator'),
+                        pathwaySource: {_json_for_inline_script('cst' if info.get('id') else '')},
+                        inputLayout: legendConfig.inputLayout || 'basic',
+                        significance: legendConfig.significance || '',
+                        gradientStops: legendConfig.stops || [], outlineStops: legendConfig.outlineStops || [],
+                        outlineSeparate: JSON.stringify(legendConfig.stops || []) !== JSON.stringify(legendConfig.outlineStops || [])}}),
                     selectReviewNode: (nodeId, pan = true) => {{
                         const local = window[renderStateKey]?.['{viewer_key}'];
                         if (!reviewMode || !local || !findNodeById(local, nodeId)) return false;
@@ -12606,8 +13340,29 @@ def create_cst_pathway_viewer(
                     addLegend: (orientation = 'vertical') => {{
                         const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
                         if (!local) return false;
+                        const spec = orientation && typeof orientation === 'object' ? orientation : null;
                         const center = getViewportCenter();
-                        const node = createLegendNode(orientation, center.overlayX, center.overlayY);
+                        const node = createLegendNode(spec ? spec.orientation : orientation, center.overlayX, center.overlayY);
+                        if (spec) {{
+                            node.legendSource = spec.source === 'outline' ? 'outline' : 'fill';
+                            node.legendText = Object.assign({{}}, spec.labels || {{}});
+                            node.legendTemplate = spec.templateId || '';
+                        }}
+                        if (spec?.templateId) {{
+                            const markup = window.mkLegendMenu?.render(spec.templateId, spec.labels || {{}},
+                                {{gradientStops: legendConfig.stops, outlineStops: legendConfig.outlineStops}}, spec.source || 'fill');
+                            if (!markup) return false;
+                            const box = String(new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement.getAttribute('viewBox') || '0 0 160 50').split(/\\s+/).map(Number);
+                            const width = Math.min(220, Math.max(90, Number(box[2]) || 160));
+                            node.rx = width / 2;
+                            node.ry = width * ((Number(box[3]) || 50) / (Number(box[2]) || 160)) / 2;
+                            node.legendTemplate = spec.templateId;
+                            node.legendText = spec.labels || {{}};
+                            node.legendSource = spec.source === 'outline' ? 'outline' : 'fill';
+                            node.legendBaseRx = node.rx;
+                            node.legendBaseRy = node.ry;
+                            node.legendSizePercent = 100;
+                        }}
                         pushUndoSnapshot(local, buildSnapshot(local));
                         const firstNonShapeIndex = Array.isArray(local.editableNodes)
                             ? local.editableNodes.findIndex((item) => !(item && item.isDrawingShape))
@@ -12618,6 +13373,34 @@ def create_cst_pathway_viewer(
                         }} else {{
                             local.editableNodes.push(node);
                         }}
+                        setSingleSelection(local, node.id);
+                        renderEditableOverlay(local);
+                        return true;
+                    }},
+                    // Legend card: every sticker for this pathway in one resizable card.
+                    addLegendCard: () => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        if (!local) return false;
+                        const card = window.mkLegendMenu?.legendCard?.(
+                            window.__mkCstViewerControls?.['{viewer_key}']?.getLegendContext?.() || {{}}, {{}});
+                        if (!card) return false;
+                        const center = getViewportCenter();
+                        const node = createLegendNode('horizontal', center.overlayX, center.overlayY);
+                        node.legendTemplate = 'mk_legend_card';
+                        node.legendText = {{ columns: String(card.columns) }};
+                        node.legendSource = 'fill';
+                        node.rx = card.width / 2;
+                        node.ry = card.height / 2;
+                        node.legendBaseRx = node.rx;
+                        node.legendBaseRy = node.ry;
+                        node.legendSizePercent = 100;
+                        pushUndoSnapshot(local, buildSnapshot(local));
+                        const firstNonShapeIndex = Array.isArray(local.editableNodes)
+                            ? local.editableNodes.findIndex((item) => !(item && item.isDrawingShape))
+                            : -1;
+                        local.editableNodes = local.editableNodes || [];
+                        if (firstNonShapeIndex >= 0) local.editableNodes.splice(firstNonShapeIndex, 0, node);
+                        else local.editableNodes.push(node);
                         setSingleSelection(local, node.id);
                         renderEditableOverlay(local);
                         return true;
@@ -12700,6 +13483,27 @@ def create_cst_pathway_viewer(
                     getMouseMode: () => {{
                         const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
                         return local ? String(local.mouseMode || 'drag') : 'drag';
+                    }},
+                    toggleProtboxSnap: () => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        if (!local) return false;
+                        local.protboxSnapEnabled = !local.protboxSnapEnabled;
+                        emitExternalControlState(local);
+                        return local.protboxSnapEnabled;
+                    }},
+                    toggleProtboxAlign: () => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        if (!local) return false;
+                        local.protboxAlignEnabled = !local.protboxAlignEnabled;
+                        emitExternalControlState(local);
+                        return local.protboxAlignEnabled;
+                    }},
+                    toggleArrowSnap: () => {{
+                        const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
+                        if (!local) return false;
+                        local.arrowSnapEnabled = !local.arrowSnapEnabled;
+                        emitExternalControlState(local);
+                        return local.arrowSnapEnabled;
                     }},
                     getState: () => {{
                         const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];

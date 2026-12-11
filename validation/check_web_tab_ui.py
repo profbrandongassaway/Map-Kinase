@@ -145,6 +145,47 @@ def run(output: Path) -> list[dict]:
                         protein.wait_for(state='visible', timeout=15000)
                         ptm.wait_for(state='visible', timeout=15000)
 
+                        badge_layer = preview.locator('[data-role="multi-protein-layer"]' if source == 'cst'
+                                                      else '[data-type="multi-protein-layer"]')
+                        badge = badge_layer.locator('[data-role="multi-protein-indicator"]' if source == 'cst'
+                                                    else '[data-type="multi-protein-indicator"]')
+                        badge.first.wait_for(state='attached', timeout=15000)
+                        badge_button = page.locator('#web_viewer_toggle_multiProteins')
+                        page.locator('#web_viewer_settings_btn').click()
+                        # The badge toggle and its help sit in the Web Pathways Settings card, beside the checkbox.
+                        badge_help = page.locator('.mk-badge-row').filter(has=page.locator('#web_viewer_toggle_multiProteins')) \
+                            .locator('.mk-inline-help[aria-label="Protein number badge help"]')
+                        badge_help.hover()
+                        page.locator('.mk-floating-help-tooltip img[src="/viewer-help-assets/info/protein_number_badge.png"]').wait_for(state='visible', timeout=5000)
+                        page.wait_for_function("""() => {
+                            const image = document.querySelector('.mk-floating-help-tooltip img[src="/viewer-help-assets/info/protein_number_badge.png"]');
+                            return !!image && image.complete && image.naturalWidth > 0;
+                        }""", timeout=5000)
+                        badge_help_image = page.evaluate("""() => {
+                            const image = document.querySelector('.mk-floating-help-tooltip img[src="/viewer-help-assets/info/protein_number_badge.png"]');
+                            return !!image && image.complete && image.naturalWidth > 0;
+                        }""")
+                        check_badge = lambda: page.evaluate("""selector => {
+                            const layer = document.querySelector(selector);
+                            return {count: layer?.querySelectorAll('[data-role="multi-protein-indicator"], [data-type="multi-protein-indicator"]').length || 0,
+                                    visible: !!layer && getComputedStyle(layer).display !== 'none',
+                                    // Only legend cards may sit above the badges.
+                                    top: !!layer && [...layer.parentElement.children].slice([...layer.parentElement.children].indexOf(layer) + 1)
+                                        .every(node => ['legend-card-layer'].includes(node.getAttribute('data-type') || node.getAttribute('data-role')))};
+                        }""", '[data-role="multi-protein-layer"]' if source == 'cst' else '[data-type="multi-protein-layer"]')
+                        initial_badge = check_badge()
+                        badge_button.click()
+                        shown_badge = check_badge()
+                        badge_button.click()
+                        hidden_badge = check_badge()
+                        record['assertions'].append({'name':'Badges start hidden, toggle without Run, and stay above pathway objects',
+                            'passed':initial_badge['count'] > 0 and not initial_badge['visible']
+                                     and shown_badge['visible'] and shown_badge['top']
+                                     and not hidden_badge['visible'] and hidden_badge['count'] == initial_badge['count'],
+                            'actual':{'initial':initial_badge,'shown':shown_badge,'hidden':hidden_badge}})
+                        record['assertions'].append({'name':'Badge help bubble shows the example image',
+                            'passed':badge_help_image, 'actual':badge_help_image})
+
                         # Real production selector/Run regression, including final client data.
                         snapshot = """() => {
                             const data=window.__mkExportSnapshotMap.web();

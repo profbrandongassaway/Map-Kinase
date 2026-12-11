@@ -16,6 +16,20 @@ def _normalize_species_folder(species: str) -> str:
     return cleaned.strip("_") or "unknown"
 
 
+def _wiki_edge_keyword(arrow_head: str) -> str:
+    """Readable name of a GPML ArrowHead for the pathway edge-type legend sticker."""
+    head = str(arrow_head or "").strip()
+    lowered = head.lower()
+    if lowered in {"", "arrow", "line"}:
+        return "Interaction"  # plain GPML arrows and interactions without an arrowhead
+    if lowered in {"tbar", "mim-inhibition"}:
+        return "Inhibition"
+    if lowered == "mim-transcription-translation":
+        return "Transcription/translation"
+    name = re.sub(r"^mim-", "", head, flags=re.IGNORECASE).replace("-", " ").replace("_", " ").strip()
+    return name[:1].upper() + name[1:].lower() if name else "Interaction"
+
+
 def _extract_species_from_gpml(gpml_content: str) -> str:
     try:
         root = ET.fromstring(gpml_content)
@@ -487,8 +501,15 @@ class WikiPathwaysAPI(BasePathwayAPI):
                                 x1 = y1 = x2 = y2 = None
                             arrow_head = p_end.get("ArrowHead", "") or p_start.get("ArrowHead", "")
                             line_style = force_line or "arrow"
-                            if not force_line and arrow_head.lower() == "tbar":
+                            if not force_line and arrow_head.lower() in {"tbar", "mim-inhibition"}:
                                 line_style = "inhibition"
+                            elif not force_line and arrow_head.lower() == "mim-catalysis":
+                                # MIM catalysis: a line ending in an open circle.
+                                line_style = "circle"
+                            elif not force_line and arrow_head.lower() == "mim-binding":
+                                line_style = "binding"  # notched arrowhead
+                            elif not force_line and arrow_head.lower() == "mim-cleavage":
+                                line_style = "cleavage"  # tick-and-slash cut mark
                             arrow = {
                                 "entry1": p_start.get("GraphRef"),
                                 "entry2": p_end.get("GraphRef"),
@@ -500,12 +521,17 @@ class WikiPathwaysAPI(BasePathwayAPI):
                                 "y2": y2,
                                 "connector_type": connector_type,
                                 "control_points": [],
+                                # GPML arrowhead name for the edge-type legend sticker; the plain
+                                # line half of an elbow connector is not an interaction of its own.
+                                "keyword": "" if force_line else _wiki_edge_keyword(arrow_head),
                             }
                             if line_style_attr == "broken":
                                 if arrow["line"] == "arrow":
                                     arrow["line"] = "dashed_arrow"
                                 elif arrow["line"] == "inhibition":
                                     arrow["line"] = "dashed_inhibition"
+                                elif arrow["line"] in {"circle", "binding", "cleavage"}:
+                                    arrow["line"] = "dashed_" + arrow["line"]
                                 else:
                                     arrow["line"] = "dashed_line"
                             return arrow
@@ -513,7 +539,7 @@ class WikiPathwaysAPI(BasePathwayAPI):
                         if connector_type == "elbow":
                             if len(points) >= 3:
                                 # Use provided three points: first->middle, middle->end
-                                arrow_on_start = (points[0].get("ArrowHead", "") or "").lower() in {"tbar", "arrow"}
+                                arrow_on_start = (points[0].get("ArrowHead", "") or "").lower() in {"tbar", "mim-inhibition", "arrow", "mim-catalysis", "mim-binding", "mim-cleavage"}
                                 if arrow_on_start:
                                     arrow_seg = _build_arrow(points[0], points[1])
                                     line_seg = _build_arrow(points[1], points[2], force_line="line")

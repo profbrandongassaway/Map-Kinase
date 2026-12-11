@@ -443,9 +443,23 @@ deployment_validation/url_check_results*.json
 # Standalone GCR-ssGSEA3 research experiment
 /experiments/gcr_ssgsea3/
 
+# Retired ortholog mapping scripts and their archived input snapshot
+/ortholog_mapping/old/
+
 # Keep complete reports and evidence from fresh full-suite runs eligible for Git.
 !/validation_artifacts/current-*/
 !/validation_artifacts/current-*/**
 
 # Local validation environment; the suite's source and reports remain trackable.
 /validation_artifacts/test_dependencies/python/
+
+# Local data and generated output kept out of the website repository
+data_analysis/
+validation_artifacts/current-*/
+validation_artifacts/badge-toggle-check/
+.kegg_cache/
+.wikipathways_cache/
+ortholog_mapping/figures/output/
+cst_diagram_editor/reviews.json
+cst_diagram_editor/reviews.lock
+cst_diagram_editor/cst_human_reviews*.json

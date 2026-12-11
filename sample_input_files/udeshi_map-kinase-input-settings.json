@@ -1,0 +1,123 @@
+{
+  "format": "map-kinase-input-settings",
+  "version": 4,
+  "datasets": {
+    "protein": {
+      "columns": {
+        "uniprot": {
+          "header": "T: UniprotID",
+          "occurrence": 0
+        },
+        "gene": {
+          "header": "T: geneSymbol",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "Basal_x-y_Luminal",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [],
+        "significance": [],
+        "tooltip": []
+      }
+    },
+    "ptm": {
+      "columns": {
+        "uniprot": {
+          "header": "T: UniprotID",
+          "occurrence": 0
+        },
+        "site": {
+          "header": "SitePositionAA",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "Basal_x-y_Luminal",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [],
+        "significance": [],
+        "tooltip": []
+      }
+    },
+    "ptm2": {
+      "columns": {
+        "uniprot": {
+          "header": "T: UniprotID",
+          "occurrence": 0
+        },
+        "site": {
+          "header": "SitePositionAA",
+          "occurrence": 0
+        },
+        "comparison": [
+          {
+            "header": "Basal_x-y_Luminal",
+            "occurrence": 0
+          }
+        ],
+        "outline": [],
+        "pvalue": [],
+        "significance": [],
+        "tooltip": []
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "label": "Basal_x-y_Luminal",
+      "protein": {
+        "header": "Basal_x-y_Luminal",
+        "occurrence": 0
+      },
+      "protein_outline": null,
+      "protein_significance": null,
+      "ptm_fill": {
+        "header": "Basal_x-y_Luminal",
+        "occurrence": 0
+      },
+      "ptm_outline": null,
+      "ptm_significance": null,
+      "ptm2_fill": {
+        "header": "Basal_x-y_Luminal",
+        "occurrence": 0
+      },
+      "ptm2_outline": null,
+      "ptm2_significance": null,
+      "ptm3_fill": null,
+      "ptm3_outline": null,
+      "ptm3_significance": null,
+      "metabolite_fill": null,
+      "metabolite_outline": null,
+      "metabolite_significance": null
+    }
+  ],
+  "layout_options": {
+    "layout": "basic",
+    "significance_source": "p_q",
+    "threshold": 0.05,
+    "multi_comparison": false,
+    "fold_cutoff_enabled": false,
+    "fold_cutoff": 1.0
+  },
+  "species": "human",
+  "ptm_type": "ubiquitination",
+  "ptm_settings": {
+    "ptm": {
+      "name": "PTM 1",
+      "type": "ubiquitination",
+      "shape": "square"
+    },
+    "ptm2": {
+      "name": "PTM 2",
+      "type": "acetylation",
+      "shape": "diamond"
+    }
+  }
+}

@@ -1,5 +1,7 @@
 # CST diagram editor
 
+The standalone CST mapping utilities are also kept in this directory: `m8_pathway_label_mapper.py` (label suggestions), `m9_cst_webpage_scraper.py` (CST webpage data), `m10_psp_uniprot_lookup.py` (PhosphoSitePlus IDs), `m11_cst_pathway_index.py` (module indexes and reports), and `m12_compare_cst_mapping_sources.py` (mapping-source comparison). Run their commands from the repository root. They continue to use the existing `MapKinase_WebApp/cache` and `MapKinase_WebApp/annotation_files` locations. The running web app does not import these utilities.
+
 From the Map-Kinase repository root, use a Python environment with the app requirements installed and run:
 
 ```powershell

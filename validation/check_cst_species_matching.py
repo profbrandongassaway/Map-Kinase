@@ -14,6 +14,61 @@ from MapKinase_WebApp.mk_species_filter import filter_dataset_rows
 
 
 class CSTSpeciesMatchingTests(unittest.TestCase):
+    def test_diopt_prefers_accession_usable_by_local_enrichment(self):
+        from ortholog_mapping.diopt_best_orthologs import target_uniprot
+
+        def entry(accession, reviewed):
+            return {
+                "primaryAccession": accession,
+                "entryType": "UniProtKB reviewed (Swiss-Prot)" if reviewed else "UniProtKB unreviewed (TrEMBL)",
+                "annotationScore": 3,
+                "proteinExistence": "2: Evidence at transcript level",
+                "uniProtKBCrossReferences": [{"database": "GeneID", "id": "114851"}],
+            }
+
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"results": [entry("P99999", True), entry("Q64315", False)]}
+
+        class Client:
+            def get(self, *args, **kwargs):
+                return Response()
+
+        self.assertEqual(
+            target_uniprot(Client(), "114851", "10116", {"Q64315": {"114851"}}),
+            ("Q64315", "unreviewed", "compatible"),
+        )
+        self.assertEqual(
+            target_uniprot(Client(), "114851", "10116", None),
+            ("P99999", "reviewed", "not_available"),
+        )
+
+    def test_diopt_best_matches_feed_saved_cst_orthologs(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "diopt.tsv"
+            columns = ["Human UniProt", "Species", "Target NCBI Gene ID", "Target gene",
+                       "Target UniProt", "DIOPT score", "Rank", "AGR sources supporting match", "Status"]
+            rows = [
+                ["P38936", "Mouse", "12575", "Cdkn1a", "P39689", "10", "high", "Compara, OMA", "mapped"],
+                ["P38936", "Rat", "114851", "Cdkn1a", "", "9", "high", "Compara", "gene_only"],
+            ]
+            output.write_text("\n".join("\t".join(row) for row in [columns, *rows]) + "\n", encoding="utf-8")
+            mapped = apply_cst.read_orthologs(output, ["P38936"])
+            self.assertEqual(mapped["P38936"]["Mouse"][0]["original_uniprot"], "P39689")
+            self.assertEqual(mapped["P38936"]["Mouse"][0]["ortholog_source"], "diopt_v10_agr_best")
+            self.assertEqual(mapped["P38936"]["Mouse"][0]["target_gene_id"], "12575")
+            self.assertEqual(mapped["P38936"]["Rat"][0]["original_uniprot"], None)
+            self.assertEqual(cst._cst_species_candidates([
+                {"human_uniprot": "P38936", **mapped["P38936"]["Mouse"][0],
+                 "added_swiss_prot_ids": ["P99999"]}
+            ]), {"P38936": ["P39689"]})
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                output.write_text("\t".join(columns) + "\n" + "\t".join(rows[0]) + "\n", encoding="utf-8")
+                apply_cst.read_orthologs(output, ["P38936"])
+
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())) / "cst"
         self.root.mkdir()
@@ -140,6 +195,32 @@ class CSTSpeciesMatchingTests(unittest.TestCase):
         self.assertEqual(node["human_uniprot_ids"], ["O14733", "P31749"])
         self.assertEqual(node["rat_orthologs"][:2],
                          [{"human_uniprot": "O14733", **record} for record in groups["O14733"]["Rat"]])
+
+    def test_apply_writes_diopt_workbook_with_pathways(self):
+        from openpyxl import load_workbook
+
+        reviews_path = self.root.parent / "review.json"
+        reviews_path.write_text('{"schema_version": 1, "reviews": []}', encoding="utf-8")
+        report_path = self.root.parent / "orthologs.xlsx"
+        groups = self.legacy["orthologs_by_human_uniprot"]
+        rows = [
+            {"Human UniProt": human, "Species": species, "Target UniProt": "P39689",
+             "DIOPT score": "10", "Weighted score": "10.5", "Rank": "high",
+             "AGR sources supporting match": "Compara, OMA", "Status": "mapped",
+             "AGR sources selected": "Compara, OMA", "DIOPT result: HGNCID": "1784"}
+            for human in groups for species in ("Mouse", "Rat")
+        ]
+        read_pathways = apply_cst.read_pathways
+        with (patch.object(apply_cst, "run_ortholog_mapper", return_value=apply_cst.OrthologMappings(groups, rows)),
+              patch.object(apply_cst, "read_pathways", side_effect=lambda root: read_pathways(root, through=None))):
+            apply_cst.run(reviews_path, self.root, write=True, report_path=report_path)
+        workbook = load_workbook(report_path, read_only=True)
+        try:
+            self.assertEqual(workbook.sheetnames, ["Best orthologs", "DIOPT result table", "Run details"])
+            self.assertEqual(workbook["Best orthologs"].max_row, len(rows) + 1)
+            self.assertEqual(workbook["DIOPT result table"]["C1"].value, "HGNCID")
+        finally:
+            workbook.close()
 
     def test_protein_label_follows_the_representative_dataset_gene(self):
         self.raw["nodes"][0]["curatedDisplayLabel"] = True

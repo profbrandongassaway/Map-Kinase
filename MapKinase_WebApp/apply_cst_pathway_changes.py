@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 import json
 import os
@@ -18,7 +19,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from MapKinase_WebApp.mk_cst_curation import (
-    CST_NODE_MAPPING_FIELDS, CURATED_ASSIGNMENT, EXCLUDED_FROM_MAPPING, HUMAN_UNIPROT_IDS,
+    CST_DIOPT_SOURCE, CST_NODE_MAPPING_FIELDS, CURATED_ASSIGNMENT, EXCLUDED_FROM_MAPPING, HUMAN_UNIPROT_IDS,
     LEGACY_CST_ORTHOLOGS, cst_ortholog_records, curated_mapping, normalize_cst_labels,
     normalize_cst_node_mappings, remove_cst_label_aliases, review_label_matches, saved_accessions, set_cst_node_mappings,
 )
@@ -26,8 +27,8 @@ from MapKinase_WebApp.mk_cst_curation import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CST_ROOT = PROJECT_ROOT / "stored_pathways" / "cst"
-MAPPER = PROJECT_ROOT / "ortholog_mapping" / "map_orthologs.py"
-LAST_PATHWAY = "Inflammasome Signaling.ai"
+MAPPER = PROJECT_ROOT / "ortholog_mapping" / "diopt_best_orthologs.py"
+DEFAULT_REPORT = PROJECT_ROOT / "ortholog_mapping" / "CST_DIOPT_Orthologs.xlsx"
 SPECIES = ("Mouse", "Rat")
 ACCESSION = re.compile(r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-[1-9][0-9]*)?")
 REVIEW_FIELDS = {"uniprot_ids", "complex_components"}
@@ -46,6 +47,12 @@ class Pathway:
     nodes: dict[str, dict]
 
 
+class OrthologMappings(dict):
+    def __init__(self, mappings: dict, report_rows: list[dict[str, str]]):
+        super().__init__(mappings)
+        self.report_rows = report_rows
+
+
 def is_mapping_node(node: dict) -> bool:
     return (
         str(node.get("mappingType") or node.get("mapping_type") or "").lower() not in {"shape", "text", "metabolite_dataset"}
@@ -54,7 +61,7 @@ def is_mapping_node(node: dict) -> bool:
     )
 
 
-def read_pathways(root: Path, *, through: str | None = LAST_PATHWAY) -> dict[str, Pathway]:
+def read_pathways(root: Path, *, through: str | None = None) -> dict[str, Pathway]:
     artwork = sorted(root.rglob("*.ai"), key=lambda path: (path.stem.casefold(), path.as_posix().casefold()))
     pathways = {}
     for source in artwork:
@@ -184,54 +191,49 @@ def pathway_accessions(pathway: Pathway) -> set[str]:
 def read_orthologs(file: Path, human_ids: list[str]) -> dict:
     mappings = {human: {species: [] for species in SPECIES} for human in human_ids}
     seen = set()
-    failures = set()
-    statuses = ("Ortholog lookup status", "UniProtKB status", "Swiss-Prot lookup status")
     required = {
-        "Human UniProt (input)", "Species", "Target gene", "Target Ensembl gene", "Target Ensembl protein",
-        "Original UniProt", "Added Swiss-Prot IDs", *statuses,
+        "Human UniProt", "Species", "Target NCBI Gene ID", "Target gene",
+        "Target UniProt", "DIOPT score", "Rank", "AGR sources supporting match", "Status",
     }
     with file.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         if not required.issubset(reader.fieldnames or ()):
-            raise ValueError("The ortholog mapper output is missing required columns.")
+            raise ValueError("The DIOPT mapper output is missing required columns.")
         for row in reader:
-            human, species = row["Human UniProt (input)"], row["Species"]
+            human, species = row["Human UniProt"], row["Species"]
             if human not in mappings or species not in SPECIES or any(row[field] is None for field in required):
-                raise ValueError(f"Unexpected ortholog mapper row {reader.line_num}.")
+                raise ValueError(f"Unexpected DIOPT mapper row {reader.line_num}.")
+            if (human, species) in seen:
+                raise ValueError(f"Duplicate DIOPT mapper row {reader.line_num}.")
             seen.add((human, species))
-            original = row["Original UniProt"]
-            if any(row[field] == "lookup_failed" for field in statuses):
-                failures.add((human, species, original))
-                continue
-            status = row["Ortholog lookup status"]
-            if status not in {"mapped", "gene_only", "unmapped"} or (status == "mapped") != bool(original):
-                raise ValueError(f"Invalid ortholog mapping status on row {reader.line_num}.")
-            added = row["Added Swiss-Prot IDs"].split(";") if row["Added Swiss-Prot IDs"] else []
-            if (not valid_accessions(added) or (original and not ACCESSION.fullmatch(original))
-                    or (added and (not original or row["UniProtKB status"] != "TrEMBL"
-                                  or row["Swiss-Prot lookup status"] != "match_found"))):
-                raise ValueError(f"Invalid ortholog accessions on row {reader.line_num}.")
+            status = row["Status"]
+            original = row["Target UniProt"].strip()
+            gene_id = row["Target NCBI Gene ID"].strip()
+            if (status not in {"mapped", "gene_only", "unmapped"}
+                    or (status == "mapped") != bool(original)
+                    or (status != "unmapped") != bool(gene_id)
+                    or (original and not ACCESSION.fullmatch(original))
+                    or (gene_id and not gene_id.isdigit())):
+                raise ValueError(f"Invalid DIOPT mapping on row {reader.line_num}.")
             if status == "unmapped":
                 continue
-            entry = {"original_uniprot": original or None, "added_swiss_prot_ids": sorted(set(added))}
-            for column, field in (("Target gene", "target_gene"), ("Target Ensembl gene", "ensembl_gene"),
-                                  ("Target Ensembl protein", "ensembl_protein")):
-                if row[column]:
-                    entry[field] = row[column]
-            group = mappings[human][species]
-            if entry not in group:
-                group.append(entry)
+            entry = {
+                "ortholog_source": CST_DIOPT_SOURCE,
+                "original_uniprot": original or None,
+                "added_swiss_prot_ids": [],
+                "target_gene_id": gene_id,
+                "target_gene": row["Target gene"].strip(),
+                "diopt_score": row["DIOPT score"].strip(),
+                "diopt_rank": row["Rank"].strip(),
+                "diopt_sources": row["AGR sources supporting match"].strip(),
+            }
+            if row.get("Local enrichment mapping"):
+                entry["local_enrichment_mapping"] = row["Local enrichment mapping"].strip()
+            mappings[human][species].append(entry)
     missing = {(human, species) for human in human_ids for species in SPECIES} - seen
-    if failures or missing:
-        affected = [f"{human}/{species}" + (f" ({accession})" if accession else "")
-                    for human, species, accession in sorted(failures)]
-        affected.extend(f"{human}/{species} (missing)" for human, species in sorted(missing))
-        raise ValueError(f"Ortholog mapping is incomplete for {len(affected)} results. {', '.join(affected)}")
-    for species_map in mappings.values():
-        for group in species_map.values():
-            group.sort(key=lambda entry: (entry.get("ensembl_gene", ""), entry.get("ensembl_protein", ""),
-                                          entry["original_uniprot"] or "", entry.get("target_gene", ""),
-                                          entry["added_swiss_prot_ids"]))
+    if missing:
+        affected = ", ".join(f"{human}/{species}" for human, species in sorted(missing))
+        raise ValueError(f"DIOPT mapping is incomplete for {len(missing)} results: {affected}")
     return mappings
 
 
@@ -243,15 +245,89 @@ def run_ortholog_mapper(human_ids: list[str]) -> dict:
         source, destination = path / "human_ids.txt", path / "orthologs.tsv"
         source.write_text("\n".join(human_ids) + "\n", encoding="utf-8")
         result = subprocess.run(
-            [sys.executable, "-B", str(MAPPER), "--input", str(source), "--output", str(destination)],
+            [sys.executable, "-B", str(MAPPER), "--input", str(source), "--output", str(destination),
+             "--mapping-dir", str(PROJECT_ROOT / "MapKinase_WebApp" / "annotation_files")],
             check=False,
         )
-        if result.returncode not in (0, 2) or not destination.is_file():
-            raise ValueError(f"The ortholog mapper did not produce a TSV (exit code {result.returncode}).")
+        if result.returncode != 0 or not destination.is_file():
+            raise ValueError(f"The DIOPT mapper did not produce a TSV (exit code {result.returncode}).")
         mappings = read_orthologs(destination, human_ids)
-        if result.returncode:
-            raise ValueError(f"The ortholog mapper did not complete (exit code {result.returncode}).")
-        return mappings
+        with destination.open(encoding="utf-8-sig", newline="") as handle:
+            report_rows = list(csv.DictReader(handle, delimiter="\t"))
+        return OrthologMappings(mappings, report_rows)
+
+
+def stage_ortholog_report(rows: list[dict[str, str]], output: Path) -> Path:
+    """Build a readable workbook before pathway files are changed."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    if not rows:
+        raise ValueError("DIOPT returned no rows for the ortholog spreadsheet.")
+    columns = list(rows[0])
+    if any(list(row) != columns for row in rows):
+        raise ValueError("DIOPT report rows have inconsistent columns.")
+    summary = [name for name in columns if not name.startswith("DIOPT result: ")]
+    raw = [name for name in columns if name.startswith("DIOPT result: ")]
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+
+    def add_sheet(title: str, fieldnames: list[str], *, strip_prefix: bool = False) -> None:
+        sheet = workbook.create_sheet(title)
+        sheet.append([name.removeprefix("DIOPT result: ") if strip_prefix else name for name in fieldnames])
+        numeric = {"DIOPT score", "Weighted score", "DIOPT Score", "Weighted Score"}
+        for row in rows:
+            values = []
+            for name in fieldnames:
+                value = row.get(name, "") or ""
+                if name.removeprefix("DIOPT result: ") in numeric and value:
+                    try:
+                        value = float(value)
+                    except ValueError:
+                        pass
+                values.append(value)
+            sheet.append(values)
+        sheet.freeze_panes = "D2" if len(fieldnames) > 3 else "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        sheet.sheet_view.showGridLines = False
+        for cell in sheet[1]:
+            cell.fill = PatternFill("solid", fgColor="17365D")
+            cell.font = Font(color="FFFFFF", bold=True)
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        sheet.row_dimensions[1].height = 32
+        for index, name in enumerate(fieldnames, 1):
+            width = min(55, max(16, len(name.removeprefix("DIOPT result: ")) + 3))
+            sheet.column_dimensions[get_column_letter(index)].width = width
+        for row_cells in sheet.iter_rows(min_row=2):
+            for cell in row_cells:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+    add_sheet("Best orthologs", summary)
+    if raw:
+        add_sheet("DIOPT result table", ["Human UniProt", "Species", *raw], strip_prefix=True)
+    info = workbook.create_sheet("Run details")
+    info.append(["Field", "Value"])
+    info.append(["Generated UTC", datetime.now(UTC).isoformat()])
+    info.append(["Input", "Human UniProt IDs saved in the CST pathway files"])
+    info.append(["DIOPT filter", "Best"])
+    info.append(["Source selection", rows[0].get("AGR sources selected", "")])
+    info.append(["Note", "The result-table sheet contains every text column returned by the AGR-filtered DIOPT Best search."])
+    info.column_dimensions["A"].width = 22
+    info.column_dimensions["B"].width = 100
+    info.freeze_panes = "A2"
+    for cell in info[1]:
+        cell.fill = PatternFill("solid", fgColor="17365D")
+        cell.font = Font(color="FFFFFF", bold=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=output.parent, prefix=f".{output.stem}.", suffix=".xlsx", delete=False) as handle:
+        staged = Path(handle.name)
+    try:
+        workbook.save(staged)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
 
 
 def replacement_bytes(pathway: Pathway) -> bytes | None:
@@ -346,7 +422,7 @@ def write_pathways(pathways: dict[str, Pathway], replacements: dict[str, bytes])
             temp.unlink(missing_ok=True)
 
 
-def run(review_file: Path, cst_root: Path, *, write: bool) -> None:
+def run(review_file: Path, cst_root: Path, *, write: bool, report_path: Path = DEFAULT_REPORT) -> None:
     root = cst_root.resolve(strict=True)
     pathways = read_pathways(root)
     edits = apply_human_reviews(pathways, review_file)
@@ -363,31 +439,45 @@ def run(review_file: Path, cst_root: Path, *, write: bool) -> None:
     for key, pathway in pathways.items():
         if (contents := replacement_bytes(pathway)) is not None:
             replacements[key] = contents
-    original_counts, added_counts = Counter(), Counter()
+    original_counts, gene_only_counts = Counter(), Counter()
     for groups in orthologs.values():
         for species, group in groups.items():
             original_counts[species] += sum(bool(entry["original_uniprot"]) for entry in group)
-            added_counts[species] += sum(len(entry["added_swiss_prot_ids"]) for entry in group)
+            gene_only_counts[species] += sum(not entry["original_uniprot"] for entry in group)
     for species in SPECIES:
-        print(f"{species} mappings across distinct Human IDs include {original_counts[species]} original accessions "
-              f"and {added_counts[species]} Swiss-Prot additions.")
-    if write and replacements:
-        with write_lock(root):
-            write_pathways(pathways, replacements)
-        print(f"Updated {len(replacements)} CST pathway files.")
-    else:
-        print(f"{'Ready to update' if not write else 'Updated'} {len(replacements)} CST pathway files.")
+        print(f"{species} DIOPT best matches across distinct Human IDs include {original_counts[species]} "
+              f"UniProt accessions and {gene_only_counts[species]} gene-only matches.")
+    staged_report = (
+        stage_ortholog_report(orthologs.report_rows, report_path)
+        if write and isinstance(orthologs, OrthologMappings) else None
+    )
+    try:
+        if write:
+            with write_lock(root):
+                if replacements:
+                    write_pathways(pathways, replacements)
+                if staged_report is not None:
+                    os.replace(staged_report, report_path)
+            print(f"Updated {len(replacements)} CST pathway files.")
+            if staged_report is not None:
+                print(f"Wrote DIOPT ortholog spreadsheet: {report_path}")
+        else:
+            print(f"Ready to update {len(replacements)} CST pathway files.")
+    finally:
+        if staged_report is not None:
+            staged_report.unlink(missing_ok=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reviews", required=True, type=Path, help="CST review export JSON")
     parser.add_argument("--cst-root", default=CST_ROOT, type=Path, help="CST catalog root")
+    parser.add_argument("--report", default=DEFAULT_REPORT, type=Path, help="DIOPT ortholog spreadsheet written with --write")
     parser.add_argument("--write", action="store_true", help="Apply the staged edits to the pathway sidecars")
     args = parser.parse_args()
     try:
-        run(args.reviews, args.cst_root, write=args.write)
-    except (OSError, ValueError, RuntimeError, csv.Error) as error:
+        run(args.reviews, args.cst_root, write=args.write, report_path=args.report)
+    except (OSError, ValueError, RuntimeError, csv.Error, ImportError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

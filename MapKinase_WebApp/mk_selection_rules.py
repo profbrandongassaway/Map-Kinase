@@ -103,17 +103,38 @@ def representative_columns(columns, settings):
 
 PTM_ONLY_PROTEIN_COLUMN = "__MK_PTM_ONLY_PROTEIN"
 PTM_ONLY_PROTEIN_STATUS = "Protein abundance not measured"
+# Rows added to a protein file's table for accessions that have PTMs but no protein row.
+PTM_SUPPLEMENT_PROTEIN_COLUMN = "__MK_PTM_SUPPLEMENT_PROTEIN"
+PTM_SUPPLEMENT_PROTEIN_STATUS = "Not in the protein file: shown because it has PTMs"
 
 
-def representative_row(rows, columns, accession_column, *, ptm_priorities=None):
+def is_ptm_supplement_row(row):
+    """True for a protein-table row added only because its accession has PTMs."""
+    try:
+        value = row.get(PTM_SUPPLEMENT_PROTEIN_COLUMN)
+    except AttributeError:
+        return False
+    return value is True or str(value).strip().lower() == "true"
+
+
+def representative_row(rows, columns, accession_column, *, ptm_priorities=None, accession_key=None):
+    """Choose the protein that represents a pathway node.
+
+    Proteins with a finite value in `columns` come first (largest absolute change).
+    A protein without one is still eligible when it has PTMs (it is shown for them),
+    ranked by its highest-ranked PTM; PTM-only tables make every row eligible.
+    Accession order breaks the remaining ties.
+    """
     best = None
     best_key = None
     for row in rows:
         score = maximum_change(row, columns)
-        if score == -math.inf and PTM_ONLY_PROTEIN_COLUMN not in row:
-            continue
         accession = str(row.get(accession_column, ""))
-        ptm_priority = ptm_priorities.get(accession) if ptm_priorities and score == -math.inf else None
+        ptm_priority = None
+        if ptm_priorities and score == -math.inf:
+            ptm_priority = ptm_priorities.get(accession_key(accession) if accession_key else accession)
+        if score == -math.inf and PTM_ONLY_PROTEIN_COLUMN not in row and ptm_priority is None:
+            continue
         key = (-score, ptm_priority is None, ptm_priority or (), accession)
         if best is None or key < best_key:
             best, best_key = row, key
