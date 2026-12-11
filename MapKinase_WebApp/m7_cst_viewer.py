@@ -4590,7 +4590,8 @@ def create_cst_pathway_viewer(
                             {
                                 "class": "cst-viewer-fallback",
                                 "id": fallback_id,
-                                "src": f"{data_uri}#toolbar=0&navpanes=0&view=FitH",
+                                # The PDF is filled in from pdfData only if this fallback is
+                                # shown, so the page does not carry the PDF twice.
                                 "title": title,
                             }
                         ),
@@ -4987,7 +4988,12 @@ def create_cst_pathway_viewer(
                         canvas.style.display = 'none';
                         return;
                     }}
-                    if (fallback) fallback.style.display = 'block';
+                    if (fallback) {{
+                        if (!fallback.getAttribute('src')) {{
+                            fallback.setAttribute('src', 'data:application/pdf;base64,' + pdfData + '#toolbar=0&navpanes=0&view=FitH');
+                        }}
+                        fallback.style.display = 'block';
+                    }}
                     canvas.style.display = 'none';
                 }};
                 const cleanLabel = (value) => String(value || '')
