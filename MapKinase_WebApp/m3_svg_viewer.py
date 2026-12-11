@@ -1086,7 +1086,8 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 width: settings?.prot_box_width || 46,
                 height: settings?.prot_box_height || 17
             }};
-            const normalizeProtboxId = (value) => (value === undefined || value === null ? null : String(value));
+            // A function declaration, so code earlier in this scope (buildExportSnapshot on load) can call it.
+            function normalizeProtboxId(value) {{ return value === undefined || value === null ? null : String(value); }}
             const findProtboxById = (protboxId) => {{
                 const targetId = normalizeProtboxId(protboxId);
                 if (targetId === null) return null;

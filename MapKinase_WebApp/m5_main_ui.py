@@ -13902,12 +13902,26 @@ async def health(request: Request):
     return JSONResponse({"status": "ok"})
 
 _shiny_app = app
+# TEMPORARY: server_diagnostics serves live memory and recent errors at an unlisted
+# address while the dev server's crash is investigated. Remove before production.
+from contextlib import asynccontextmanager
+from MapKinase_WebApp import server_diagnostics
+
+
+@asynccontextmanager
+async def _diagnostics_lifespan(_app):
+    server_diagnostics.start()
+    yield
+
+
 app = Starlette(
     routes=[
         Route("/health", health),
         Route("/health/", health),
+        *server_diagnostics.routes,
         Mount("/", app=_shiny_app),
-    ]
+    ],
+    lifespan=_diagnostics_lifespan,
 )
 
 def _run_uvicorn_app():
