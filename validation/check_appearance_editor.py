@@ -87,7 +87,7 @@ class AppearanceEditorRules(unittest.TestCase):
         self.assertIn("PTM Nodes", markup)
         self.assertIn("Metabolite Nodes", markup)
         self.assertIn("Edges", markup)
-        self.assertIn("PTM label distance", markup)
+        self.assertIn("Site label distance", markup)
         self.assertIn("left and right labels move horizontally", markup)
         self.assertNotIn('data-appearance-key="protein_fill"', markup)
         self.assertNotIn('data-appearance-key="ptm_fill"', markup)

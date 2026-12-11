@@ -152,7 +152,9 @@ def run(output: Path) -> list[dict]:
                         badge.first.wait_for(state='attached', timeout=15000)
                         badge_button = page.locator('#web_viewer_toggle_multiProteins')
                         page.locator('#web_viewer_settings_btn').click()
-                        badge_help = page.locator('#web_viewer_overlay_panel .mk-inline-help[aria-label="Protein number badge help"]')
+                        # The badge toggle and its help sit in the Web Pathways Settings card, beside the checkbox.
+                        badge_help = page.locator('.mk-badge-row').filter(has=page.locator('#web_viewer_toggle_multiProteins')) \
+                            .locator('.mk-inline-help[aria-label="Protein number badge help"]')
                         badge_help.hover()
                         page.locator('.mk-floating-help-tooltip img[src="/viewer-help-assets/info/protein_number_badge.png"]').wait_for(state='visible', timeout=5000)
                         page.wait_for_function("""() => {
@@ -167,7 +169,9 @@ def run(output: Path) -> list[dict]:
                             const layer = document.querySelector(selector);
                             return {count: layer?.querySelectorAll('[data-role="multi-protein-indicator"], [data-type="multi-protein-indicator"]').length || 0,
                                     visible: !!layer && getComputedStyle(layer).display !== 'none',
-                                    top: !!layer && layer.parentElement.lastElementChild === layer};
+                                    // Only legend cards may sit above the badges.
+                                    top: !!layer && [...layer.parentElement.children].slice([...layer.parentElement.children].indexOf(layer) + 1)
+                                        .every(node => ['legend-card-layer'].includes(node.getAttribute('data-type') || node.getAttribute('data-role')))};
                         }""", '[data-role="multi-protein-layer"]' if source == 'cst' else '[data-type="multi-protein-layer"]')
                         initial_badge = check_badge()
                         badge_button.click()

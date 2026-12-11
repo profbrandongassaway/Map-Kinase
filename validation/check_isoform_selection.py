@@ -1,7 +1,11 @@
 """Representative scope and final payload regressions in the ordinary suite."""
 import contextlib
 import io
+import json
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from MapKinase_WebApp.mk_selection_rules import representative_columns, representative_row
 from validation import check_multi_ptm_backends as fixtures
@@ -46,6 +50,17 @@ class IsoformSelectionRules(unittest.TestCase):
                     'rows':[[row['ID'],'Alpha','hsa:1',*[row[c] for c in COLUMNS]] for row in ROWS]}
         cases = [(False,1,None,'P00001'),(False,2,None,'P00002'),(False,3,None,'P00003'),
                  (True,1,COLUMNS[:2],'P00002'),(True,1,[COLUMNS[0],COLUMNS[2]],'P00003'),(True,1,COLUMNS,'P00003')]
+        # CST nodes match rows only by the accessions mapped to the node, so the
+        # CST case uses a copy of the synthetic pathway whose node maps all three.
+        temp_root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temp_root, ignore_errors=True)
+        cst_dir = temp_root/'cst'  # The CST loader only reads a folder named cst.
+        cst_dir.mkdir()
+        for name in ('Synthetic.ai', 'Synthetic.mapkinase.json'):
+            shutil.copy(fixtures.FIXTURES/'cst'/name, cst_dir/name)
+        state = json.loads((cst_dir/'Synthetic.mapkinase.json').read_text(encoding='utf-8'))
+        state['nodes'][0]['suggested_uniprot_ids'] = [row['ID'] for row in ROWS]
+        (cst_dir/'Synthetic.mapkinase.json').write_text(json.dumps(state), encoding='utf-8')
         for backend in ('kegg','wikipathways','cst'):
             for multi, index, displayed, expected in cases:
                 with self.subTest(backend=backend,multi=multi,index=index,displayed=displayed), contextlib.redirect_stdout(io.StringIO()):
@@ -53,7 +68,7 @@ class IsoformSelectionRules(unittest.TestCase):
                     if displayed is not None: scope['displayed_comparison_columns']=displayed
                     with patch.object(fixtures,'protein_dataset',protein):
                         if backend=='cst':
-                            payload=fixtures.cst.load_cst_pathway_payload('cst_synthetic',base_dir=fixtures.FIXTURES/'cst',protein_dataset=protein(),selection_settings=scope,temporal_mode=multi)
+                            payload=fixtures.cst.load_cst_pathway_payload('cst_synthetic',base_dir=cst_dir,protein_dataset=protein(),selection_settings=scope,temporal_mode=multi)
                             node=next(n for n in payload['initial_editable_nodes'] if n.get('matchedGene')=='Alpha')
                             accession=node['matchedUniprot']
                             values=[node.get(f'fold_change_{i}') for i in range(1,4)]

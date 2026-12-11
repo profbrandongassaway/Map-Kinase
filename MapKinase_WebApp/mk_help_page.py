@@ -265,7 +265,7 @@ HELP_GROUPS.extend([
                   <g fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 3"><circle cx="240" cy="74" r="12"/><circle cx="240" cy="196" r="12"/></g>
                   <g fill="#163b56" font-size="13" text-anchor="middle"><text x="185" y="51">N1</text><text x="240" y="51">N2</text><text x="295" y="51">N3</text><text x="185" y="226">S1</text><text x="240" y="226">S2</text><text x="295" y="226">S3</text><text x="86" y="124">W1</text><text x="86" y="155">W2</text><text x="394" y="124">E1</text><text x="394" y="155">E2</text></g>
                 </svg><figcaption>Illustrative slot map. Dashed center positions are avoided in Multi-Comparison Mode; actual spacing and occupied positions vary by pathway.</figcaption></figure>
-                <p>Automatic placement is a starting point. You can move a PTM shape, its label, and its symbol separately. A pinned manual placement is preserved when the viewer is redrawn. PTM label distance and connection-handle spacing can be changed in More.</p>
+                <p>Automatic placement is a starting point. You can move a PTM shape, its label, and its symbol separately. A pinned manual placement is preserved when the viewer is redrawn. Site label distance and connection-handle spacing can be changed in More.</p>
             """),
             ("display-versus-analysis", "Display choices versus analysis", """
                 <p>Hiding a node, limiting PTM Max Display, or moving a label changes the figure, not the uploaded table. PTM enrichment uses measured sites from the dataset rather than only the sites currently drawn. A pathway's NES is an exploratory ranking score; it is not a pathway p-value, q-value, or activation call.</p>
@@ -320,7 +320,7 @@ HELP_GROUPS.extend([
                 <p>Global Settings also controls PTM Max Display, PhosphoSitePlus tooltips, group visibility, and the significant-outline color. Use the viewer's <strong>More</strong> popup for protein label size and protein/PTM outline widths. These settings change how a view is drawn, not its measured values or NES.</p>
             """),
             ("viewer-appearance", "More: appearance controls", """
-                <p>Appearance controls include size, opacity, outlines, fonts, label/icon sizes, PTM label distance, and edge width, color, and line trim. Fixed-color options replace data-driven or default colors where enabled. These controls change presentation, not measurements or pathway NES. Protein handle distances can differ by side and by whether a PTM occupies that side.</p>
+                <p>Appearance controls include size, opacity, outlines, fonts, label/icon sizes, site label distance, and edge width, color, and line trim. Fixed-color options replace data-driven or default colors where enabled. These controls change presentation, not measurements or pathway NES. Protein handle distances can differ by side and by whether a PTM occupies that side.</p>
                 <p>Labels and PTM icons can have a stroke drawn behind them so they stay readable over lines and colored nodes. Set a stroke size above 0 to turn it on, then choose its opacity and color: <strong>Label stroke</strong> on the Protein and Metabolite tabs, and <strong>Site label stroke</strong> and <strong>Icon stroke</strong> (the arrow, cross, or plus drawn on a PTM) on the PTM tab. All strokes are off by default and appear in downloads.</p>
             """),
             ("viewer-legends", "Legends, gradients, and comparison segments", """
@@ -368,7 +368,7 @@ HELP_GROUPS.extend([
                 <tr><td>No kinase annotation</td><td>Check phosphorylation type, evidence filter, species, and PhosphoSitePlus resource warning.</td></tr>
                 <tr><td>Metabolite not matched</td><td>Check HMDB ID, comparison alignment, and the Home HMDB resource warning.</td></tr>
                 <tr><td>Object seems missing</td><td>Check Hide Objects, viewport/zoom, and whether the object was deleted.</td></tr>
-                <tr><td>PTM label overlaps</td><td>Move/pin its label independently, adjust PTM label distance, or reduce visible PTMs.</td></tr>
+                <tr><td>PTM label overlaps</td><td>Move/pin its label independently, adjust site label distance, or reduce visible PTMs.</td></tr>
                 <tr><td>Work missing after restart</td><td>Session data are not a durable project file; reopen saved exports and reupload original data.</td></tr>
                 </tbody></table></div>
                 <p>Map-Kinase works in current Chrome, Edge, and Firefox. When reporting a rendering problem, include the browser, app version, dataset type, pathway/row ID, and steps that reproduce it. Do not send sensitive data.</p>

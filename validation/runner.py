@@ -131,17 +131,35 @@ def observe_cst(module, protein):
     """Record actual return identities, forwarding original arguments and return object."""
     events, context = [], {}
     choose, build = module._choose_cst_display_row, module._build_editable_node_from_saved_entry
+    select = module.representative_row
 
-    def choose_observed(matches, headers, header, ptm_index, fc_idx, **kwargs):
-        result = choose(matches, headers, header, ptm_index, fc_idx, **kwargs)
-        row, value = result
+    def record(row, value, header, position, observation):
         events.append({"node_id": context.get("node_id"), "comparison_header": str(header),
-                       "segment_position": fc_idx, "returned_row": copy.deepcopy(row), "returned_value": value,
+                       "segment_position": position, "returned_row": copy.deepcopy(row), "returned_value": value,
                        "source_rows_matching_return": [r for r in source_rows(protein)
                            if row is not None and all(row.get(k) == v for k, v in r["values"].items())],
                        "selection_reason": unavailable("Production selector returns row/value, not reason"),
-                       "observation": "_choose_cst_display_row return; not inferred from mapping or color"})
+                       "observation": observation})
+
+    def choose_observed(matches, headers, header, ptm_index, fc_idx, **kwargs):
+        context["in_choose"] = True
+        try:
+            result = choose(matches, headers, header, ptm_index, fc_idx, **kwargs)
+        finally:
+            context.pop("in_choose", None)
+        row, value = result
+        record(row, value, header, fc_idx, "_choose_cst_display_row return; not inferred from mapping or color")
         return result
+
+    def select_observed(rows, columns, accession_column, ptm_index=None):
+        row = select(rows, columns, accession_column, ptm_index)
+        # Saved-entry nodes choose one row for every comparison; _choose_cst_display_row
+        # calls this too, and records its own return.
+        if not context.get("in_choose"):
+            for position, header in enumerate(columns, 1):
+                record(row, module.finite_value(row.get(header)) if row is not None else None, header, position,
+                       "representative_row return for the node; not inferred from mapping or color")
+        return row
 
     def build_observed(*args, **kwargs):
         previous = dict(context)
@@ -152,7 +170,9 @@ def observe_cst(module, protein):
             context.clear()
             context.update(previous)
 
-    with patch.object(module, "_choose_cst_display_row", choose_observed), patch.object(module, "_build_editable_node_from_saved_entry", build_observed):
+    with patch.object(module, "_choose_cst_display_row", choose_observed), \
+            patch.object(module, "representative_row", select_observed), \
+            patch.object(module, "_build_editable_node_from_saved_entry", build_observed):
         yield events
 
 
