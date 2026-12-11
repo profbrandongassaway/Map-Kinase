@@ -26,6 +26,9 @@ jobs:
 
       - name: Check out
         uses: actions/checkout@v6
+        with:
+          # stored_pathways/hmdb_metabolites_parsed.csv is stored with Git LFS.
+          lfs: true
 
       - name: Login to Quay
         id: login-quay
