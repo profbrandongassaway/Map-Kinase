@@ -698,10 +698,7 @@ def register_input_mapping(input, output, session, states, helpers, settings):
         # The example starts in the Multi-Comparison mode saved with it; the user can change it afterwards.
         helpers["send"]("mk_mapping_restore_layout", document["layout_options"])
         await report_validation("Validation complete", f"{len(loaded)} dataset(s) ready.", "complete")
-        species = settings["species"].get(document.get("species"), settings["species"][settings["default_species"]])
-        multi = "on" if document["layout_options"].get("multi_comparison") else "off"
-        example_feedback.set(f"{label} loaded · {species}. Multi-Comparison mode {multi}, as saved with this example "
-                             "(change it in Global Settings). Ready to run analysis.")
+        example_feedback.set("")
         settings_feedback.set("The example's saved mappings are available to download.")
 
     @reactive.Effect
