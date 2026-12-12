@@ -62,6 +62,20 @@ class HumanMapper:
                 self.symbols[name].update(self.up[accession])
         # primary only feeds up/symbols above, and gene_symbols was never read; keeping them cost ~30 MB.
         self.primary = defaultdict(set)
+        self._compact()
+
+    def _compact(self):
+        """Store each distinct gene set and gene ID once. The tables are rebuilt for every
+        enrichment run, and as separate set objects they took ~90 MB for human; every
+        lookup only reads them."""
+        strings, shared = {}, {}
+        def share(values):
+            frozen = frozenset(strings.setdefault(value, value) for value in values)
+            return shared.setdefault(frozen, frozen)
+        for name in ('up', 'symbols', 'native', 'kegg_alias'):
+            table = getattr(self, name, None)
+            if table is not None:
+                setattr(self, name, {key: share(values) for key, values in table.items()})
 
     def accession_genes(self, accession):
         found = self.up.get(accession, set())

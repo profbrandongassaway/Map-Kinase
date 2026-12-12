@@ -3573,6 +3573,9 @@ def _load_cst_pathway_payload(
             native_accessions=native_accessions,
         )
         auto_ptm_payload.pop("representative_priorities", None)
+        # Identifies this load's PTM index, so sites the viewer fetched later can be reused
+        # when the same page is shown again (for example after switching tabs).
+        auto_ptm_payload["index_token"] = _cst_ptm_index_token(entry.get("id"), auto_ptm_payload)
         data_uri = "data:application/pdf;base64," + base64.b64encode(pdf_bytes).decode("ascii")
         return {
             "id": entry["id"],
@@ -3619,6 +3622,119 @@ def _load_cst_pathway_payload(
     return None
 
 
+_CST_UNIPROT_SPLIT = re.compile(r"[|,;/]")
+
+
+def _cst_ptm_key(value: Any, auto_ptm_payload: Dict[str, Any]) -> str:
+    """The viewer's normalizeAutoPtmUniprotKey, in Python."""
+    accession = _CST_UNIPROT_SPLIT.split(str(value or "").strip().upper())[0].strip()
+    if auto_ptm_payload.get("native_accessions") or auto_ptm_payload.get("ptm_only"):
+        return accession
+    return accession.split("-")[0]
+
+
+def _cst_ptm_items_for(keys, auto_ptm_payload: Dict[str, Any]) -> Dict[str, Any]:
+    items = auto_ptm_payload.get("items_by_uniprot") or {}
+    found = {}
+    for value in keys:
+        key = _cst_ptm_key(value, auto_ptm_payload)
+        for candidate in (key, key.split("-")[0]):
+            if candidate and candidate in items:
+                found[candidate] = items[candidate]
+    return found
+
+
+def _cst_dataset_comparison_indices(auto_ptm_payload: Dict[str, Any]) -> Dict[str, List[int]]:
+    """Which comparisons each PTM dataset has (the viewer used to loop over every site)."""
+    indices: Dict[str, set] = {}
+    for entries in (auto_ptm_payload.get("items_by_uniprot") or {}).values():
+        for ptm in entries if isinstance(entries, list) else []:
+            dataset_id = str((ptm or {}).get("dataset_id") or "")
+            if not dataset_id:
+                continue
+            found = indices.setdefault(dataset_id, set())
+            for field, value in ptm.items():
+                match = re.fullmatch(r"fold_change_([0-9]+)", str(field))
+                if not match or value is None or value == "":
+                    continue
+                try:
+                    if math.isfinite(float(value)) and int(match.group(1)):
+                        found.add(int(match.group(1)))
+                except (TypeError, ValueError):
+                    continue
+    return {dataset_id: sorted(values) for dataset_id, values in indices.items()}
+
+
+def _cst_ptm_index_token(pathway_id: Any, auto_ptm_payload: Dict[str, Any]) -> str:
+    """Fingerprint of a PTM index, hashed one protein at a time so no large string is built."""
+    digest = hashlib.sha1(str(pathway_id).encode("utf-8"))
+    for key in sorted((auto_ptm_payload.get("items_by_uniprot") or {}).keys(), key=str):
+        digest.update(str(key).encode("utf-8"))
+        digest.update(
+            json.dumps(auto_ptm_payload["items_by_uniprot"][key], sort_keys=True, default=str).encode("utf-8")
+        )
+    return digest.hexdigest()
+
+
+def _cst_page_ptm_payload(info: Dict[str, Any], auto_ptm_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """PTM sites only for the proteins on this pathway's nodes; the rest are fetched."""
+    keys = []
+    for node in list(info.get("overlay_nodes") or []) + list(info.get("initial_editable_nodes") or []):
+        if not isinstance(node, dict):
+            continue
+        keys.extend([node.get("matchedUniprot"), node.get("selectedUniprot"), node.get("curatedUniprotAssignment")])
+        keys.extend(node.get("candidateUniprotIds") or [])
+        # Multi-comparison matches (matched_uniprot_N) and the node's protein choices.
+        keys.extend(value for field, value in node.items() if str(field).startswith("matched_uniprot"))
+        for options_field in ("proteinOptions", "datasetProteinOptions"):
+            keys.extend((option or {}).get("uniprot") for option in node.get(options_field) or [] if isinstance(option, dict))
+    placements = info.get("initial_auto_ptm_placements")
+    if isinstance(placements, dict):
+        keys.extend(_CST_UNIPROT_SPLIT.split(str(key))[0] for key in placements)
+    page_payload = {key: value for key, value in auto_ptm_payload.items() if key != "items_by_uniprot"}
+    page_payload["items_by_uniprot"] = _cst_ptm_items_for([key for key in keys if key], auto_ptm_payload)
+    page_payload["dataset_comparison_indices"] = _cst_dataset_comparison_indices(auto_ptm_payload)
+    return page_payload
+
+
+def cst_catalog_search(info: Dict[str, Any], query: str, limit: int) -> Dict[str, Any]:
+    """The CST viewer's protein search, over the full search catalog kept on the server."""
+    query = str(query or "").strip()
+    if not query:
+        return {"results": []}
+    if len(query) > 200:
+        return {"error": "Search is too long.", "results": []}
+    try:
+        pattern = re.compile(query, re.IGNORECASE)
+    except re.error:
+        return {"error": "Invalid regex", "results": []}
+    results = []
+    for entry in info.get("search_catalog") or []:
+        aliases = " ".join(str(alias) for alias in (entry.get("searchAliases") or []))
+        if pattern.search(f"{entry.get('uniprot') or ''} {entry.get('geneSymbol') or ''} {aliases}"):
+            results.append(entry)
+            if len(results) >= limit:
+                break
+    return {"results": results}
+
+
+def cst_catalog_entry(info: Dict[str, Any], token: str) -> Dict[str, Any]:
+    """The search entry addProtbox adds for this UniProt ID or gene symbol, and its PTM sites."""
+    token = str(token or "").strip()
+    catalog = info.get("search_catalog") or []
+    normalize = lambda value: str(value or "").strip().upper().split("-")[0]
+    entry = next((item for item in catalog if normalize(item.get("uniprot")) == normalize(token)), None)
+    if entry is None:
+        entry = next((item for item in catalog if str(item.get("geneSymbol") or "").strip().upper() == token.upper()), None)
+    if entry is None:
+        found = cst_catalog_search(info, token, 1).get("results") or []
+        entry = found[0] if found else None
+    if entry is None:
+        return {"entry": None, "items_by_uniprot": {}}
+    auto_ptm_payload = info.get("auto_ptm_payload") or {}
+    return {"entry": entry, "items_by_uniprot": _cst_ptm_items_for([entry.get("uniprot")], auto_ptm_payload)}
+
+
 def create_cst_pathway_viewer(
     payload: Optional[Dict[str, Any]], save_input_id: str = "", export_key: str = "", persist_token: Any = "",
     *, review_mode: bool = False, pdfjs_base: str = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174",
@@ -3642,6 +3758,12 @@ def create_cst_pathway_viewer(
     rect_groups = list(info.get("rect_groups") or [])
     auto_ptm_payload = dict(info.get("auto_ptm_payload") or {})
     search_catalog = list(info.get("search_catalog") or [])
+    catalog_endpoint = str(info.get("_catalog_endpoint") or "")
+    if catalog_endpoint:
+        # Only this pathway's PTM sites go in the page; search and add-protein fetch the
+        # rest of the dataset from the session (see cst_catalog_search / cst_catalog_entry).
+        auto_ptm_payload = _cst_page_ptm_payload(info, auto_ptm_payload)
+        search_catalog = []
     metabolite_search_catalog = list(info.get("metabolite_search_catalog") or [])
     legend_config = dict(info.get("legend_config") or {})
     comparison_names = [str(value) for value in list(info.get("comparison_names") or []) if str(value).strip()]
@@ -7392,7 +7514,10 @@ def create_cst_pathway_viewer(
                         return indices.sort((a, b) => a - b);
                     }};
                     const ptmDatasetComparisonIndices = new Map();
-                    Object.values(AUTO_PTM_PAYLOAD?.items_by_uniprot || {{}}).forEach(items => {{
+                    Object.entries(AUTO_PTM_PAYLOAD?.dataset_comparison_indices || {{}}).forEach(([datasetId, indices]) => {{
+                        ptmDatasetComparisonIndices.set(String(datasetId), new Set((indices || []).map(Number)));
+                    }});
+                    if (!AUTO_PTM_PAYLOAD?.dataset_comparison_indices) Object.values(AUTO_PTM_PAYLOAD?.items_by_uniprot || {{}}).forEach(items => {{
                         (Array.isArray(items) ? items : []).forEach(ptm => {{
                             const datasetId = String(ptm?.dataset_id || '');
                             if (!datasetId) return;
@@ -9666,6 +9791,23 @@ def create_cst_pathway_viewer(
                         + ' ' + endY.toFixed(3);
                 }};
                 const AUTO_PTM_PAYLOAD = {auto_ptm_payload_json};
+                // When set, the page holds PTM sites and search entries only for this
+                // pathway's proteins; the rest of the dataset is fetched from the session.
+                const cstCatalogEndpoint = {json.dumps(catalog_endpoint)};
+                const cstFetchCatalog = async (params) => {{
+                    const url = new URL(cstCatalogEndpoint, document.baseURI);
+                    Object.entries(Object.assign({{ prefix: {json.dumps(export_key)} }}, params)).forEach(([key, value]) => url.searchParams.set(key, value));
+                    const response = await fetch(url.toString(), {{ credentials: 'same-origin' }});
+                    if (!response.ok) throw new Error('Catalog request failed (' + response.status + ')');
+                    return response.json();
+                }};
+                // Sites fetched for proteins added from search, kept for this load's index
+                // so they are still there when the page is shown again.
+                window.__mkCstFetchedPtms = window.__mkCstFetchedPtms || {{}};
+                const cstFetchedPtms = AUTO_PTM_PAYLOAD.index_token
+                    ? (window.__mkCstFetchedPtms[AUTO_PTM_PAYLOAD.index_token] = window.__mkCstFetchedPtms[AUTO_PTM_PAYLOAD.index_token] || {{}})
+                    : {{}};
+                AUTO_PTM_PAYLOAD.items_by_uniprot = Object.assign({{}}, cstFetchedPtms, AUTO_PTM_PAYLOAD.items_by_uniprot || {{}});
                 const missingProteinRgb = AUTO_PTM_PAYLOAD.ptm_only ? [255, 255, 255] : [166, 166, 166];
                 const missingProteinFill = 'rgb(' + missingProteinRgb.join(', ') + ')';
                 {PTM_SHAPE_JS}
@@ -9875,6 +10017,9 @@ def create_cst_pathway_viewer(
                     }}
                     return true;
                 }};
+                const searchSessionProteins = (rawQuery, limit) => cstFetchCatalog({{ op: 'cst_search', q: rawQuery, limit: Math.max(1, Number(limit || 40)) }})
+                    .then(payload => ({{ results: Array.isArray(payload && payload.results) ? payload.results : [], error: payload && payload.error }}))
+                    .catch(() => ({{ error: 'Search failed. Please try again.', results: [] }}));
                 const searchProteinCatalog = (query, limit = 40) => {{
                     const rawQuery = String(query || '').trim();
                     if (!rawQuery) return {{ results: [] }};
@@ -9884,6 +10029,7 @@ def create_cst_pathway_viewer(
                     }} catch (_err) {{
                         return {{ error: 'Invalid regex', results: [] }};
                     }}
+                    if (cstCatalogEndpoint) return searchSessionProteins(rawQuery, limit);
                     const results = [];
                     for (const entry of (Array.isArray(proteinSearchCatalog) ? proteinSearchCatalog : [])) {{
                         const aliasText = Array.isArray(entry.searchAliases) ? entry.searchAliases.join(' ') : '';
@@ -9904,13 +10050,22 @@ def create_cst_pathway_viewer(
                         return {{ error: 'Invalid regex', results: [] }};
                     }}
                     const maxResults = Math.max(1, Number(limit || 40));
+                    const asProteinResult = (entry) => Object.assign({{ kind: 'protein', label: `${{String(entry.uniprot || '')}} - ${{String(entry.geneSymbol || '')}}` }}, entry);
+                    if (cstCatalogEndpoint) {{
+                        return searchSessionProteins(rawQuery, maxResults).then(found => found.error
+                            ? found
+                            : combineObjectResults(rawQuery, regex, maxResults, found.results.map(asProteinResult)));
+                    }}
                     const proteinResults = [];
                     for (const entry of (Array.isArray(proteinSearchCatalog) ? proteinSearchCatalog : [])) {{
                         const aliasText = Array.isArray(entry.searchAliases) ? entry.searchAliases.join(' ') : '';
                         const searchText = `${{String(entry.uniprot || '')}} ${{String(entry.geneSymbol || '')}} ${{aliasText}}`;
                         if (!regex.test(searchText)) continue;
-                        proteinResults.push(Object.assign({{ kind: 'protein', label: `${{String(entry.uniprot || '')}} - ${{String(entry.geneSymbol || '')}}` }}, entry));
+                        proteinResults.push(asProteinResult(entry));
                     }}
+                    return combineObjectResults(rawQuery, regex, maxResults, proteinResults);
+                }};
+                const combineObjectResults = (rawQuery, regex, maxResults, proteinResults) => {{
                     const metaboliteResults = [];
                     for (const entry of (Array.isArray(metaboliteSearchCatalog) ? metaboliteSearchCatalog : [])) {{
                         const searchText = [
@@ -13269,6 +13424,28 @@ def create_cst_pathway_viewer(
                         if (!local) return false;
                         const token = String(uniprot || '').trim();
                         if (!token) return false;
+                        const placeEntry = (entry) => {{
+                            const center = getViewportCenter();
+                            const node = createProteinModuleNode(entry, center.overlayX, center.overlayY, local);
+                            pushUndoSnapshot(local, buildSnapshot(local));
+                            local.editableNodes = Array.isArray(local.editableNodes) ? local.editableNodes.concat([node]) : [node];
+                            setSingleSelection(local, node.id);
+                            renderEditableOverlay(local);
+                            return true;
+                        }};
+                        if (cstCatalogEndpoint) {{
+                            // The entry and its PTM sites come from the session's full dataset.
+                            return cstFetchCatalog({{ op: 'cst_entry', token }}).then(found => {{
+                                if (!found || !found.entry) return false;
+                                Object.assign(cstFetchedPtms, found.items_by_uniprot || {{}});
+                                Object.assign(AUTO_PTM_PAYLOAD.items_by_uniprot, found.items_by_uniprot || {{}});
+                                return placeEntry(found.entry);
+                            }}).catch(err => {{
+                                console.warn('[MapKinase CST] could not load protein', token, err);
+                                alert('Could not load ' + token + '. Please try again.');
+                                return false;
+                            }});
+                        }}
                         const catalog = Array.isArray(proteinSearchCatalog) ? proteinSearchCatalog : [];
                         const normalizeUni = (value) => String(value || '').trim().toUpperCase().split('-')[0];
                         const tokenUpper = token.toUpperCase();
@@ -13283,13 +13460,7 @@ def create_cst_pathway_viewer(
                             entry = results.length ? results[0] : null;
                         }}
                         if (!entry) return false;
-                        const center = getViewportCenter();
-                        const node = createProteinModuleNode(entry, center.overlayX, center.overlayY, local);
-                        pushUndoSnapshot(local, buildSnapshot(local));
-                        local.editableNodes = Array.isArray(local.editableNodes) ? local.editableNodes.concat([node]) : [node];
-                        setSingleSelection(local, node.id);
-                        renderEditableOverlay(local);
-                        return true;
+                        return placeEntry(entry);
                     }},
                     addCompound: (hmdbId) => {{
                         const local = window[renderStateKey] && window[renderStateKey]['{viewer_key}'];
