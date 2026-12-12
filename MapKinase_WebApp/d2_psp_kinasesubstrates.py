@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Tuple, Any, List, Optional
 from MapKinase_WebApp.mk_ptm_types import normalize_ptm_type
+from MapKinase_WebApp.mk_selection_rules import parse_site_positions
 
 PSP_KINASE_COLUMNS = [
     "PSP: in_vivo_kinases",
@@ -97,18 +98,21 @@ def annotate_ptm_dataset_with_kinases(dataset: Dict[str, Any], species: str, ks_
             row_vals.extend([""] * (len(headers) - len(row_vals)))
         uniprot = (row_vals[0] or "").strip()
         site_raw = (row_vals[1] or "").strip()
-        site_num = None
-        try:
-            if site_raw:
-                site_num = str(int(float(site_raw)))
-        except ValueError:
-            site_num = None
+        # Sites are usually labelled with their residue ("S194", "S12;T15"); read them
+        # like the regulatory-site annotation does, still accepting plain numbers ("194.0").
+        site_nums = [str(position) for position in parse_site_positions(site_raw)]
+        if not site_nums:
+            try:
+                if site_raw:
+                    site_nums = [str(int(float(site_raw)))]
+            except ValueError:
+                site_nums = []
         vivo_kin = []
         vitro_kin = []
         vivo_uni = []
         vitro_uni = []
-        if uniprot and site_num and modification_type == "phosphorylation":
-            matches = ks_map.get((uniprot, site_num, species_key), [])
+        if uniprot and site_nums and modification_type == "phosphorylation":
+            matches = [hit for site_num in site_nums for hit in ks_map.get((uniprot, site_num, species_key), [])]
             for hit in matches:
                 kinase = (hit.get("KINASE") or "").strip()
                 kin_acc = (hit.get("KIN_ACC_ID") or "").strip()
