@@ -100,7 +100,7 @@ def _identity_text(value):
 def _features(data,comparison,kind,mapper,config):
     ledger=[];candidates=[]
     for i,original in enumerate(data.records):
-        f=deepcopy(original);f['input_index']=i
+        f=dict(original);f['input_index']=i  # shallow: nested input values are only read, never changed
         for field in ['measurement_id','modified_peptide','site']:f[field]=_identity_text(f.get(field))
         acc=sorted({a.upper() for a in tokens(f.get('accession',''))});f['accession_tokens']=acc;mapped=[mapper.resolve(a,'') for a in acc]
         genes=set().union(*(set(r[2]) for r in mapped)) if mapped else set()
@@ -246,10 +246,12 @@ def enrich(*, protein=None,ptm=None,comparisons=None,organism='hsa',databases=('
             nes,denom,reference,diag=native_bootstrap(context,config.bootstrap_iterations,config.seed,config.batch_size,cancelled)
             active=np.flatnonzero(context.eligible);finite=np.zeros(len(paths),int)
             finite[active]=np.isfinite(reference).sum(axis=1)
-        details.append(dict(analysis_type=kind,comparison=comparison,status=availability or 'complete',features=deepcopy(features),feature_audit=ledger,
+        # The feature records are not changed after this point, so the detail fields share
+        # them instead of deep-copying them two or three times (a large copy for big datasets).
+        details.append(dict(analysis_type=kind,comparison=comparison,status=availability or 'complete',features=features,feature_audit=ledger,
             excluded_or_collapsed=len(ledger)-len(features),status_counts=dict(Counter(f['status'] for f in ledger)),
-            selected_representative_proteins=deepcopy(features) if kind=='protein' else None,
-            contributing_ptm_identities=[{k:deepcopy(f.get(k)) for k in ['input_index','measurement_id','dataset_id','source_row_id','accession','site','modification','modified_peptide','gene','aliases','identity_status']} for f in features] if kind=='ptm' else None,
+            selected_representative_proteins=features if kind=='protein' else None,
+            contributing_ptm_identities=[{k:f.get(k) for k in ['input_index','measurement_id','dataset_id','source_row_id','accession','site','modification','modified_peptide','gene','aliases','identity_status']} for f in features] if kind=='ptm' else None,
             bootstrap=diag,background_features=len(features),background_genes=len({f['gene'] for f in features})))
         for i,p in enumerate(paths):
             raw=None;score=None;direction=None;status=availability

@@ -37,6 +37,7 @@ class Mapper(HumanMapper):
                 self.up[row['Uniprot_ID']].update(genes)
                 for g in native:self.kegg_alias.setdefault(g,set()).update(genes)
                 for g in tokens(row.get('Ensembl_Gene')):self.native[('Ensembl_Gene',g.split('.')[0])].update(genes)
+        self._compact()
 
     def kegg_gene(self, identifier):
         if not identifier.startswith(self.organism+':'):raise ValueError('Organism mismatch')

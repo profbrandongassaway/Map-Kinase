@@ -198,6 +198,17 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 catalog_data = catalog_payload.get('protein_catalog', {}) or {}
         except Exception as catalog_err:
             print(f"Warning: failed to load global protein catalog from {catalog_path}: {catalog_err}")
+    catalog_endpoint = str(json_data.get('_catalog_endpoint') or '')
+    if catalog_endpoint and catalog_data:
+        # The page carries catalog records only for proteins on this pathway; the
+        # search box and add-protein action fetch the others from the session.
+        needed = set(protein_data or {})
+        for box in protbox_data or []:
+            if isinstance(box, dict):
+                needed.update(str(uid) for uid in (box.get('proteins') or []) if uid)
+                if box.get('selected_uniprot'):
+                    needed.add(str(box['selected_uniprot']))
+        catalog_data = {uid: catalog_data[uid] for uid in needed if uid in catalog_data}
     if isinstance(metabolite_catalog_info, dict):
         metabolite_catalog_data = metabolite_catalog_info
     if not protbox_data:
@@ -247,7 +258,15 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
     # The protein catalog goes out once, in its own block below; repeating it here
     # doubled every pathway page (about 5.5 MB for Aldehoff) and the server memory
     # used to send it.
-    embedded_data = {key: value for key, value in json_data.items() if key != '_global_protein_catalog'}
+    embedded_data = {key: value for key, value in json_data.items() if key not in ('_global_protein_catalog', '_catalog_endpoint')}
+    # Each PTM dataset's per-row source IDs (one per input row) are for the server's
+    # provenance; the viewer only counts the datasets.
+    general = embedded_data.get('general_data')
+    ptm_sets = ((general or {}).get('data') or {}).get('ptm') if isinstance(general, dict) else None
+    if isinstance(ptm_sets, list) and any(isinstance(item, dict) and 'source_row_ids' in item for item in ptm_sets):
+        embedded_data['general_data'] = {**general, 'data': {**general['data'], 'ptm': [
+            {key: value for key, value in item.items() if key not in ('source_row_ids', 'source_row_numbers')}
+            if isinstance(item, dict) else item for item in ptm_sets]}}
     data_script = f"""<script type="application/json" id="pathway-data">{_safe_json_dumps(embedded_data)}</script>"""
     catalog_script = f"""<script type="application/json" id="global-protein-catalog">{_safe_json_dumps(catalog_data)}</script>"""
     metabolite_catalog_script = f"""<script type="application/json" id="global-metabolite-catalog">{_safe_json_dumps(metabolite_catalog_data)}</script>"""
@@ -324,6 +343,27 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
         }}
         return {{}};
     }})();
+    // When set, the catalog above holds only this pathway's proteins; the rest of the
+    // session's catalog is fetched from this address (search, add protein).
+    var catalogEndpoint = {json.dumps(catalog_endpoint)};
+    function catalogRequestUrl(params) {{
+        var url = new URL(catalogEndpoint, document.baseURI);
+        Object.keys(params).forEach(function(key) {{ url.searchParams.set(key, params[key]); }});
+        return url.toString();
+    }}
+    async function fetchCatalogJson(params) {{
+        var response = await fetch(catalogRequestUrl(params), {{ credentials: 'same-origin' }});
+        if (!response.ok) throw new Error('Catalog request failed (' + response.status + ')');
+        return response.json();
+    }}
+    // Fill proteinCatalog with full records for these proteins before they are used.
+    async function prefetchProteinRecords(ids) {{
+        if (!catalogEndpoint) return;
+        var missing = (ids || []).map(String).filter(function(uid) {{ return uid && !proteinCatalog[uid]; }});
+        if (!missing.length) return;
+        var payload = await fetchCatalogJson({{ op: 'records', ids: missing.join(',') }});
+        Object.assign(proteinCatalog, (payload && payload.records) || {{}});
+    }}
     var metaboliteCatalog = (function() {{
         try {{
             var catalogNode = getScopedNodeById('global-metabolite-catalog');
@@ -983,10 +1023,46 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                     y: originY + height / 2
                 }};
             }};
+            // Search the session's whole catalog on the server (the page holds only this
+            // pathway's proteins). Each result carries enough of its record for the colour.
+            const searchSessionProteins = async (query, limit) => {{
+                const payload = await fetchCatalogJson({{ op: 'search', q: query, limit: Math.max(1, Number(limit) || 40) }});
+                if (payload && payload.error) return {{ results: [], error: payload.error }};
+                const results = ((payload && payload.results) || []).map(entry => ({{
+                    uniprot: entry.uniprot,
+                    geneSymbol: entry.geneSymbol,
+                    color: entityColor(entry.record || {{}})
+                }}));
+                return {{ results, error: null }};
+            }};
+            const searchMetaboliteIndex = (regex, maxResults) => {{
+                const matches = [];
+                for (const entry of metaboliteSearchIndex) {{
+                    if (matches.length >= maxResults) break;
+                    if (!regex.test(entry.searchText)) continue;
+                    const metabolite = metaboliteCatalog[entry.hmdbId] || {{}};
+                    const wikiId = entry.wikipediaId || entry.displayLabel || '';
+                    const idBits = [entry.hmdbId, wikiId].filter(Boolean);
+                    matches.push({{
+                        kind: 'metabolite',
+                        key: entry.hmdbId,
+                        hmdbId: entry.hmdbId,
+                        wikipediaId: wikiId,
+                        keggId: entry.keggId,
+                        displayLabel: entry.displayLabel,
+                        label: idBits.length ? `${{idBits.join(' - ')}}` : entry.displayLabel,
+                        color: entityColor(metabolite)
+                    }});
+                }}
+                return matches;
+            }};
             const searchProteinCatalog = (query, limit = 40) => {{
                 const trimmed = String(query || '').trim();
                 if (!trimmed) {{
                     return {{ results: [], error: null }};
+                }}
+                if (catalogEndpoint) {{
+                    return searchSessionProteins(trimmed, limit).catch(() => ({{ results: [], error: 'Search failed. Please try again.' }}));
                 }}
                 let regex = null;
                 try {{
@@ -1022,6 +1098,21 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 }}
                 const matches = [];
                 const maxResults = Math.max(1, Number(limit) || 40);
+                if (catalogEndpoint) {{
+                    return searchSessionProteins(trimmed, maxResults).then(proteins => {{
+                        if (proteins.error) return proteins;
+                        const results = proteins.results.map(entry => ({{
+                            kind: 'protein',
+                            key: entry.uniprot,
+                            uniprot: entry.uniprot,
+                            geneSymbol: entry.geneSymbol,
+                            label: `${{entry.uniprot}} - ${{entry.geneSymbol}}`,
+                            color: entry.color
+                        }}));
+                        results.push(...searchMetaboliteIndex(regex, maxResults - results.length));
+                        return {{ results, error: null }};
+                    }}).catch(() => ({{ results: [], error: 'Search failed. Please try again.' }}));
+                }}
                 for (const entry of proteinSearchIndex) {{
                     if (!regex.test(entry.searchText)) continue;
                     const protein = searchSource[entry.uniprot] || {{}};
@@ -1037,25 +1128,7 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                         return {{ results: matches, error: null }};
                     }}
                 }}
-                for (const entry of metaboliteSearchIndex) {{
-                    if (!regex.test(entry.searchText)) continue;
-                    const metabolite = metaboliteCatalog[entry.hmdbId] || {{}};
-                    const wikiId = entry.wikipediaId || entry.displayLabel || '';
-                    const idBits = [entry.hmdbId, wikiId].filter(Boolean);
-                    matches.push({{
-                        kind: 'metabolite',
-                        key: entry.hmdbId,
-                        hmdbId: entry.hmdbId,
-                        wikipediaId: wikiId,
-                        keggId: entry.keggId,
-                        displayLabel: entry.displayLabel,
-                        label: idBits.length ? `${{idBits.join(' - ')}}` : entry.displayLabel,
-                        color: entityColor(metabolite)
-                    }});
-                    if (matches.length >= maxResults) {{
-                        break;
-                    }}
-                }}
+                matches.push(...searchMetaboliteIndex(regex, maxResults - matches.length));
                 return {{ results: matches, error: null }};
             }};
             let protboxCounter = protBoxes.reduce((max, pb) => {{
@@ -12333,9 +12406,9 @@ function rebuildGroupIndexes() {{
                 }});
                 protboxSubmenu.addEventListener('click', stopEvent);
                 protboxSubmenu.addEventListener('mousedown', stopEvent);
-                const updateProtboxResults = () => {{
+                const updateProtboxResults = async () => {{
                     resultsList.innerHTML = '';
-                    if (!proteinSearchIndex.length) {{
+                    if (!catalogEndpoint && !proteinSearchIndex.length) {{
                         statusRow.textContent = 'Protein catalogue unavailable.';
                         return;
                     }}
@@ -12344,20 +12417,14 @@ function rebuildGroupIndexes() {{
                         statusRow.textContent = 'Type a regex to search proteins.';
                         return;
                     }}
-                    let regex = null;
-                    try {{
-                        regex = new RegExp(query, 'i');
-                    }} catch (err) {{
-                        statusRow.textContent = 'Invalid regex pattern.';
+                    const payload = (await Promise.resolve(searchProteinCatalog(query, 40))) || {{}};
+                    if (searchInput.value.trim() !== query) return;  // a newer search is running
+                    resultsList.innerHTML = '';
+                    if (payload.error) {{
+                        statusRow.textContent = payload.error;
                         return;
                     }}
-                    const matches = [];
-                    for (const entry of proteinSearchIndex) {{
-                        if (regex.test(entry.searchText)) {{
-                            matches.push(entry);
-                        }}
-                        if (matches.length >= 40) break;
-                    }}
+                    const matches = Array.isArray(payload.results) ? payload.results : [];
                     if (!matches.length) {{
                         statusRow.textContent = 'No proteins matched.';
                         return;
@@ -12371,26 +12438,28 @@ function rebuildGroupIndexes() {{
                         item.style.padding = '4px 6px';
                         item.style.cursor = 'pointer';
                         const swatch = document.createElement('span');
-                        const protein = searchSource[entry.uniprot];
                         swatch.style.display = 'inline-block';
                         swatch.style.width = '10px';
                         swatch.style.height = '10px';
                         swatch.style.border = '1px solid #ccc';
-                        try {{
-                            swatch.style.backgroundColor = entityColor(protein);
-                        }} catch (err) {{
-                            swatch.style.backgroundColor = '#ccc';
-                        }}
+                        swatch.style.backgroundColor = entry.color || '#ccc';
                         const labelSpan = document.createElement('span');
                         labelSpan.textContent = `${{entry.uniprot}} - ${{entry.geneSymbol}}`;
                         item.appendChild(swatch);
                         item.appendChild(labelSpan);
                         item.addEventListener('mouseenter', () => {{ item.style.backgroundColor = '#eef'; }});
                         item.addEventListener('mouseleave', () => {{ item.style.backgroundColor = 'transparent'; }});
-                        item.addEventListener('click', (evt) => {{
+                        item.addEventListener('click', async (evt) => {{
                             evt.stopPropagation();
-                            createProtboxAtPosition(entry.uniprot, svgX, svgY);
                             menu.remove();
+                            try {{
+                                await prefetchProteinRecords([entry.uniprot]);
+                            }} catch (err) {{
+                                console.warn('m3: could not load protein', entry.uniprot, err);
+                                alert('Could not load ' + entry.uniprot + '. Please try again.');
+                                return;
+                            }}
+                            createProtboxAtPosition(entry.uniprot, svgX, svgY);
                         }});
                         resultsList.appendChild(item);
                     }});
@@ -12682,6 +12751,17 @@ function rebuildGroupIndexes() {{
                     if (!uniprot) return false;
                     setArrowPlacementMode(null);
                     const center = getViewportCenter();
+                    if (catalogEndpoint && !proteinData[uniprot] && !proteinCatalog[uniprot]) {{
+                        // Not on this pathway: fetch its record from the session first.
+                        return prefetchProteinRecords([uniprot]).then(() => {{
+                            createProtboxAtPosition(uniprot, center.x, center.y);
+                            return true;
+                        }}).catch((err) => {{
+                            console.warn('m3: could not load protein', uniprot, err);
+                            alert('Could not load ' + uniprot + '. Please try again.');
+                            return false;
+                        }});
+                    }}
                     createProtboxAtPosition(uniprot, center.x, center.y);
                     return true;
                 }},

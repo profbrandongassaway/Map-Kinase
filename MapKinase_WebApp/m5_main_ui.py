@@ -73,6 +73,52 @@ _PSP_REGULATORY_FIELDS = ("DOMAIN", "ON_FUNCTION", "ON_PROCESS", "ON_PROT_INTERA
 _PSP_KINASE_FIELDS = ("KINASE", "KIN_ACC_ID", "IN_VIVO_RXN", "IN_VITRO_RXN")
 
 
+_CATALOG_ROUTE_MAX_ITEMS = 200
+_CATALOG_SEARCH_MAX_QUERY = 200
+# Search results carry what the result list shows (label and colour), not the
+# protein's PTMs or tooltips; the full record is fetched when a protein is added.
+_CATALOG_SEARCH_OMIT = {"PTMs", "tooltip_html", "_mk_base_tooltip_html", "annotations"}
+_DEFAULT_CATALOG_CACHE: Dict[Tuple[str, int], Dict[str, Any]] = {}
+
+
+def _default_catalog_from_disk(path: str) -> Dict[str, Any]:
+    if not path or not os.path.exists(path):
+        return {}
+    key = (path, os.stat(path).st_mtime_ns)
+    if key not in _DEFAULT_CATALOG_CACHE:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                catalog = json.load(fh).get("protein_catalog")
+        except (OSError, ValueError, AttributeError):
+            catalog = None
+        _DEFAULT_CATALOG_CACHE.clear()
+        _DEFAULT_CATALOG_CACHE[key] = catalog if isinstance(catalog, dict) else {}
+    return _DEFAULT_CATALOG_CACHE[key]
+
+
+def _catalog_search(catalog: Dict[str, Any], query: str, limit: int) -> Dict[str, Any]:
+    """Match the viewer's search: a case-insensitive regex over 'UNIPROT|GENE'."""
+    query = str(query or "").strip()
+    if not query:
+        return {"results": [], "error": None}
+    if len(query) > _CATALOG_SEARCH_MAX_QUERY:
+        return {"results": [], "error": "Search is too long."}
+    try:
+        pattern = re.compile(query, re.IGNORECASE)
+    except re.error:
+        return {"results": [], "error": "Invalid regex pattern."}
+    results = []
+    for uniprot, protein in catalog.items():
+        protein = protein if isinstance(protein, dict) else {}
+        gene = protein.get("gene_symbol") or protein.get("label") or protein.get("backup_label") or uniprot or "Unknown"
+        if pattern.search(f"{uniprot}|{gene}"):
+            record = {key: value for key, value in protein.items() if key not in _CATALOG_SEARCH_OMIT}
+            results.append({"uniprot": uniprot, "geneSymbol": gene, "record": record})
+            if len(results) >= limit:
+                break
+    return {"results": results, "error": None}
+
+
 def _slim_psp_records(table, fields):
     def slim(record):
         if not isinstance(record, dict):
@@ -113,6 +159,8 @@ from MapKinase_WebApp.version import __version__ as MAPKINASE_VERSION
 from MapKinase_WebApp.m7_cst_viewer import (
     CST_DEFAULT_PTM_ICON_SIZE,
     create_cst_pathway_viewer,
+    cst_catalog_entry,
+    cst_catalog_search,
     get_cst_pathway_catalog,
     load_cst_pathway_payload,
     load_cst_species_accessions,
@@ -6058,7 +6106,7 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                     }}
                     return '#d1d5db';
                 }};
-                const renderProteinResults = () => {{
+                const renderProteinResults = async () => {{
                     if (!proteinSearch || !proteinPopover) return;
                     proteinMatches.clear();
                     proteinPopover.innerHTML = '';
@@ -6071,9 +6119,15 @@ def _preview_panel(cfg: Dict[str, Any]) -> ui.card:
                     if (!query) {{
                         return;
                     }}
-                    const payload = (typeof api.searchObjects === 'function'
+                    const payload = (await Promise.resolve(typeof api.searchObjects === 'function'
                         ? api.searchObjects(query, 40)
-                        : api.searchProteins(query, 40)) || {{}};
+                        : api.searchProteins(query, 40))) || {{}};
+                    // Results come from the server; ignore them if the search text changed meanwhile.
+                    if (!proteinSearch || proteinSearch.value.trim() !== query) {{
+                        return;
+                    }}
+                    proteinMatches.clear();
+                    proteinPopover.innerHTML = '';
                     if (payload.error) {{
                         return;
                     }}
@@ -6726,7 +6780,7 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                     }}
                     return '#d1d5db';
                 }};
-                const renderProteinResults = () => {{
+                const renderProteinResults = async () => {{
                     if (!proteinSearch || !proteinPopover) return;
                     proteinMatches.clear();
                     proteinPopover.innerHTML = '';
@@ -6735,9 +6789,15 @@ def _cst_create_panel(prefix: str) -> ui.TagList:
                     if (!api || (typeof api.searchObjects !== 'function' && typeof api.searchProteins !== 'function')) return;
                     const query = proteinSearch.value.trim();
                     if (!query) return;
-                    const payload = (typeof api.searchObjects === 'function'
+                    const payload = (await Promise.resolve(typeof api.searchObjects === 'function'
                         ? api.searchObjects(query, 40)
-                        : api.searchProteins(query, 40)) || {{}};
+                        : api.searchProteins(query, 40))) || {{}};
+                    // Results come from the server; ignore them if the search text changed meanwhile.
+                    if (!proteinSearch || proteinSearch.value.trim() !== query) {{
+                        return;
+                    }}
+                    proteinMatches.clear();
+                    proteinPopover.innerHTML = '';
                     if (payload.error) return;
                     const results = Array.isArray(payload.results) ? payload.results : [];
                     if (!results.length) return;
@@ -9050,6 +9110,48 @@ def server(input, output, session):  # type: ignore[override]
             except Exception as exc:
                 print(f"Warning: failed to load global protein catalog from {path}: {exc}")
         return info_dict
+
+    def _session_protein_catalog() -> Dict[str, Any]:
+        """This session's full protein catalog (the default one is read from disk once)."""
+        try:
+            with reactive.isolate():
+                info = dict(global_catalog_info.get() or GLOBAL_CATALOG_INFO)
+        except RuntimeError:
+            info = dict(GLOBAL_CATALOG_INFO)
+        catalog = info.get("protein_catalog")
+        if isinstance(catalog, dict) and catalog:
+            return catalog
+        return _default_catalog_from_disk(info.get("path") or "")
+
+    async def _protein_catalog_route(request):
+        """Pathway pages carry only their own proteins; the viewer's search box and
+        add-protein action fetch the rest of this session's catalog here."""
+        params = request.query_params
+        try:
+            limit = max(1, min(int(params.get("limit") or 40), _CATALOG_ROUTE_MAX_ITEMS))
+        except ValueError:
+            limit = 40
+        if params.get("op") == "search":
+            return JSONResponse(_catalog_search(_session_protein_catalog(), params.get("q") or "", limit))
+        if params.get("op") == "records":
+            ids = [token.strip() for token in (params.get("ids") or "").split(",") if token.strip()]
+            catalog = _session_protein_catalog()
+            records = {uid: catalog[uid] for uid in ids[:_CATALOG_ROUTE_MAX_ITEMS] if uid in catalog}
+            return JSONResponse({"records": records})
+        if params.get("op") in ("cst_search", "cst_entry"):
+            state = bookmark_state.get(str(params.get("prefix") or ""))
+            try:
+                with reactive.isolate():
+                    current = state["json"].get() if state else None
+            except RuntimeError:
+                current = None
+            cst_info = (current or {}).get("_cst_payload") or {}
+            if params.get("op") == "cst_search":
+                return JSONResponse(cst_catalog_search(cst_info, params.get("q") or "", limit))
+            return JSONResponse(cst_catalog_entry(cst_info, params.get("token") or ""))
+        return JSONResponse({"error": "Unknown request."}, status_code=400)
+
+    protein_catalog_url = session.dynamic_route("mk_protein_catalog", _protein_catalog_route)
 
     @reactive.Effect
     @reactive.event(input.export_snapshot)
@@ -13571,6 +13673,7 @@ def server(input, output, session):  # type: ignore[override]
             if data.get("_viewer_kind") == "cst_pdf":
                 cst_payload = dict(data.get("_cst_payload") or {})
                 cst_payload["_active_fc_index"] = fc_idx or 1
+                cst_payload["_catalog_endpoint"] = protein_catalog_url
                 cst_payload["mc_ptm_text_outside"] = bool((data.get("_applied_comparison_settings") or {}).get("mc_ptm_text_outside"))
                 appearance_overrides = (data.get("general_data", {}).get("settings", {}) or {}).get("appearance_overrides", {})
                 cst_payload["_appearance_settings"] = _sanitize_appearance_settings(
@@ -13615,6 +13718,7 @@ def server(input, output, session):  # type: ignore[override]
             show_bg = bool(settings.get("show_background_image", False))
             data_with_fc = dict(data)
             data_with_fc["_active_fc_index"] = fc_idx
+            data_with_fc["_catalog_endpoint"] = protein_catalog_url
             return ui.TagList(
                 hide_cst_script,
                 _download_citation_metadata(data, prefix),
