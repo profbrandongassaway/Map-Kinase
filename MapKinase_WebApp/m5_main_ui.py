@@ -133,6 +133,8 @@ from MapKinase_WebApp.mk_ptm_annotations import annotate_selected_ptm_dataset
 from MapKinase_WebApp.mk_ptm_datasets import PTM_INPUT_SLOTS, combined_ptm_table, merge_protein_tables, ptm_engine_configs, ptm_only_protein_table, ptm_supplement_protein_table, unmeasured_protein_table
 from MapKinase_WebApp.mk_custom_ptm_layout import sanitize_ptm_layout, layout_from_snapshot, apply_ranked_ptm_layout
 from MapKinase_WebApp.mk_input_layouts import SIGNIFICANCE_HEADER, apply_layout_colors, significance_state
+from MapKinase_WebApp.mk_label_color_rules import default_label_color_rules, normalize_label_color_rules
+from MapKinase_WebApp.mk_label_color_rules_ui import label_color_rules_section
 from MapKinase_WebApp.mk_appearance_settings import sanitize_appearance_settings as _sanitize_appearance_settings
 from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_CODE_MAX_CHARS, APPEARANCE_DEFAULTS, APPEARANCE_VIEWER_DEPENDENT
 from MapKinase_WebApp.mk_appearance_settings import decode_appearance_code as _decode_appearance_code
@@ -1985,6 +1987,8 @@ def collect_settings(input, cfg: Dict[str, Any], *, example_settings: Optional[D
         outline_payload.get("rows") if isinstance(outline_payload, dict) else outline_payload
     )
     overrides["outline_gradient_stops"] = _outline_stops_from_settings(overrides)
+    # Label colors that follow the fold change (docs/label_color_thresholds_plan.md).
+    overrides["label_color_rules"] = normalize_label_color_rules(_get_input_value(input, "settings_label_color_rules_json"))
 
     overrides["negative_color"] = tuple(int(v) for v in list(min_stop.get("color", legacy_neg))[:3])
     overrides["positive_color"] = tuple(int(v) for v in list(max_stop.get("color", legacy_pos))[:3])
@@ -8205,6 +8209,7 @@ app_ui = ui.page_fluid(
                         ),
                     ),
                     ui.output_ui("settings_gradient_preview"),
+                    label_color_rules_section(),
                     ui.tags.hr(),
                     ui.div({"style": "font-weight:700; margin-bottom:6px;"}, "Outline gradient"),
                     ui.input_checkbox("settings_outline_use_node_gradient", "Use node gradient for outlines", value=True),
@@ -9571,6 +9576,28 @@ def server(input, output, session):  # type: ignore[override]
         session.send_input_message("settings_outline_use_node_gradient_saved", {"value": linked})
         _send_custom_message(session, "mk_gradient_apply_success", {"id": "settings_apply_outline_gradient_success"})
 
+    @reactive.Effect
+    @reactive.event(input.settings_apply_label_colors)
+    def _commit_label_color_settings():
+        action = _get_input_value(input, "settings_apply_label_colors")
+        config = normalize_label_color_rules(action.get("config") if isinstance(action, dict) else None)
+        session.send_input_message("settings_label_color_rules_json", {"value": json.dumps(config)})
+        _send_custom_message(session, "mk_gradient_apply_success", {"id": "settings_apply_label_colors_success"})
+
+    @reactive.Effect
+    def _send_label_color_comparison_counts():
+        # In Multi-Comparison Mode, a node type whose dataset has several comparisons is split into slices,
+        # so the Label colors block locks that type's checkbox (mk_label_color_rules_ui.py).
+        ready = bool(pipeline_ready.get())
+        protein_count = len((legend_run_context.get() or {}).get("protein_comparisons") or []) if ready else 0
+        metabolite = metabolite_dataset.get() if ready else None
+        metabolite_count = 0
+        if isinstance(metabolite, dict) and metabolite.get("rows"):
+            measured = metabolite.get("measured_comparison_indices")
+            metabolite_count = len(measured) if measured else protein_count
+        _send_custom_message(session, "mk_label_rules_comparisons",
+                             {"protein": protein_count, "metabolite": metabolite_count})
+
     @output
     @render.text
     def input_protein_status():
@@ -10246,6 +10273,7 @@ def server(input, output, session):  # type: ignore[override]
             "significance_outline_color": _rgb_tuple_to_list(
                 settings_override.get("significance_outline_color", (179, 40, 48))
             ),
+            "label_color_rules": normalize_label_color_rules(settings_override.get("label_color_rules")),
         }
 
     def _apply_color_metadata(payload: Dict[str, Any], color_override: Dict[str, Any]) -> None:
@@ -10335,6 +10363,7 @@ def server(input, output, session):  # type: ignore[override]
         general_settings["significance_fold_cutoff_enabled"] = color_override.get("significance_fold_cutoff_enabled", False)
         general_settings["significance_fold_cutoff"] = color_override.get("significance_fold_cutoff", 1.0)
         general_settings["significance_outline_color"] = color_override.get("significance_outline_color", [179, 40, 48])
+        general_settings["label_color_rules"] = color_override.get("label_color_rules", default_label_color_rules())
         payload["_color_preview_override"] = color_override
         _apply_color_overrides(payload, color_override)
 
@@ -13260,18 +13289,37 @@ def server(input, output, session):  # type: ignore[override]
             idx = max(1, min(idx, len(choices)))
             state["fc_index"].set(idx)
 
-        def _save_colors_from_settings(outline=False):
+        def _save_colors_from_settings(outline=False, labels=False):
             current = state["json"].get()
             if not current:
                 return
             try:
                 settings_override = collect_viewer_settings(cfg)
-                action_id = "settings_apply_outline_gradient" if outline else "settings_apply_gradient"
-                action = _get_input_value(input, action_id)
-                rows = _normalize_gradient_stop_entries(action.get("rows") if isinstance(action, dict) else None)
-                if len(rows) < 2:
-                    return
                 current_settings = (current.get("general_data") or {}).get("settings") or {}
+                rows = []
+                if labels:
+                    # Commit only the label colors; both gradients stay as this pathway last saved them.
+                    action = _get_input_value(input, "settings_apply_label_colors")
+                    settings_override["label_color_rules"] = normalize_label_color_rules(
+                        action.get("config") if isinstance(action, dict) else None
+                    )
+                    saved_node_stops = _normalize_gradient_stops_with_fallback(current_settings.get("gradient_stops"))
+                    settings_override["gradient_stops"] = saved_node_stops
+                    settings_override["negative_color"] = tuple(saved_node_stops[0]["color"])
+                    settings_override["positive_color"] = tuple(saved_node_stops[-1]["color"])
+                    settings_override["max_negative"] = float(saved_node_stops[0]["value"])
+                    settings_override["max_positive"] = float(saved_node_stops[-1]["value"])
+                    settings_override["outline_use_node_gradient"] = bool(current_settings.get("outline_use_node_gradient", True))
+                    settings_override["outline_gradient_stops"] = _normalize_gradient_stops_with_fallback(
+                        current_settings.get("outline_gradient_stops")
+                    )
+                    settings_override["use_black_protein_outlines"] = bool(current_settings.get("use_black_protein_outlines", False))
+                else:
+                    action_id = "settings_apply_outline_gradient" if outline else "settings_apply_gradient"
+                    action = _get_input_value(input, action_id)
+                    rows = _normalize_gradient_stop_entries(action.get("rows") if isinstance(action, dict) else None)
+                    if len(rows) < 2:
+                        return
                 if outline:
                     settings_override["outline_gradient_stops"] = rows
                     settings_override["outline_use_node_gradient"] = _to_bool(
@@ -13290,7 +13338,7 @@ def server(input, output, session):  # type: ignore[override]
                         bool(current_settings.get("use_black_protein_outlines", False))
                         if settings_override["outline_use_node_gradient"] else False
                     )
-                else:
+                elif not labels:
                     settings_override["gradient_stops"] = rows
                     settings_override["negative_color"] = tuple(rows[0]["color"])
                     settings_override["positive_color"] = tuple(rows[-1]["color"])
@@ -13323,7 +13371,7 @@ def server(input, output, session):  # type: ignore[override]
                         "settings_outline_use_node_gradient_saved",
                         {"value": bool(settings_override["outline_use_node_gradient"])},
                     )
-                else:
+                elif not labels:  # The label commit effect saves the label colors once for all bookmarks.
                     session.send_input_message(
                         "settings_gradient_stops_json",
                         {"value": json.dumps({"rows": rows})},
@@ -13340,6 +13388,11 @@ def server(input, output, session):  # type: ignore[override]
         @reactive.event(input.settings_apply_outline_gradient)
         def _apply_outline_gradient_settings():
             _save_colors_from_settings(outline=True)
+
+        @reactive.Effect
+        @reactive.event(input.settings_apply_label_colors)
+        def _apply_label_color_settings():
+            _save_colors_from_settings(labels=True)
 
         if DEBUG_UI_ENABLED:
             @reactive.Effect
@@ -13675,6 +13728,8 @@ def server(input, output, session):  # type: ignore[override]
                 cst_payload["_active_fc_index"] = fc_idx or 1
                 cst_payload["_catalog_endpoint"] = protein_catalog_url
                 cst_payload["mc_ptm_text_outside"] = bool((data.get("_applied_comparison_settings") or {}).get("mc_ptm_text_outside"))
+                cst_payload["label_color_rules"] = normalize_label_color_rules(
+                    (data.get("general_data", {}).get("settings", {}) or {}).get("label_color_rules"))
                 appearance_overrides = (data.get("general_data", {}).get("settings", {}) or {}).get("appearance_overrides", {})
                 cst_payload["_appearance_settings"] = _sanitize_appearance_settings(
                     appearance_overrides.get(prefix, {}) if isinstance(appearance_overrides, dict) else {}

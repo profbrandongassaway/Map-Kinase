@@ -3,6 +3,7 @@ from MapKinase_WebApp.mk_comparison_dividers import COMPARISON_DIVIDERS_JS
 from MapKinase_WebApp.mk_ptm_layout import PTM_SHAPE_JS
 from MapKinase_WebApp.mk_ptm_tag_layout import PTM_TAG_LAYOUT_JS
 from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_STROKE_DEFAULTS
+from MapKinase_WebApp.mk_label_color_rules import LABEL_RULE_COLOR_JS
 import json
 STROKE_DEFAULTS_JSON = json.dumps(APPEARANCE_STROKE_DEFAULTS)
 import math
@@ -1741,6 +1742,24 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 return entityOutlineColor(entity, idx);
             }};
             const temporalModeEnabled = () => Boolean(pickSettingValue('temporal_mode', Boolean(viewerSettings.temporal_mode)));
+            {LABEL_RULE_COLOR_JS}
+            // Label color from the Settings tab's thresholds, or null to keep the usual color
+            // (docs/label_color_thresholds_plan.md). kind: 'protein' or 'metabolite'.
+            // Thresholds apply only while the node is drawn in one color. In Multi-Comparison Mode a node type
+            // whose dataset has several comparisons is split into slices; one with a single comparison is not.
+            const labelRuleSplit = (entity, kind) => temporalModeEnabled() && (kind === 'protein'
+                ? getProtboxTemporalSegmentCount(entity) > 1
+                : measuredTemporalIndices(entity, 'compound').length > 1);
+            const labelRuleColor = (entity, kind, idx = activeFcIndex) => {{
+                if (!entity || entity.ptm_only_protein) return null;
+                const split = labelRuleSplit(entity, kind);
+                return mkLabelRuleColor(pickSettingValue('label_color_rules', null), parseFoldChange(entity, idx), {{
+                    kind,
+                    multiComparison: split,
+                    staticSignificance: pickSettingValue('input_layout', 'basic') === 'static_significance',
+                    significant: entity[`significance_state_${{idx}}`] === 'significant',
+                }});
+            }};
             const numericTemporalIndices = (entity) => {{
                 const indices = Object.keys(entity || {{}}).map(key => {{
                     const match = key.match(/^fold_change_(\d+)$/);
@@ -5286,7 +5305,10 @@ def create_pathway_svg(json_data, show_kegg_bg=False):
                 const label = group.findOne(`[data-type="${{labelType}}"]`);
                 if (!label) return;
                 const original = label.attr('data-original-fill') || '#000';
-                label.fill(color || original);
+                // Deselecting returns to the More popup's Fixed color when it is on, else the drawn color.
+                const fixed = labelType === 'compound-label' && activeAppearance
+                    && activeAppearance.metabolite_text_enabled === true ? activeAppearance.metabolite_text : null;
+                label.fill(color || fixed || original);
             }};
             const updateCompoundSelectionStyle = (group, active) => {{
                 setGroupStrokeColor(group, 'compound-shape', active ? 'red' : null);
@@ -10430,7 +10452,8 @@ function rebuildGroupIndexes() {{
                     let labelColor = protein.label_color || [0, 0, 0];
                     elementGroups[id] = [];
                     const outlineRgb = proteinOutlineColor(protein);
-                    const labelRgb = Array.isArray(labelColor) && labelColor.length === 3 && labelColor.every(c => typeof c === 'number' && c >= 0 && c <= 255) ? `rgb(${{labelColor.join(',')}})` : 'black';
+                    const labelRgb = labelRuleColor(protein, 'protein')
+                        || (Array.isArray(labelColor) && labelColor.length === 3 && labelColor.every(c => typeof c === 'number' && c >= 0 && c <= 255) ? `rgb(${{labelColor.join(',')}})` : 'black');
                     const baseTip = (pb && pb.tooltip) || (protein && protein.tooltip) || '';
                     const rect = protboxGroup.rect(width, height).move(x, yPos).fill(entityColor(protein)).stroke({{ color: outlineRgb, width: protOutlineWidth }}).attr({{ 'data-id': id, 'data-type': 'prot-box', 'data-tooltip': baseTip, 'pointer-events': 'all' }});
                     // Tooltip handlers for prot-box
@@ -11116,7 +11139,10 @@ function rebuildGroupIndexes() {{
                 const fill = hasCompoundFc
                     ? entityColor(compound, compoundColorIndex)
                     : (wikiShape === 'none' ? 'transparent' : (metaboliteDatasetLoaded ? '#808080' : (compound.bgcolor || '#FFFFFF')));
-                const textColor = compound.fgcolor || '#000000';
+                // Threshold label colors apply only to WikiPathways labels drawn inside a visible node.
+                const ruleTextColor = wikiShape && wikiShape !== 'none' && hasCompoundFc
+                    ? labelRuleColor(compound, 'metabolite', compoundColorIndex) : null;
+                const textColor = ruleTextColor || compound.fgcolor || '#000000';
                 const tooltipText = compound.tooltip || '';
                 const tooltipHtml = compound.tooltip_html || '';
                 const g = compoundGroup.group().attr({{
@@ -11737,9 +11763,16 @@ function rebuildGroupIndexes() {{
                 const newLabel = debugMode ? String(protboxId) : (newProtein.label || pb.backup_label || 'Unknown');
                 const newLabelColor = newProtein.label_color || [0, 0, 0];
                 const outlineRgb = proteinOutlineColor(newProtein);
-                const labelRgb = Array.isArray(newLabelColor) && newLabelColor.length === 3 ? `rgb(${{newLabelColor.join(',')}})` : 'black';
+                const labelRgb = labelRuleColor(newProtein, 'protein')
+                    || (Array.isArray(newLabelColor) && newLabelColor.length === 3 ? `rgb(${{newLabelColor.join(',')}})` : 'black');
                 rect.stroke({{ color: outlineRgb, width: protOutlineWidth }});
                 text.text(newLabel).fill(labelRgb);
+                // The More popup restores a label to its recorded original color; record this protein's,
+                // and keep a Fixed label color on top of it.
+                if ('mkAppearanceOriginalfill' in text.node.dataset) text.node.dataset.mkAppearanceOriginalfill = labelRgb;
+                if (activeAppearance && activeAppearance.protein_text_enabled === true && activeAppearance.protein_text) {{
+                    text.fill(activeAppearance.protein_text);
+                }}
                 const ptmTypes = ['ptm-shape', 'ptm-label', 'ptm-symbol', 'ptm-shape-segment', 'ptm-shape-outline', 'ptm-internal-label', 'ptm-internal-symbol'];
                 const toRemove = elementGroups[protboxId].filter(el => ptmTypes.includes(el.element.attr('data-type')));
                 toRemove.forEach(({{element}}) => element.remove());

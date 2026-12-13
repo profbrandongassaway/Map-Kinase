@@ -19,6 +19,7 @@ from MapKinase_WebApp.mk_comparison_dividers import COMPARISON_DIVIDERS_JS
 from MapKinase_WebApp.mk_ptm_layout import PTM_SHAPE_JS
 from MapKinase_WebApp.mk_ptm_tag_layout import PTM_TAG_LAYOUT_JS
 from MapKinase_WebApp.mk_appearance_settings import APPEARANCE_STROKE_DEFAULTS
+from MapKinase_WebApp.mk_label_color_rules import LABEL_RULE_COLOR_JS, normalize_label_color_rules
 STROKE_DEFAULTS_JSON = json.dumps(APPEARANCE_STROKE_DEFAULTS)
 from MapKinase_WebApp.mk_legend_templates import TEMPLATES as LEGEND_TEMPLATES, ptm_names_by_shape, ptm_legend_context, significance_legend_text
 from shiny import ui
@@ -3788,7 +3789,9 @@ def create_cst_pathway_viewer(
     legend_config_json = _json_for_inline_script(legend_config)
     appearance_settings_json = _json_for_inline_script(info.get("_appearance_settings") or {})
     comparison_names_json = _json_for_inline_script(comparison_names)
-    viewer_key = re.sub(r"[^A-Za-z0-9_-]+", "_", str(info.get("id") or "cst_viewer"))
+    label_color_rules_json = _json_for_inline_script(normalize_label_color_rules(info.get("label_color_rules")))
+    static_significance_json = "true" if str(legend_config.get("inputLayout") or "basic") == "static_significance" else "false"
+    viewer_key =re.sub(r"[^A-Za-z0-9_-]+", "_", str(info.get("id") or "cst_viewer"))
     export_key = str(export_key or info.get("_bookmark_key") or viewer_key).strip().lower() or viewer_key
     stage_id = f"cst-stage-{viewer_key}"
     canvas_id = f"cst-canvas-{viewer_key}"
@@ -7500,6 +7503,15 @@ def create_cst_pathway_viewer(
                     addLegendGradient('cst-legend-outline-grad-h-{viewer_key}', true, 'outline');
                     overlaySvg.appendChild(defs);
                     const temporalModeEnabled = !!local.temporalMode;
+                    {LABEL_RULE_COLOR_JS}
+                    // Protein label color from the Settings tab's thresholds, or null (docs/label_color_thresholds_plan.md).
+                    const proteinLabelRuleColor = (node) => mkLabelRuleColor({label_color_rules_json}, node ? node['fold_change_{active_idx}'] : null, {{
+                        kind: 'protein',
+                        // Split into comparison slices only when the protein data has several comparisons.
+                        multiComparison: temporalModeEnabled && !!node && getNodeTemporalSegmentCount(node) > 1,
+                        staticSignificance: {static_significance_json},
+                        significant: !!node && node['significance_state_{active_idx}'] === 'significant',
+                    }});
                     const comparisonNames = {comparison_names_json};
                     const rgbCss = (value, fallback = 'rgb(0, 0, 0)') => {{
                         return Array.isArray(value) && value.length >= 3
@@ -8707,6 +8719,14 @@ def create_cst_pathway_viewer(
                                 text.setAttribute('transform', 'rotate(' + labelAngle.toFixed(3) + ' ' + Number(node.cx || 0).toFixed(3) + ' ' + Number(node.cy || 0).toFixed(3) + ')');
                             }}
                             if (!isText) text.textContent = labelText;
+                            // Threshold label colors go in the inline style: the stylesheet's label color
+                            // would win over a fill attribute. The More popup's Fixed color still wins over this.
+                            const ruleFill = !isText && !isCompoundNode && !isComplexNode && local.proteinOvalMode && !text.classList.contains('cst-custom-annotation-label')
+                                ? proteinLabelRuleColor(node) : null;
+                            if (ruleFill) {{
+                                text.dataset.mkLabelRuleFill = ruleFill;
+                                text.style.fill = ruleFill;
+                            }}
                             group.appendChild(text);
                         }}
                         if (!isDrawingLike && !isText && !isCompoundNode && !node.isComplex) {{
@@ -13104,6 +13124,10 @@ def create_cst_pathway_viewer(
                             if (style.protein_label_size) el.setAttribute('font-size', style.protein_label_size);
                             if (style.protein_label_font) el.setAttribute('font-family', style.protein_label_font);
                             paint(el, 'fill', style.protein_text, style.protein_text_enabled === true);
+                            // A threshold color sits in the inline style; a Fixed color replaces it there too.
+                            if (el.dataset.mkLabelRuleFill) {{
+                                el.style.fill = style.protein_text_enabled === true && style.protein_text ? style.protein_text : el.dataset.mkLabelRuleFill;
+                            }}
                             strokeLabel(el, 'protein_text');
                             if (style.protein_opacity !== undefined) el.setAttribute('opacity', String(Number(style.protein_opacity) / 100));
                         }});
