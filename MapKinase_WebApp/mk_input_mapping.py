@@ -136,6 +136,28 @@ def comparison_identity(header):
     return (tuple(_tokens(header)), _scale(header))
 
 
+# Leading words that name the measured layer rather than the contrast, so
+# prot_log2(d12-d0) and phos_log2(d12-d0) describe the same comparison.
+_LAYER_PREFIXES = frozenset({
+    "prot", "protein", "proteins", "proteome", "proteomics", "prt",
+    "phos", "phospho", "phosphorylation", "phosphoproteome", "phosphoproteomics", "phosphosite", "phosphosites",
+    "acetyl", "acetylation", "acetylome", "acet", "acetylsite",
+    "ubi", "ubiq", "ubiquitin", "ubiquitination", "ubiquitylation", "ubiquitome",
+    "glyco", "glycosylation", "glycoproteome", "methyl", "methylation", "succinyl", "succinylation",
+    "sumo", "sumoylation", "ptm",
+    "transc", "transcript", "transcripts", "transcriptome", "transcriptomics", "rna", "mrna",
+    "metab", "metabolite", "metabolites", "metabolome", "metabolomics",
+})
+
+
+def comparison_family(header):
+    """comparison_identity without a leading data-layer word, for matching across datasets."""
+    tokens = _tokens(header)
+    if not comparison_label(header).isascii() or len(tokens) < 2 or tokens[0] not in _LAYER_PREFIXES:
+        return comparison_identity(header)
+    return (tuple(tokens[1:]), _scale(header))
+
+
 def suggest_matches(targets, source_headers):
     """Select the closest safe candidate and retain a short ranked candidate list.
 
@@ -241,6 +263,44 @@ def suggest_roles(source, dataset_role):
     return suggestions
 
 
+def label_problems(comparisons):
+    """Comparison IDs whose display name is empty, repeated (ignoring case) or not a single line."""
+    labels = [str(item["label"]).strip() for item in comparisons]
+    folded = [label.casefold() for label in labels]
+    return {item["id"] for item, label, key in zip(comparisons, labels, folded)
+            if not label or folded.count(key) > 1 or re.search(r"[\x00-\x1f\x7f]", label)}
+
+
+def alignment_problems(dataset_role, roles, comparisons, assignments, outlines, significance=None, significance_source=None):
+    """(kind, comparison ID) of the alignment cells behind canonicalize's column-assignment errors.
+
+    kind is fill, outline or significance. A column chosen for two rows flags both rows. A column
+    left out of every row flags the blank cells of that kind, since it belongs in one of them.
+    """
+    significance = significance or {}
+    keys = [item["id"] for item in comparisons]
+    measured = [key for key in keys if assignments.get(key) is not None]
+    flagged = set()
+
+    def check(kind, chosen, open_keys, role):
+        values = list(chosen.values())
+        flagged.update((kind, key) for key, index in chosen.items() if values.count(index) > 1)
+        if {i for i, name in enumerate(roles) if name == role} - set(values):
+            flagged.update((kind, key) for key in open_keys if key not in chosen)
+
+    if dataset_kind(dataset_role) != "protein":
+        check("fill", {key: assignments[key] for key in measured}, keys, "comparison")
+    flagged.update(("outline", key) for key in outlines if assignments.get(key) is None)
+    check("outline", {key: index for key, index in outlines.items() if assignments.get(key) is not None}, measured, "outline")
+    significance_role = {"p_q": "pvalue", "plus": "significance"}.get(significance_source)
+    if significance_role:
+        chosen = {key: significance[key] for key in measured if key in significance}
+        if dataset_kind(dataset_role) != "metabolite":
+            flagged.update(("significance", key) for key in measured if key not in chosen)
+        check("significance", chosen, measured, significance_role)
+    return flagged
+
+
 def canonicalize(source, dataset_role, roles, comparisons, assignments, outlines,
                  significance=None, significance_source=None, *, ptm_only=False):
     """Build the existing engine schema, padding explicit omissions with NA.
@@ -271,7 +331,7 @@ def canonicalize(source, dataset_role, roles, comparisons, assignments, outlines
     for item, label in zip(comparisons, labels):
         key = item["id"]
         if key not in assignments:
-            raise ValueError(f"Choose a measurement or explicitly select Not measured for {label}.")
+            raise ValueError(f"No column or Not measured choice was recorded for {label}. Rebuild the alignment.")
         index = assignments[key]
         if index is not None:
             if not 0 <= index < len(roles) or roles[index] != "comparison":
@@ -281,8 +341,11 @@ def canonicalize(source, dataset_role, roles, comparisons, assignments, outlines
         headers.append("C:" + label)
     if len(set(used)) != len(used):
         raise ValueError("A comparison source column cannot be assigned to multiple comparisons.")
-    if set(used) != {i for i, role in enumerate(roles) if role == "comparison"}:
-        raise ValueError("Some comparison columns are unused. Map them or change their role to Ignore.")
+    unused = [i for i, role in enumerate(roles) if role == "comparison" and i not in used]
+    if unused:
+        names = ", ".join(f"{source['headers'][i] or '(empty header)'} (column {i + 1})" for i in unused)
+        raise ValueError(f"These comparison columns are not assigned to any comparison row: {names}. "
+                         "Choose them in the alignment table or change their role to Ignore.")
     if not used:
         raise ValueError("Choose at least one measured comparison, or remove this optional file.")
     outline_used = []
