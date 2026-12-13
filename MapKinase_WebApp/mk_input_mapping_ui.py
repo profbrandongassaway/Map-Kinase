@@ -1,7 +1,10 @@
 """Presentation helpers for the Input workspace (no reactive state)."""
 from shiny import ui
 
-from MapKinase_WebApp.mk_input_mapping import comparison_label, dataset_kind, dataset_label, roles_for, suggest_matches
+from MapKinase_WebApp.mk_input_mapping import comparison_family, comparison_label, dataset_kind, dataset_label, roles_for, suggest_matches
+
+# A comparison left on this default option has no column in that dataset; its values stay missing.
+NOT_MEASURED = "Not measured in this dataset"
 
 
 STYLES = """
@@ -53,6 +56,12 @@ STYLES = """
 .mk-import-table td:first-child { min-width: 200px; }
 .mk-import-table .form-group, .mk-import-table .shiny-input-container { margin-bottom: 0; width: 100% !important; }
 .mk-import-table select { min-width: 160px; }
+.mk-align-cell { display: grid; gap: 10px; }
+.mk-align-cell .control-label { font-size: 12px; margin-bottom: 4px; }
+.mk-align-locked:disabled { background-color: #eef3f8; color: #142d48; opacity: 1; cursor: not-allowed; background-image: none; }
+.mk-align-cell select:has(option[value=""]:checked), .mk-align-locked.is-missing { color: #8193a6; font-style: italic; }
+.mk-align-table .mk-align-invalid select, .mk-align-table .mk-align-invalid input { border-color: #c62828; box-shadow: 0 0 0 3px #c6282826; }
+.mk-align-table .mk-align-invalid .control-label { color: #c62828; }
 .mk-import-category-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; margin: 16px 0; }
 .mk-import-category { padding: 18px; border: 1px solid #e0e7ef; border-radius: 12px; background: #f8fbff; min-width: 0; }
 .mk-import-category .shiny-input-container { width: 100% !important; margin-bottom: 8px; }
@@ -292,6 +301,20 @@ def alignment_table(sources, staged, generation):
             matches[dataset_role, kind] = suggest_matches(targets, {
                 str(i): header for i, header in enumerate(source["headers"]) if roles[i] == kind
             })
+        if dataset_role == "protein":
+            continue
+        # A column named for its data layer (phos_log2(d12-d0)) fills the first row of
+        # the same comparison (prot_log2(d12-d0)), as the alignment build matched them.
+        suggestions = matches[dataset_role, "comparison"]
+        taken = {item["selected"] for item in suggestions.values() if item["selected"] is not None}
+        open_rows = {}
+        for item in comparisons:
+            if suggestions[item["id"]]["selected"] is None:
+                open_rows.setdefault(comparison_family(item["source_header"]), []).append(item["id"])
+        for i, header in enumerate(source["headers"]):
+            ids = open_rows.get(comparison_family(header))
+            if roles[i] == "comparison" and str(i) not in taken and ids:
+                suggestions[ids.pop(0)]["selected"] = str(i)
     rows = []
     for item in comparisons:
         key = item["id"]
@@ -302,14 +325,27 @@ def alignment_table(sources, staged, generation):
             source = sources[dataset_role]
             roles = staged["roles"][dataset_role]
             if dataset_role == "protein":
-                fill = ui.div(ui.strong(item["source_header"]), ui.div(f"Column {item['column'] + 1}" if item.get("column") is not None else "Not measured in this dataset", class_="mk-import-small"))
+                # Protein columns define the rows, so they are shown in a locked box that lines up with the selects.
+                measured = item.get("column") is not None
+                shown = (item["source_header"] or "(empty header)") if measured else NOT_MEASURED
+                fill = ui.div(
+                    ui.tags.label("Comparison value", class_="control-label"),
+                    ui.tags.select(ui.tags.option(shown, selected=True), disabled=True,
+                                   class_="form-select mk-align-locked" + ("" if measured else " is-missing"),
+                                   title=(f"Column {item['column'] + 1} of the protein file. Protein columns define the comparison rows."
+                                          if measured else "The protein file has no column for this comparison."),
+                                   **{"aria-label": f"Protein comparison value: {shown}"}),
+                    class_="form-group shiny-input-container",
+                )
             else:
                 suggestion = matches[dataset_role, "comparison"][key]
-                choices = {"": "Choose a column…", "__missing__": "Not measured in this dataset"}
+                choices = {"": NOT_MEASURED}
                 choices.update({str(i): header or "(empty header)" for i, header in enumerate(source["headers"]) if roles[i] == "comparison"})
                 imported_role = imported_alignments.get(dataset_role, {})
                 selected_fill = (imported_role.get("fill", {})[key]
                                  if key in imported_role.get("fill", {}) else (suggestion["selected"] or ""))
+                if selected_fill not in choices:
+                    selected_fill = ""
                 fill = ui.TagList(
                     ui.input_select(f"map_fill_{generation}_{dataset_role}_{key}", "Comparison value", choices=choices,
                                     selected=selected_fill, width="100%"),
@@ -326,7 +362,7 @@ def alignment_table(sources, staged, generation):
                                           width="100%")
                 fill = ui.TagList(fill, outline)
             if significance_kind and significance_kind in roles:
-                choices = {"": "Choose a column"}
+                choices = {"": "No p/q value" if significance_kind == "pvalue" else "No significance column"}
                 choices.update({str(i): header or "(empty header)" for i, header in enumerate(source["headers"])
                                 if roles[i] == significance_kind})
                 imported_role = imported_alignments.get(dataset_role, {})
@@ -337,6 +373,119 @@ def alignment_table(sources, staged, generation):
                     f"map_significance_{generation}_{dataset_role}_{key}",
                     "p/q value" if significance_kind == "pvalue" else "Significance (+ or blank)",
                     choices=choices, selected=selected, width="100%"))
-            cells.append(fill)
+            cells.append(ui.div(fill, class_="mk-align-cell"))
         rows.append(cells)
-    return table(["Display comparison", *[dataset_label(role) for role in ('protein', 'ptm', 'ptm2', 'ptm3', 'metabolite') if role in sources]], rows)
+    return table(["Display comparison", *[dataset_label(role) for role in ('protein', 'ptm', 'ptm2', 'ptm3', 'metabolite') if role in sources]], rows,
+                 "mk-align-table")
+
+
+# Keeps the alignment table consistent while the user edits it:
+# - a source column can fill only one row of its dataset, so it is disabled in the other rows;
+# - a comparison that is not measured has no outline or p/q value, so those selects are disabled and cleared,
+#   and get their earlier value back when a column is chosen again.
+ALIGNMENT_SCRIPT = """
+(function() {
+    if (window.mkAlignmentScript) return;
+    window.mkAlignmentScript = true;
+    const PATTERN = /^map_(fill|outline|significance)_\\d+_([a-z0-9]+)_.+$/;
+    let busy = false;
+    function group(select) {
+        const match = PATTERN.exec(select.id || '');
+        return match ? match[1] + ':' + match[2] : null;
+    }
+    function members(table, select) {
+        const key = group(select);
+        return Array.from(table.querySelectorAll('select[id^="map_"]')).filter(other => group(other) === key);
+    }
+    function setValue(select, value) {
+        if (select.value === value) return;
+        select.value = value;
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    function refresh(table) {
+        if (busy) return;
+        busy = true;
+        try {
+            table.querySelectorAll('.mk-align-cell').forEach(function(cell) {
+                const fill = cell.querySelector('select[id^="map_fill_"]');
+                const locked = cell.querySelector('.mk-align-locked');
+                const measured = fill ? fill.value !== '' : !(locked && locked.classList.contains('is-missing'));
+                cell.querySelectorAll('select[id^="map_outline_"], select[id^="map_significance_"]').forEach(function(dependent) {
+                    if (!measured && !dependent.disabled) {
+                        dependent.dataset.mkPrevious = dependent.value;
+                        dependent.disabled = true;
+                        setValue(dependent, '');
+                    } else if (measured && dependent.disabled) {
+                        dependent.disabled = false;
+                        const previous = dependent.dataset.mkPrevious || '';
+                        delete dependent.dataset.mkPrevious;
+                        if (previous && !members(table, dependent).some(other => other !== dependent && other.value === previous)) {
+                            setValue(dependent, previous);
+                        }
+                    }
+                    dependent.title = measured ? '' : 'Not used: this comparison is not measured in this dataset.';
+                });
+            });
+            const seen = new Set();
+            table.querySelectorAll('select[id^="map_"]').forEach(function(select) {
+                const key = group(select);
+                if (!key || seen.has(key)) return;
+                seen.add(key);
+                const selects = members(table, select);
+                selects.forEach(function(current) {
+                    const taken = new Set(selects.filter(other => other !== current && other.value !== '').map(other => other.value));
+                    Array.from(current.options).forEach(function(option) {
+                        if (option.value === '') return;
+                        if (option.dataset.mkLabel === undefined) option.dataset.mkLabel = option.textContent;
+                        const used = taken.has(option.value) && option.value !== current.value;
+                        option.disabled = used;
+                        option.textContent = option.dataset.mkLabel + (used ? ' (used in another row)' : '');
+                    });
+                });
+            });
+        } finally {
+            busy = false;
+        }
+    }
+    document.addEventListener('change', function(event) {
+        const table = event.target.closest && event.target.closest('.mk-align-table');
+        if (!table) return;
+        // An edit settles the flags of its whole group: a dataset's column choices are checked together.
+        if (event.isTrusted && event.target.closest('.mk-align-invalid')) {
+            const related = group(event.target) ? members(table, event.target) : [event.target];
+            related.forEach(function(input) {
+                const container = input.closest('.mk-align-invalid');
+                if (container) container.classList.remove('mk-align-invalid');
+            });
+        }
+        if (event.target.tagName === 'SELECT') refresh(table);
+    });
+    document.addEventListener('input', function(event) {
+        const flagged = event.target.closest && event.target.closest('.mk-align-table .mk-align-invalid');
+        if (flagged) flagged.classList.remove('mk-align-invalid');
+    });
+    // Validation names the inputs behind its errors; outline them until the user edits them.
+    Shiny.addCustomMessageHandler('mk_mapping_flag_cells', function(message) {
+        document.querySelectorAll('.mk-align-table .mk-align-invalid').forEach(element => element.classList.remove('mk-align-invalid'));
+        const ids = (message && message.ids) || [];
+        let first = null;
+        ids.forEach(function(id) {
+            const input = document.getElementById(id);
+            const container = input && input.closest('.shiny-input-container');
+            if (!container) return;
+            container.classList.add('mk-align-invalid');
+            first = first || container;
+        });
+        if (first) first.scrollIntoView({behavior: 'smooth', block: 'center', inline: 'nearest'});
+    });
+    let pending = false;
+    $(document).on('shiny:bound', function(event) {
+        if (pending || !event.target.closest || !event.target.closest('.mk-align-table')) return;
+        pending = true;
+        setTimeout(function() {
+            pending = false;
+            document.querySelectorAll('.mk-align-table').forEach(refresh);
+        }, 0);
+    });
+})();
+"""

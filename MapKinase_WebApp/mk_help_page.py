@@ -123,7 +123,7 @@ HELP_GROUPS = [
                 <p>Older files may have <code>C:</code>, <code>O:</code>, and <code>T:</code> headers. Those prefixes are accepted, but the Input page still requires you to assign their roles; new files do not need the prefixes.</p>
             """),
             ("align-comparisons", "Align comparisons across files", """
-                <p>Build the shared comparison list from protein and PTM measurements when available and align metabolite measurements to it. Metabolite columns define the comparisons in a metabolite-only run. Confirm the suggested matches and display names. If a dataset lacks a comparison, choose <strong>Not measured in this dataset</strong>; Map-Kinase keeps it missing rather than treating it as zero.</p>
+                <p>Build the shared comparison list from protein and PTM measurements when available and align metabolite measurements to it. Metabolite columns define the comparisons in a metabolite-only run. Confirm the suggested matches and display names. Protein columns define the rows and are shown locked. If a dataset lacks a comparison, leave it on <strong>Not measured in this dataset</strong> (the default); Map-Kinase keeps it missing rather than treating it as zero. Every comparison column you assigned must be used in some row.</p>
                 <p>Check contrast direction, time point, dose, and measurement scale yourself. Similar names do not prove equivalent measurements, and Map-Kinase does not invert or transform them automatically.</p>
             """),
             ("significance-inputs", "Node significance inputs", """

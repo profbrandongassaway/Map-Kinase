@@ -12,9 +12,9 @@ from shiny.types import SilentException
 from MapKinase_WebApp.m1_file_processor import validate_session_upload, validate_protein_file, validate_ptm_file
 from MapKinase_WebApp.mk_example_citations import example_citation
 from MapKinase_WebApp.mk_input_mapping import (
-    canonicalize, comparison_label, comparison_identity, dataset_kind, dataset_label, read_source, required_identifiers, roles_for, roles_from_categories, source_error, suggest_roles,
+    alignment_problems, canonicalize, comparison_family, label_problems, comparison_label, comparison_identity, dataset_kind, dataset_label, read_source, required_identifiers, roles_for, roles_from_categories, source_error, suggest_roles,
 )
-from MapKinase_WebApp.mk_input_mapping_ui import STYLES, alignment_table, preview, category_selectors, required_marker, section, table
+from MapKinase_WebApp.mk_input_mapping_ui import ALIGNMENT_SCRIPT, STYLES, alignment_table, preview, category_selectors, required_marker, section, table
 from MapKinase_WebApp.mk_input_layout_ui import layout_selector_card
 from MapKinase_WebApp.mk_security_limits import MAX_TOTAL_UPLOAD_SIZE_MB, validate_total_upload_size_from_sizes
 from MapKinase_WebApp.mk_session_workspace import safe_session_path
@@ -599,7 +599,7 @@ def register_input_mapping(input, output, session, states, helpers, settings):
                     continue
                 fill_ref = row[fill_key]
                 if fill_ref is None:
-                    alignments[role]["fill"][comparison_id] = "__missing__"
+                    alignments[role]["fill"][comparison_id] = ""
                 else:
                     column = resolve_ref(current_sources[role], fill_ref)
                     if column not in category_positions[role].get("comparison", []):
@@ -874,23 +874,33 @@ def register_input_mapping(input, output, session, states, helpers, settings):
                     raise ValueError(f"{dataset_label(role)}: choose at least one comparison value column.")
             comparisons = []
             seen_labels = set()
+            # Rows by comparison family (name without a data-layer word such as prot_/phos_).
+            family_rows = {}
             comparison_sources = _PROTEIN_PTM_ROLES if any(role in roles for role in _PROTEIN_PTM_ROLES) else ("metabolite",)
             for role in comparison_sources:
                 source = current_sources.get(role)
                 if not source:
                     continue
+                # Rows from earlier datasets this dataset can fill, each with at most one of its columns.
+                open_rows = {family: list(ids) for family, ids in family_rows.items()}
                 for index, header in enumerate(source['headers']):
                     if roles[role][index] != 'comparison':
+                        continue
+                    family = comparison_family(header)
+                    if open_rows.get(family):
+                        open_rows[family].pop(0)
                         continue
                     label = comparison_label(header)
                     if comparison_identity(header) in seen_labels:
                         continue
                     seen_labels.add(comparison_identity(header))
-                    comparisons.append({'id': f'p{index}' if role == 'protein' else f'extra{len(comparisons)}', 'label': label,
+                    row_id = f'p{index}' if role == 'protein' else f'extra{len(comparisons)}'
+                    family_rows.setdefault(family, []).append(row_id)
+                    comparisons.append({'id': row_id, 'label': label,
                                         'column': index if role == 'protein' else None, 'source_header': header})
             alignment_generation.set(alignment_generation.get() + 1)
             staged.set({"roles": roles, "comparisons": comparisons, **layout_options()})
-            feedback.set({"errors": [], "text": "Alignment built. Review every suggested match and choose Not measured where appropriate."})
+            feedback.set({"errors": [], "text": "Alignment built. Review every suggested match. A comparison with no column chosen is treated as not measured."})
         except ValueError as exc:
             staged.set(None)
             feedback.set({"errors": [str(exc)], "text": "Check the column roles above."})
@@ -906,7 +916,27 @@ def register_input_mapping(input, output, session, states, helpers, settings):
             LOGGER.exception("Could not send input mapping progress to browser")
         await asyncio.sleep(0)
 
+    async def flag_alignment_cells(flagged):
+        """Outline the alignment cells behind validation errors; an empty list clears them."""
+        with reactive.isolate():
+            epoch = alignment_generation.get()
+        ids = sorted(f"map_label_{epoch}_{key}" if kind == "label" else f"map_{kind}_{epoch}_{role}_{key}"
+                     for role, kind, key in flagged)
+        try:
+            message = session.send_custom_message("mk_mapping_flag_cells", {"ids": ids})
+            if asyncio.iscoroutine(message):
+                await message
+        except Exception:
+            LOGGER.exception("Could not send flagged alignment cells to browser")
+
     async def validate_mappings(config, current_sources, comparisons, options, ptm_settings, selection):
+        flagged = {(None, "label", key) for key in label_problems(comparisons)}
+        try:
+            return await _validate_mappings(config, current_sources, comparisons, options, ptm_settings, selection, flagged)
+        finally:
+            await flag_alignment_cells(flagged)
+
+    async def _validate_mappings(config, current_sources, comparisons, options, ptm_settings, selection, flagged):
         stage = "Checking column choices"
         try:
             if len({option['shape'] for option in ptm_settings.values()}) != len(ptm_settings):
@@ -924,13 +954,11 @@ def register_input_mapping(input, output, session, states, helpers, settings):
                         assignments[key] = item["column"]
                     else:
                         selected = selection(role, "fill", key)
-                        if selected == "__missing__":
+                        if selected in (None, "", "__missing__"):
                             assignments[key] = None
                             omissions.append(f"{dataset_label(role)}: {item['label']}")
-                        elif selected not in (None, ""):
-                            assignments[key] = int(selected)
                         else:
-                            raise ValueError(f"{dataset_label(role)}: choose a comparison value or explicitly select Not measured for {item['label']}.")
+                            assignments[key] = int(selected)
                     if "outline" in config["roles"][role]:
                         selected = selection(role, "outline", key)
                         if selected not in (None, ""):
@@ -939,13 +967,17 @@ def register_input_mapping(input, output, session, states, helpers, settings):
                         selected = selection(role, "significance", key)
                         if selected not in (None, ""):
                             significance[key] = int(selected)
+                significance_source = (options["significance_source"]
+                                       if options["layout"] in {"outline_significance", "static_significance"} else None)
+                flagged.update((role, kind, key) for kind, key in alignment_problems(
+                    role, config["roles"][role], comparisons, assignments, outlines, significance, significance_source))
                 try:
                     stage = f"Preparing {dataset_label(role)} values"
                     await report_validation(stage, source.get("filename", ""))
                     payload, positions = canonicalize(
                         source, role, config["roles"][role], comparisons, assignments, outlines,
                         significance=significance,
-                        significance_source=options["significance_source"] if options["layout"] in {"outline_significance", "static_significance"} else None,
+                        significance_source=significance_source,
                         ptm_only="protein" not in current_sources,
                     )
                     if role in PTM_INPUT_SLOTS:
@@ -1066,7 +1098,7 @@ def register_input_mapping(input, output, session, states, helpers, settings):
         if not config:
             return ui.div("Assign your column roles above, then build the comparison alignment.", class_="mk-import-notice")
         return ui.TagList(
-            ui.div("Exact and normalized names are prefilled, including outline-to-comparison matches. Similar names are shown for review. Values are never transformed automatically.", class_="mk-import-notice"),
+            ui.div("Matching column names are prefilled, including outline and p/q columns. Protein columns define the rows and are locked. Leave a dataset on Not measured in this dataset when it has no column for that comparison; its values stay missing, never zero. Values are never transformed automatically.", class_="mk-import-notice"),
             alignment_table(sources.get(), config, alignment_generation.get()),
             ui.div("Validation has not started.", id="mk_mapping_live_progress", class_="mk-import-notice", role="status", **{"aria-live": "polite"}),
             ui.div(ui.input_action_button("map_apply", "Apply mappings and validate", class_="btn-primary"),
@@ -1123,6 +1155,7 @@ def register_input_mapping(input, output, session, states, helpers, settings):
             ))
         return ui.div(
             ui.tags.style(STYLES),
+            ui.tags.script(ALIGNMENT_SCRIPT),
             ui.tags.script("""
                 document.addEventListener('click', function(event) {
                     if (!event.target.closest || !event.target.closest('#map_apply')) return;
